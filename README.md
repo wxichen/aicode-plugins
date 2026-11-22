@@ -5,6 +5,7 @@ AiCode 插件源码集合。每个插件一个子目录，通过本仓库的 Git
 | 插件 | 目录 | 插件 ID | 安装包资产名 |
 | --- | --- | --- | --- |
 | AiCode 桌宠 | `dsh-pet/` | `wxichen.dsh-pet` | `wxichen.dsh-pet_<version>.zip` |
+| 歸藏设计 | `guizang-design/` | `wxichen.guizang-design` | `wxichen.guizang-design_<version>.zip` |
 
 ## 构建
 
