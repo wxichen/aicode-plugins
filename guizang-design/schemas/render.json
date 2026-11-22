@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["status", "theme", "page", "cards", "export", "validate"],
+      "description": "status：检查出图环境；theme：按品牌色生成受约束主题；page：Markdown 渲染成单页 HTML；cards：卡片任务目录出 PNG；export：导出 PDF/长图；validate：运行版式校验"
+    },
+    "brand": { "type": "string", "description": "品牌色，形如 #4D6BFE（theme 用）" },
+    "family": { "type": "string", "enum": ["magazine", "swiss"], "description": "theme 用：杂志风或瑞士风，默认 magazine" },
+    "id": { "type": "string", "description": "theme 用：生成的主题 id，默认 brand" },
+    "source": { "type": "string", "description": "输入文件的绝对路径：page 是 .md，cards 是任务目录，export/validate 是 .html" },
+    "annotations": { "type": "string", "description": "page 用：annotations.json 的绝对路径" },
+    "output": { "type": "string", "description": "page 用：输出 .html 的绝对路径" },
+    "style": { "type": "string", "enum": ["magazine", "swiss"], "description": "page 用：版式风格，默认 magazine" },
+    "theme": { "type": "string", "description": "主题 id；export 时按主题 id 或名称选配色" },
+    "embed": { "type": "boolean", "description": "page 用：把字体子集化内置进 HTML（需要容器里有 subset-font）" },
+    "pdf": { "type": "string", "description": "export 用：PDF 输出路径" },
+    "png": { "type": "string", "description": "export 用：长图输出路径" },
+    "width": { "type": "number", "description": "export 用：长图宽度，默认 1440" },
+    "scale": { "type": "number", "description": "export 用：像素倍率，默认 2" },
+    "font": { "type": "string", "description": "export 用：字体序号或名称" },
+    "kind": { "type": "string", "enum": ["ppt", "social-card"], "description": "validate 用：校验哪个技能" },
+    "check": { "type": "string", "enum": ["deck", "presenter", "sync"], "description": "validate 用：ppt 校验哪一项，默认 deck" },
+    "targetMinutes": { "type": "number", "description": "validate 用：演讲者模式的目标时长（分钟）" }
+  }
+}

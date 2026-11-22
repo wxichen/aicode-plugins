@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["add", "remove", "list"],
+      "description": "add：把交付的作品登记进作品库（同一文件重复登记只更新）；remove：移出作品库；list：列出作品"
+    },
+    "path": {
+      "type": "string",
+      "description": "add 时交付物的绝对路径：PPT 和网页给 HTML 文件，卡片给任务目录（会收集 output/ 里的图）"
+    },
+    "skill": {
+      "type": "string",
+      "enum": ["ppt", "social-card", "page"],
+      "description": "做这份作品用的技能"
+    },
+    "title": {
+      "type": "string",
+      "description": "作品标题"
+    },
+    "theme": {
+      "type": "string",
+      "description": "主题 id，例如 ink-classic、ikb"
+    },
+    "column": {
+      "type": "string",
+      "description": "用户说这是某个连载 / 专栏的一期时填专栏名；作品库会把同一专栏的各期放在一起"
+    },
+    "note": {
+      "type": "string",
+      "description": "给以后做同款时看的一句备注"
+    }
+  }
+}

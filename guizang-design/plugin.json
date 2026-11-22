@@ -1,0 +1,115 @@
+{
+  "manifestVersion": 1,
+  "id": "wxichen.guizang-design",
+  "name": {
+    "default": "Guizang Design",
+    "zh-CN": "歸藏设计"
+  },
+  "version": "1.0.0",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "Port of the guizang-design DSH plugin: web decks, social cards, page layout, de-AI editing and a voice profile, sharing one design system, plus a work library that keeps every piece you deliver.",
+    "zh-CN": "从 DSH 插件移植：网页 PPT、图文卡片、网页排版、去 AI 味四个技能，外加一个学你写作语气的语气档案；五个技能共用一套设计系统，做过的作品自动收进作品库，可以一键做同款。"
+  },
+  "license": "AGPL-3.0-only",
+  "icon": "assets/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js"
+  },
+  "contributes": {
+    "configPage": "dist/pages/config.html",
+    "skills": [
+      {
+        "id": "ppt",
+        "file": "skills/ppt/SKILL.md"
+      },
+      {
+        "id": "social-card",
+        "file": "skills/social-card/SKILL.md"
+      },
+      {
+        "id": "page",
+        "file": "skills/page/SKILL.md"
+      },
+      {
+        "id": "humanizer",
+        "file": "skills/humanizer/SKILL.md"
+      },
+      {
+        "id": "voice",
+        "file": "skills/voice/SKILL.md"
+      }
+    ],
+    "tools": [
+      {
+        "id": "library",
+        "title": {
+          "default": "Work Library",
+          "zh-CN": "作品库"
+        },
+        "description": {
+          "default": "Register a delivered piece (deck, card set or page) in the Guizang Design work library so the user can find it and make a matching next one. Re-registering the same file only updates it.",
+          "zh-CN": "把交付的作品（PPT、卡片组或网页）登记进歸藏设计的作品库，用户就能在侧栏里看到它、一键做同风格的下一份。同一个文件重复登记只会更新。"
+        },
+        "inputSchema": "schemas/library.json",
+        "handler": "tools.library"
+      },
+      {
+        "id": "package",
+        "title": {
+          "default": "Skill Files",
+          "zh-CN": "技能文件"
+        },
+        "description": {
+          "default": "Read or copy the files that ship with a skill: reference docs, HTML templates, screenshot backgrounds and official examples. Use it whenever a skill mentions references/ or assets/.",
+          "zh-CN": "读取或复制技能自带的文件：参考文档、HTML 模板、截图背景与官方示例。技能正文提到 references/ 或 assets/ 时用它。"
+        },
+        "inputSchema": "schemas/package.json",
+        "handler": "tools.package"
+      },
+      {
+        "id": "render",
+        "title": {
+          "default": "Design Renderer",
+          "zh-CN": "设计渲染"
+        },
+        "description": {
+          "default": "Run the design system's scripts: generate a constrained brand theme, render Markdown into a single-page HTML, export card sets to PNG, export a page to PDF or a long image, and validate deck or card layout. Rendering needs Playwright in the container; the tool says what is missing instead of failing silently.",
+          "zh-CN": "运行设计系统的脚本：按品牌色生成受约束主题、把 Markdown 渲染成单页 HTML、卡片出 PNG、导出 PDF 或长图、校验版式。出图依赖容器里的 Playwright，缺依赖时工具会说明缺什么。"
+        },
+        "inputSchema": "schemas/render.json",
+        "handler": "tools.render"
+      },
+      {
+        "id": "voice",
+        "title": {
+          "default": "Voice Profile",
+          "zh-CN": "语气档案"
+        },
+        "description": {
+          "default": "Read or update the user's writing-voice profile (a local Markdown file of their habits). Read it before writing anything published under their name; collect turns their own chat messages into study material.",
+          "zh-CN": "读写用户的语气档案（本机一份 Markdown，记录他自己的写作习惯）。替用户写要署他名字的文字前先读一次；collect 把他自己发过的消息整理成学习素材。"
+        },
+        "inputSchema": "schemas/voice.json",
+        "handler": "tools.voice"
+      }
+    ],
+    "uiEntries": [
+      {
+        "id": "studio",
+        "title": {
+          "default": "Guizang Design",
+          "zh-CN": "歸藏设计"
+        },
+        "slot": "drawer.footer",
+        "page": "dist/pages/config.html",
+        "icon": "book"
+      }
+    ]
+  }
+}

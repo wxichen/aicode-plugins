@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["show", "note", "save", "collect"],
+      "description": "show：读档案；note：在「对话中学到的」里追加一条；save：用 text 整份覆盖档案；collect：把用户在 AiCode 里发过的消息整理成学习素材"
+    },
+    "text": {
+      "type": "string",
+      "description": "note 时是一条观察（写清用户原话和改法）；save 时是整份档案的 Markdown"
+    }
+  }
+}

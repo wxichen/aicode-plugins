@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["list", "read", "copy"],
+      "description": "list：列出包内文件；read：把文件内容读进上下文；copy：把文件复制到工作区"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["skill", "example", "data"],
+      "description": "skill：技能自带的参考文档、模板与背景图；example：官方示例；data：插件数据目录（语气档案与素材）。默认 skill"
+    },
+    "name": {
+      "type": "string",
+      "enum": ["ppt", "social-card", "page", "humanizer", "voice"],
+      "description": "kind 为 skill 时必填，指定哪个技能"
+    },
+    "path": {
+      "type": "string",
+      "description": "包内相对路径，例如 references/themes.md、assets/template.html；data 时是数据目录下的文件名，例如 voice.md"
+    },
+    "to": {
+      "type": "string",
+      "description": "copy 时的目标绝对路径，必须位于当前工作区或插件数据目录内"
+    }
+  }
+}
