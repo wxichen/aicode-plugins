@@ -3,23 +3,10 @@
   "properties": {
     "animation": {
       "type": "string",
-      "description": "要播放的动作名称",
-      "enum": [
-        "idle",
-        "turn",
-        "click",
-        "drag",
-        "action",
-        "sleepStart",
-        "sleepLoop",
-        "sleepEnd",
-        "thinking",
-        "working",
-        "success",
-        "error",
-        "say"
-      ]
+      "description": "要播放的动画素材名，例如「点击回应-开心跃动」「原地专心玩魔方」。可用值见桌宠插件描述，或用 listAnimations 查询。",
+      "maxLength": 64
     }
   },
-  "required": ["animation"]
+  "required": ["animation"],
+  "additionalProperties": false
 }

@@ -1,85 +1,82 @@
 <template>
-  <div
-    class="pet-window"
-    :class="{ 'is-dragging': dragging, 'is-sleeping': state.sleeping }"
-    :style="windowStyle"
-    @pointerdown="onWindowPointerDown"
-  >
-    <transition name="bubble">
-      <div v-if="bubbleText" class="bubble" :class="{ sleeping: state.sleeping }">
-        <span class="bubble-text">{{ bubbleText }}</span>
-        <button class="bubble-close" type="button" aria-label="收起气泡" @click="bubbleText = ''">×</button>
-      </div>
-    </transition>
-
-    <div ref="stageEl" class="pet-stage" :style="stageStyle">
-      <video
-        ref="videoA"
-        class="pet-video"
-        :class="{ show: activeLayer === 0 }"
-        muted
-        playsinline
-        preload="auto"
-        @ended="onVideoEnded(0)"
-        @error="onVideoError(0)"
-      ></video>
-      <video
-        ref="videoB"
-        class="pet-video"
-        :class="{ show: activeLayer === 1 }"
-        muted
-        playsinline
-        preload="auto"
-        @ended="onVideoEnded(1)"
-        @error="onVideoError(1)"
-      ></video>
-      <div v-if="activeLayer < 0" class="pet-placeholder" aria-hidden="true">
-        <span class="eye left"></span>
-        <span class="eye right"></span>
-        <span class="mouth"></span>
-      </div>
-      <span v-if="state.sleeping" class="sleep-mark" aria-hidden="true">Z</span>
+  <div ref="rootEl" class="pet-root" :class="{ dragging: dragActive }">
+    <div
+      ref="bubbleEl"
+      v-show="bubbleText"
+      class="bubble"
+      :class="bubbleEdge"
+      :style="bubbleStyle"
+    >
+      <span class="bubble-text">{{ bubbleText }}</span>
+      <button class="bubble-close" type="button" aria-label="收起气泡" @click.stop="dismissBubble">×</button>
     </div>
+
+    <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDown" @dblclick="onDoubleTap"></canvas>
 
     <div v-if="menuOpen" class="menu" :style="menuStyle">
-      <button type="button" @click="doInteract('headpat')">摸头</button>
-      <button type="button" @click="doInteract('feed')">喂食</button>
-      <button type="button" @click="doSing">{{ singing ? '停唱' : '唱歌' }}</button>
-      <button type="button" @click="toggleSleep">{{ state.sleeping ? '起床' : '睡觉' }}</button>
-      <button type="button" @click="showSettingsTip">设置</button>
-      <button type="button" class="hide" @click="hidePet">隐藏</button>
+      <button v-for="item in menuItems" :key="item.id" type="button" @click.stop="runMenu(item.id)">
+        {{ item.label }}
+      </button>
     </div>
+
+    <div v-if="notice" class="notice">{{ notice }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { OverlayMessage } from '@jieapi/plugin-sdk/page';
-import { ANIMATION_ASSETS } from '../shared/animations';
 import {
   DEFAULT_SETTINGS,
   MOOD_DEFAULT,
+  computeGeometry,
+  clampPosition,
+  estimateReleaseVelocity,
+  findEntry,
+  isAtRest,
+  isLooping,
   normalizeSettings,
-  type PetAnimation,
+  pickAnimation,
+  throwStep,
+  transition,
+  type AnimationCatalog,
+  type AnimationEntry,
+  type PetEvent,
+  type PetMachine,
+  type PetPhase,
   type PetSettings,
-  type PetState,
-  type SpeechAudio
-} from '../shared/settings';
+  type TrailSample
+} from '../core';
+import type { PetState, SpeechAudio } from '../core/settings';
+import { AnimationEngine } from './engine';
+import {
+  base64ToBlobUrl,
+  bundledUrl,
+  cachedUrl,
+  loadCatalog,
+  paintRect,
+  pendingUrl,
+  rememberUrl,
+  setPending
+} from './assets';
 
-const CREATE_WIDTH = 200;
-const CREATE_HEIGHT = 200;
-const BUBBLE_HEIGHT = 40;
-const MENU_BUTTON_HEIGHT = 30;
-const MENU_BUTTON_MIN_WIDTH = 44;
-const MENU_GAP = 4;
-const MENU_ITEMS = 5;
-const MENU_PADDING = 8;
-const MENU_TOP_GAP = 6;
-/** 菜单收起时只给窗口留这点高度，让宠物本体始终可拖拽。 */
-const MENU_RESERVED = 4;
-const SIDE_PADDING = 10;
-const SLEEP_ANIMATIONS: PetAnimation[] = ['sleepStart', 'sleepLoop', 'sleepEnd'];
+const MENU_ITEMS = [
+  { id: 'headpat', label: '摸头' },
+  { id: 'feed', label: '喂食' },
+  { id: 'play', label: '来一段' },
+  { id: 'sleep', label: '睡觉' },
+  { id: 'size', label: '大小' },
+  { id: 'settings', label: '设置' },
+  { id: 'hide', label: '隐藏' }
+] as const;
 
+type MenuId = (typeof MENU_ITEMS)[number]['id'];
+
+const rootEl = ref<HTMLElement | null>(null);
+const canvasEl = ref<HTMLCanvasElement | null>(null);
+const bubbleEl = ref<HTMLElement | null>(null);
+
+const settings = ref<PetSettings>(DEFAULT_SETTINGS);
 const state = ref<PetState>({
   sleeping: false,
   runActive: false,
@@ -89,512 +86,366 @@ const state = ref<PetState>({
   lastText: '',
   updatedAt: 0
 });
-const settings = ref<PetSettings>(DEFAULT_SETTINGS);
+
+const machine = shallowRef<PetMachine>({
+  phase: 'boot',
+  since: 0,
+  runId: 0,
+  tools: 0,
+  frozen: false
+});
+let phase: PetPhase = 'boot';
+
+const catalog = ref<AnimationCatalog | null>(null);
+const items = ref<AnimationEntry[]>([]);
+const downloaded = ref<Set<string>>(new Set());
+
 const bubbleText = ref('');
 const menuOpen = ref(false);
-const dragging = ref(false);
-const activeLayer = ref(-1);
-const stageEl = ref<HTMLElement | null>(null);
-const videoA = ref<HTMLVideoElement | null>(null);
-const videoB = ref<HTMLVideoElement | null>(null);
+const dragActive = ref(false);
+const notice = ref('');
 
-let currentAnimation: PetAnimation | null = null;
-let switchSeq = 0;
+const engine = shallowRef<AnimationEngine | null>(null);
+/** 角色朝向：1 朝右，-1 朝左。 */
+const facing = ref(1);
+/** 窗口在屏幕上的位置（dp），由宿主同步。 */
+const originX = ref(0);
+const originY = ref(0);
+const windowWidth = ref(240);
+const windowHeight = ref(260);
+const bubbleHeight = ref(34);
+
+let ctx2d: CanvasRenderingContext2D | null = null;
+let rafId = 0;
+let lastFrameAt = 0;
+const FRAME_ACTIVE_MS = 1000 / 25;
+const FRAME_IDLE_MS = 1000 / 10;
+
 let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let quietUntil = 0;
 let offMessage: (() => void) | null = null;
-let lastWidth = 0;
-let lastHeight = 0;
-let pendingResize = false;
-
-const assetUrls = new Map<PetAnimation, string>();
-const layerAnimations: Array<PetAnimation | null> = [null, null];
-const layerReady: Array<Promise<void> | null> = [null, null];
-
-function videoOf(index: number): HTMLVideoElement | null {
-  return index === 0 ? videoA.value : videoB.value;
-}
-
-function resolveAsset(animation: PetAnimation): string {
-  const cached = assetUrls.get(animation);
-  if (cached) return cached;
-  const asset = ANIMATION_ASSETS[animation];
-  // 页面在 /plugin/pages/ 下，动画资源在包内上一级的 assets/。
-  const url = new URL('../' + asset.file, window.location.href).href;
-  assetUrls.set(animation, url);
-  return url;
-}
-
-const petSize = computed(() => settings.value.pet.size);
-const petHeight = computed(() => Math.round((petSize.value * 9) / 16));
-const windowWidth = computed(() => Math.max(140, Math.min(720, petSize.value + SIDE_PADDING * 2)));
-const stageBottom = computed(() => BUBBLE_HEIGHT + petHeight.value);
-// 每行能放下多少个按钮；单个按钮至少 MENU_BUTTON_MIN_WIDTH，否则文字会被截断。
-const menuColumns = computed(() => {
-  const usable = windowWidth.value - 2 * MENU_PADDING - (MENU_ITEMS - 1) * MENU_GAP;
-  return Math.max(1, Math.min(MENU_ITEMS, Math.floor(usable / MENU_BUTTON_MIN_WIDTH)));
-});
-const menuRows = computed(() => Math.ceil(MENU_ITEMS / menuColumns.value));
-const menuHeight = computed(
-  () => menuRows.value * MENU_BUTTON_HEIGHT + (menuRows.value - 1) * MENU_GAP + MENU_TOP_GAP
-);
-// 收起菜单时保持高度不变，直到松手后才真正缩小：收起瞬间改布局会打断拖动。
-const windowHeight = computed(() =>
-  Math.max(120, Math.min(1200, stageBottom.value + (menuOpen.value || dragging.value ? menuHeight.value : MENU_RESERVED)))
-);
-const windowStyle = computed(() => ({
-  width: windowWidth.value + 'px',
-  height: windowHeight.value + 'px'
-}));
-const stageStyle = computed(() => ({
-  left: SIDE_PADDING + 'px',
-  top: BUBBLE_HEIGHT + 'px',
-  width: petSize.value + 'px',
-  height: petHeight.value + 'px'
-}));
-const menuStyle = computed(() => ({
-  left: MENU_PADDING + 'px',
-  right: MENU_PADDING + 'px',
-  top: stageBottom.value + MENU_TOP_GAP + 'px',
-  gridTemplateColumns: `repeat(${menuColumns.value}, minmax(0, 1fr))`
-}));
-
-/** 心情低时待机动作换成东张西望，避免一直是同一段呼吸动画。 */
-function idleAnimation(): PetAnimation {
-  return state.value.mood <= 30 ? settings.value.animations.turn : settings.value.animations.idle;
-}
-
-function waitReady(video: HTMLVideoElement): Promise<void> {
-  if (video.readyState >= 2) return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = (): void => {
-      video.removeEventListener('canplay', done);
-      video.removeEventListener('loadeddata', done);
-      video.removeEventListener('error', done);
-      resolve();
-    };
-    video.addEventListener('canplay', done, { once: true });
-    video.addEventListener('loadeddata', done, { once: true });
-    video.addEventListener('error', done, { once: true });
-  });
-}
-
-/** 把一个动画装进指定图层；同一动画已在该层就绪时直接复用，不重新加载。 */
-function prepareLayer(index: number, animation: PetAnimation): Promise<void> {
-  const video = videoOf(index);
-  if (!video) return Promise.resolve();
-  if (layerAnimations[index] === animation && layerReady[index]) return layerReady[index] as Promise<void>;
-  const asset = ANIMATION_ASSETS[animation];
-  const url = resolveAsset(animation);
-  layerAnimations[index] = animation;
-  video.loop = asset.loop;
-  video.muted = true;
-  if (video.src !== url) {
-    video.src = url;
-    video.load();
-  }
-  const ready = waitReady(video);
-  layerReady[index] = ready;
-  return ready;
-}
-
-async function playAnimation(animation: PetAnimation, force = false): Promise<void> {
-  const asset = ANIMATION_ASSETS[animation];
-  if (!asset) return;
-  if (!force && animation === currentAnimation) return;
-  const seq = ++switchSeq;
-
-  let index = layerAnimations.indexOf(animation);
-  if (index < 0 || !layerReady[index]) {
-    index = activeLayer.value === 0 ? 1 : 0;
-  }
-  await prepareLayer(index, animation);
-  if (seq !== switchSeq) return;
-
-  const video = videoOf(index);
-  if (!video) return;
-  try {
-    await video.play();
-  } catch {
-    return;
-  }
-  if (seq !== switchSeq) return;
-
-  const previous = activeLayer.value;
-  activeLayer.value = index;
-  currentAnimation = animation;
-  if (previous >= 0 && previous !== index) {
-    window.setTimeout(() => {
-      if (seq === switchSeq) videoOf(previous)?.pause();
-    }, 200);
-  }
-}
-
-function onVideoEnded(index: number): void {
-  if (index !== activeLayer.value) return;
-  const animation = currentAnimation;
-  if (!animation) return;
-  if (animation === 'sleepStart') {
-    void playAnimation('sleepLoop');
-    return;
-  }
-  if (animation === 'sleepEnd') {
-    void playAnimation(idleAnimation());
-    return;
-  }
-  if (state.value.sleeping) {
-    void playAnimation('sleepLoop');
-    return;
-  }
-  if (['click', 'action', 'success', 'error', 'turn'].includes(animation)) {
-    void playAnimation(idleAnimation());
-  }
-}
-
-function onVideoError(index: number): void {
-  layerAnimations[index] = null;
-  layerReady[index] = null;
-  if (activeLayer.value === index) {
-    activeLayer.value = -1;
-    currentAnimation = null;
-  }
-}
-
-function parseMessage(raw: OverlayMessage): Record<string, unknown> {
-  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-}
 
 let audioCtx: AudioContext | null = null;
 let speechEl: HTMLAudioElement | null = null;
 
-/**
- * 播放 TTS 合成好的语音。data URL 在 CSP 的 media-src 白名单内，可直接赋值给 src。
- * 新语音打断上一句，避免多句叠加。
- */
-function playSpeech(audio: SpeechAudio | null): void {
-  if (!audio?.url) return;
-  if (!speechEl) {
-    speechEl = new Audio();
-    speechEl.preload = 'auto';
+/* ---------------------------------------------------------------- 素材 */
+
+const corePlayable = computed(() => new Set(items.value.filter((item) => item.core).map((item) => item.name)));
+
+function playableNames(): Set<string> {
+  return new Set([...corePlayable.value, ...downloaded.value]);
+}
+
+/** 取素材的播放地址：核心素材直接指向包内文件，扩充素材向进程要分片。 */
+async function resolveSource(entry: AnimationEntry): Promise<string | null> {
+  const cached = cachedUrl(entry.name);
+  if (cached) return cached;
+  const inFlight = pendingUrl(entry.name);
+  if (inFlight) return inFlight;
+
+  if (entry.core) {
+    const url = bundledUrl(entry.name + '.webm');
+    rememberUrl(entry.name, url);
+    return url;
   }
-  speechEl.pause();
-  speechEl.src = audio.url;
-  void speechEl.play().catch(() => {
-    // 没有音频焦点或被系统拒绝时静默跳过，气泡文字仍然可见。
-  });
-}
+  if (!downloaded.value.has(entry.name)) return null;
 
-let songEl: HTMLAudioElement | null = null;
-const singing = ref(false);
-
-/** 播放桌宠唱的歌曲；与朗读共用一套 Audio 元素，避免两条音轨同时响。 */
-interface LyricLine {
-  timeMs: number;
-  text: string;
-}
-
-const lyrics = ref<LyricLine[]>([]);
-let lyricIndex = -1;
-let lyricTimer: ReturnType<typeof setInterval> | null = null;
-
-function stopLyricTimer(): void {
-  if (lyricTimer) {
-    clearInterval(lyricTimer);
-    lyricTimer = null;
-  }
-}
-
-/** 唱歌期间按播放进度只显示当前歌词行。 */
-function startLyricTimer(): void {
-  stopLyricTimer();
-  lyricIndex = -1;
-  if (lyrics.value.length === 0) return;
-  lyricTimer = setInterval(() => {
-    if (!songEl || songEl.paused) return;
-    applyLyricAt(songEl.currentTime * 1000);
-  }, 250);
-}
-
-/** 把播放失败的真实原因回传进程，写入应用日志。 */
-function reportSingError(stage: string, message: string, detail: string): void {
-  void aicode.overlay
-    .postMessage({ type: 'pet.singError', stage, message, detail: String(detail).slice(0, 300) })
-    .catch(() => {});
-}
-
-function setLyrics(next: LyricLine[] | undefined): void {
-  lyrics.value = Array.isArray(next) ? next : [];
-  lyricIndex = -1;
-}
-
-/** 把当前时间对应的歌词写进气泡，并绕开自动隐藏计时。 */
-function applyLyricAt(nowMs: number): void {
-  let index = -1;
-  for (let i = 0; i < lyrics.value.length; i += 1) {
-    if (lyrics.value[i].timeMs <= nowMs) index = i;
-    else break;
-  }
-  if (index === lyricIndex) return;
-  lyricIndex = index;
-  if (index < 0) return;
-  bubbleText.value = lyrics.value[index].text.slice(0, 240);
-  if (bubbleTimer) {
-    clearTimeout(bubbleTimer);
-    bubbleTimer = null;
-  }
-}
-
-/** 系统播放器出声时，按墙钟时间推进歌词（拿不到真实进度，只能估算）。 */
-function startExternalLyrics(): void {
-  stopLyricTimer();
-  lyricIndex = -1;
-  singing.value = true;
-  if (lyrics.value.length === 0) {
-    showBubble('♪ 正在播放');
-    return;
-  }
-  const startedAt = Date.now();
-  const lastEnd = lyrics.value[lyrics.value.length - 1].timeMs + 5000;
-  lyricTimer = setInterval(() => {
-    const elapsed = Date.now() - startedAt;
-    applyLyricAt(elapsed);
-    if (elapsed > lastEnd) {
-      stopLyricTimer();
-      singing.value = false;
-      bubbleText.value = '';
-    }
-  }, 250);
-}
-
-interface SingPayload {
-  url?: string;
-  title?: string;
-  lyrics?: LyricLine[];
-  mimeType?: string;
-  /** 进程内音频缓存 token：按此逐片拉取。 */
-  audioToken?: string;
-  chunkCount?: number;
-}
-
-/** 逐片读回音频并拼成 Blob，返回可直接播放的对象 URL。 */
-/**
- * 按 token 向进程逐片拉取音频（浮层没有 plugin.invoke，只能走 overlay 消息）。
- * 每片对应同时到达的 pet.audioChunk 消息。
- */
-function requestAudioChunk(token: string, index: number, timeoutMs = 8000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const key = token + ':' + index;
-    const timer = setTimeout(() => {
-      pendingChunks.delete(key);
-      reject(new Error('拉取第 ' + index + ' 片超时'));
-    }, timeoutMs);
-    pendingChunks.set(key, { resolve, reject, timer });
-    void aicode.overlay.postMessage({ type: 'pet.audioChunk', token, index }).catch((error) => {
+  const task = new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('素材分片超时')), 15000);
+    assetWaiters.set(entry.name, {
+      resolve: (base64) => {
+        clearTimeout(timer);
+        const url = base64ToBlobUrl(base64, 'video/webm');
+        rememberUrl(entry.name, url);
+        resolve(url);
+      },
+      reject: (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+    void aicode.overlay.postMessage({ type: 'asset.request', name: entry.name }).catch((error) => {
       clearTimeout(timer);
-      pendingChunks.delete(key);
+      assetWaiters.delete(entry.name);
       reject(error);
     });
   });
+  setPending(entry.name, task);
+  return task;
 }
 
-const pendingChunks = new Map<
+const assetWaiters = new Map<
   string,
-  { resolve: (value: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+  { resolve: (base64: string) => void; reject: (error: Error) => void }
 >();
 
-/** 把进程回的片消息交给等待中的 Promise。 */
-function settleAudioChunk(message: Record<string, unknown>): void {
-  const token = typeof message.token === 'string' ? message.token : '';
-  const index = typeof message.index === 'number' ? message.index : 0;
-  const waiter = pendingChunks.get(token + ':' + index);
+function settleAsset(message: Record<string, unknown>): void {
+  const name = typeof message.name === 'string' ? message.name : '';
+  const waiter = assetWaiters.get(name);
   if (!waiter) return;
-  pendingChunks.delete(token + ':' + index);
-  clearTimeout(waiter.timer);
+  assetWaiters.delete(name);
   if (typeof message.base64 === 'string' && message.base64) waiter.resolve(message.base64);
-  else waiter.reject(new Error(typeof message.error === 'string' ? message.error : '切片为空'));
+  else waiter.reject(new Error(typeof message.error === 'string' ? message.error : '素材为空'));
 }
 
-async function buildAudioUrlFromToken(token: string, count: number, mimeType: string): Promise<string> {
-  const parts: BlobPart[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const base64 = await requestAudioChunk(token, index);
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    parts.push(bytes);
-  }
-  return URL.createObjectURL(new Blob(parts, { type: mimeType || 'audio/mpeg' }));
+/* ---------------------------------------------------------------- 绘制 */
+
+function layout(): void {
+  const entry = currentEntry();
+  const geo = computeGeometry({ size: settings.value.pet.size, entry, bubbleHeight: bubbleHeight.value });
+  if (geo.width === windowWidth.value && geo.height === windowHeight.value) return;
+  windowWidth.value = geo.width;
+  windowHeight.value = geo.height;
+  void aicode.overlay.resize(geo.width, geo.height).catch(() => {});
+  void aicode.overlay
+    .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
+    .catch(() => {});
 }
 
-function playSong(song: SingPayload | null): void {
-  if (!song) return;
-  setLyrics(song.lyrics);
-  // 音频由进程下载并缓存，这里按 token 逐片拉取后拼成 Blob 播放。
-  if (song.audioToken && (song.chunkCount ?? 0) > 0) {
-    void playChunkedSong(song as SingPayload & { audioToken: string; chunkCount: number });
-    return;
+function mountCanvas(): void {
+  const canvas = canvasEl.value;
+  if (!canvas) return;
+  // 必须用布局尺寸，不能量 getBoundingClientRect：后者会把 Q 弹的 transform 算进去。
+  const cssW = Math.max(1, canvas.clientWidth);
+  const cssH = Math.max(1, canvas.clientHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.round(cssW * dpr);
+  const bh = Math.round(cssH * dpr);
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw;
+    canvas.height = bh;
+    ctx2d = canvas.getContext('2d');
+    ctx2d?.clearRect(0, 0, bw, bh);
+    lastFrameAt = 0;
   }
-  if (song.url) {
-    void playDirectUrl(song.url, song.mimeType);
-    return;
-  }
-  // 既没有切片也没有直链：只能按墙钟时间滚歌词。
-  startExternalLyrics();
+  void aicode.overlay
+    .setDragRegion({ left: 0, top: 0, width: cssW, height: cssH })
+    .catch(() => {});
 }
 
-/** 直链播放（仅 https 可用；http 会被 WebView 的混合内容策略拦住）。 */
-async function playDirectUrl(url: string, mimeType?: string): Promise<void> {
-  if (!songEl) {
-    songEl = new Audio();
-    songEl.preload = 'auto';
-    songEl.addEventListener('ended', () => {
-      singing.value = false;
-      stopLyricTimer();
-      bubbleText.value = '';
-    });
-    songEl.addEventListener('error', () => {
-      singing.value = false;
-      stopLyricTimer();
-    });
+function paint(now: number): void {
+  const canvas = canvasEl.value;
+  const context = ctx2d;
+  const video = engine.value?.activeVideo() ?? null;
+  if (!canvas || !context) return;
+  const active = phase !== 'idle' && phase !== 'sleep' ? FRAME_ACTIVE_MS : FRAME_IDLE_MS;
+  if (now - lastFrameAt < active) return;
+  lastFrameAt = now;
+
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  if (!video) return;
+  const entry = findEntry(items.value, engine.value?.currentName ?? '') ?? null;
+  const rect = paintRect(entry, canvas.width, canvas.height, insetBottomPx());
+  const mirror = facing.value < 0 && !(entry?.noMirror ?? false);
+
+  context.save();
+  if (mirror) {
+    context.translate(canvas.width, 0);
+    context.scale(-1, 1);
   }
-  speechEl?.pause();
-  songEl.src = url;
-  singing.value = true;
   try {
-    await songEl.play();
-  } catch (error) {
-    singing.value = false;
-    stopLyricTimer();
-    const message = error instanceof Error ? error.message : String(error);
-    // 不再静默：把真实原因写进气泡与日志。
-    showBubble('这首唱不了：' + message);
-    reportSingError('directUrl', message, url);
-    return;
+    context.drawImage(video, rect.sx, rect.sy, rect.sw, rect.sh, rect.dx, rect.dy, rect.dw, rect.dh);
+  } catch {
+    // 解码还没准备好时 drawImage 会抛错，下一帧再试。
   }
-  startLyricTimer();
+  context.restore();
 }
-
-let objectUrl: string | null = null;
-
-async function playChunkedSong(song: SingPayload & { audioToken: string; chunkCount: number }): Promise<void> {
-  try {
-    const url = await buildAudioUrlFromToken(
-      song.audioToken,
-      song.chunkCount,
-      song.mimeType || 'audio/mpeg'
-    );
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = url;
-    if (!songEl) {
-      songEl = new Audio();
-      songEl.preload = 'auto';
-      songEl.addEventListener('ended', () => {
-        singing.value = false;
-        stopLyricTimer();
-        bubbleText.value = '';
-      });
-      songEl.addEventListener('error', () => {
-        singing.value = false;
-        stopLyricTimer();
-      });
-    }
-    speechEl?.pause();
-    songEl.src = url;
-    singing.value = true;
-    try {
-      await songEl.play();
-    } catch (error) {
-      // 未解锁音频时 WebView 会拒绝异步播放：明确提示，而不是静默“正在播放”。
-      singing.value = false;
-      stopLyricTimer();
-      const message = error instanceof Error ? error.message : String(error);
-      showBubble('需要先点一下桌宠再说唱歌：' + message);
-      reportSingError('chunked', message, `chunks=${song.chunks.length} ready=${songEl.readyState}`);
-      return;
-    }
-    // 把真实播放状态回传进程，便于排查“显示在播但没声”。
-    void aicode.overlay
-      .postMessage({
-        type: 'pet.singState',
-        paused: songEl.paused,
-        muted: songEl.muted,
-        volume: songEl.volume,
-        currentTime: songEl.currentTime,
-        duration: Number.isFinite(songEl.duration) ? songEl.duration : -1,
-        readyState: songEl.readyState,
-        errorCode: songEl.error ? songEl.error.code : 0
-      })
-      .catch(() => {});
-    startLyricTimer();
-  } catch (error) {
-    singing.value = false;
-    stopLyricTimer();
-    showBubble('这首唱不了：' + (error as Error).message);
-  }
-}
-
-function stopSong(): void {
-  if (songEl) {
-    songEl.pause();
-    songEl.currentTime = 0;
-  }
-  singing.value = false;
-  stopLyricTimer();
-  lyrics.value = [];
-  bubbleText.value = '';
-  if (objectUrl) {
-    URL.revokeObjectURL(objectUrl);
-    objectUrl = null;
-  }
-}
-
-async function doSing(): Promise<void> {
-  closeMenu();
-  if (singing.value) {
-    request('pet.stopSing');
-    stopSong();
-    return;
-  }
-  // WebView 默认 mediaPlaybackRequiresUserGesture=true，异步播放会被拒。
-  // 在本次手势里先用一段静音解锁音频，下载完成后再真正播放。
-  unlockAudio();
-  request('pet.sing');
-}
-
-let audioUnlocked = false;
-
-/** 在用户手势内播一段极短静音，解除后续异步播放的限制。 */
-let unlockEl: HTMLAudioElement | null = null;
 
 /**
- * 在用户手势内解锁音频。
- * WebView 默认 mediaPlaybackRequiresUserGesture=true，解锁前所有异步 play() 都会被拒。
- * 用独立的元素做，避免影响真正的播放器。
+ * 画布下方被气泡占用的高度（设备像素）。
+ * 气泡是独立 DOM 元素，画布本身铺满窗口，绘制时需要把这块让出来，
+ * 否则角色会整体偏上、看起来像被裁掉下半身。
  */
-function unlockAudio(): void {
-  if (audioUnlocked) return;
-  try {
-    if (!unlockEl) {
-      unlockEl = new Audio();
-      // 44 字节的空 WAV，播放瞬间即结束。
-      unlockEl.src =
-        'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAAAA=';
-      unlockEl.volume = 0;
-    }
-    void unlockEl
-      .play()
-      .then(() => {
-        audioUnlocked = true;
-        unlockEl?.pause();
-      })
-      .catch(() => {
-        // 解锁失败：某些环境本来就不需要手势。
-      });
-  } catch {
-    // 忽略：解锁只是优化。
-  }
+function insetBottomPx(): number {
+  const canvas = canvasEl.value;
+  const bubble = bubbleEl.value;
+  if (!canvas || !bubble || !bubbleText.value) return 0;
+  const canvasRect = canvas.getBoundingClientRect();
+  const bubbleRect = bubble.getBoundingClientRect();
+  const overlap = Math.max(0, canvasRect.bottom - bubbleRect.top);
+  const dpr = canvas.clientHeight > 0 ? canvas.height / canvas.clientHeight : 1;
+  return overlap * dpr;
 }
 
-/** 点击音效用 WebAudio 现场合成，包内没有音频素材，也避免额外解码开销。 */
+function frameLoop(now: number): void {
+  paint(now);
+  rafId = requestAnimationFrame(frameLoop);
+}
+
+/* ---------------------------------------------------------------- 状态 */
+
+function currentEntry(): AnimationEntry | null {
+  const name = engine.value?.currentName ?? '';
+  return name ? findEntry(items.value, name) ?? null : null;
+}
+
+function dispatch(event: PetEvent): void {
+  const next = transition(machine.value, event, Date.now());
+  if (!next) return;
+  machine.value = next;
+  const changed = next.phase !== phase;
+  phase = next.phase;
+  if (changed) void onPhaseEntered(next.phase);
+}
+
+function pickForPhase(target: PetPhase): AnimationEntry | null {
+  const available = playableNames();
+  const usable = (entry: AnimationEntry) => available.has(entry.name);
+  const disabled = new Set(settings.value.behavior.disabledAnimations);
+  const allowed = (entry: AnimationEntry) => usable(entry) && !disabled.has(entry.name);
+  const last = engine.value?.currentName ?? null;
+
+  const mirrorSafe = facing.value < 0;
+  if (target === 'idle') {
+    const idle = items.value.filter((item) => item.cat === 'idle' && allowed(item));
+    return idle[0] ?? null;
+  }
+  if (target === 'random') {
+    if (!settings.value.behavior.randomActions) return pickForPhase('idle');
+    return pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'click') {
+    return pickAnimation(items.value, { cat: 'click', filter: allowed, allowMirror: !mirrorSafe });
+  }
+  if (target === 'turn') {
+    return pickAnimation(items.value, { cat: 'turn', filter: allowed });
+  }
+  if (target === 'drag' || target === 'fly') {
+    return pickAnimation(items.value, { cat: 'drag', filter: allowed });
+  }
+  if (target === 'success') {
+    const hit = items.value.filter((item) => item.name === '工作状态-雀跃庆祝' && allowed(item));
+    return hit[0] ?? pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'error') {
+    const hit = items.value.filter((item) => item.name === '工作状态-垂头叹气冒汗' && allowed(item));
+    return hit[0] ?? pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'thinking') {
+    const hit = items.value.filter((item) => item.name === '工作状态-思考冒泡' && allowed(item));
+    return hit[0] ?? pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'working') {
+    const pool = items.value.filter(
+      (item) => allowed(item) && (item.name === '工作状态-忙碌点按' || item.name === '工作状态-清点归档' || item.name === '工作状态-原地踱步张望')
+    );
+    return pool.length > 0 ? pickAnimation(pool, { exclude: last }) : pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'waiting' || target === 'result') {
+    const hit = items.value.filter((item) => item.name === '工作状态-清点归档' && allowed(item));
+    return hit[0] ?? pickAnimation(items.value, { cat: 'random', filter: allowed });
+  }
+  if (target === 'sleep' || target === 'sleepEnter') {
+    const hit = items.value.filter((item) => item.name === '原地小憩沉眠' && allowed(item));
+    return hit[0] ?? null;
+  }
+  if (target === 'sleepExit') {
+    return items.value.find((item) => item.name === '打瞌睡被惊醒' && allowed(item)) ?? null;
+  }
+  return null;
+}
+
+async function playPhase(target: PetPhase, force = false): Promise<void> {
+  const entry = pickForPhase(target);
+  if (!entry) return;
+  const url = await resolveSource(entry);
+  if (!url) return;
+  const looping = isLooping(target);
+  const ok = await engine.value?.play(
+    { name: entry.name, url, loop: looping, noMirror: entry.noMirror },
+    force
+  );
+  if (!ok) return;
+  layout();
+  scheduleIdle();
+}
+
+async function onPhaseEntered(next: PetPhase): Promise<void> {
+  if (next === 'drag') {
+    void playPhase('drag', true);
+    return;
+  }
+  if (next === 'fly') return;
+  if (next === 'speak') {
+    // 说话期间保持当前动画，不再切素材。
+    return;
+  }
+  await playPhase(next);
+}
+
+function scheduleIdle(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+  if (phase !== 'idle') return;
+  if (settings.value.behavior.autoSleepMinutes > 0) {
+    const sleepMs = settings.value.behavior.autoSleepMinutes * 60000;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      dispatch({ type: 'sleep' });
+    }, sleepMs);
+    return;
+  }
+  if (!settings.value.behavior.randomActions) return;
+  const { idleMinMs, idleMaxMs } = settings.value.behavior;
+  const delay = Math.max(idleMinMs, quietUntil - Date.now()) + Math.random() * Math.max(0, idleMaxMs - idleMinMs);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (Date.now() < quietUntil) {
+      scheduleIdle();
+      return;
+    }
+    dispatch({ type: 'idleTick' });
+  }, Math.max(1000, delay));
+}
+
+/* ---------------------------------------------------------------- 气泡 */
+
+const bubbleStyle = computed(() => ({ minHeight: '30px' }));
+const bubbleEdge = computed(() => (settings.value.bubble.placement === 'below' ? 'below' : 'above'));
+
+function showBubble(text: string, options: { durationMs?: number } = {}): void {
+  if (!text) return;
+  bubbleText.value = text.slice(0, 240);
+  if (bubbleTimer) clearTimeout(bubbleTimer);
+  const duration = options.durationMs ?? settings.value.bubble.durationMs;
+  bubbleTimer = setTimeout(() => {
+    bubbleText.value = '';
+    bubbleTimer = null;
+  }, Math.max(1500, duration));
+  queueMicrotask(() => syncBubbleHeight());
+}
+
+/** 气泡高度按实际内容量，并把窗口一起调大，避免两行文字被裁掉。 */
+function syncBubbleHeight(): void {
+  const el = bubbleEl.value;
+  if (!el) return;
+  const height = Math.ceil(el.getBoundingClientRect().height);
+  if (!height) return;
+  const next = Math.min(76, Math.max(34, height + 4));
+  if (Math.abs(next - bubbleHeight.value) < 2) return;
+  bubbleHeight.value = next;
+  layout();
+}
+
+function dismissBubble(): void {
+  bubbleText.value = '';
+  if (bubbleTimer) clearTimeout(bubbleTimer);
+  bubbleTimer = null;
+}
+
+function flashNotice(text: string, durationMs = 2600): void {
+  notice.value = text;
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    notice.value = '';
+    noticeTimer = null;
+  }, durationMs);
+}
+
+/* ---------------------------------------------------------------- 音频 */
+
 function playClickSound(): void {
   if (!settings.value.pet.clickSound) return;
   try {
@@ -615,223 +466,431 @@ function playClickSound(): void {
   }
 }
 
-function showBubble(text: string): void {
-  if (!text) return;
-  // 唱歌期间气泡只显示歌词，其它消息一律不覆盖。
-  if (singing.value) return;
-  bubbleText.value = text.slice(0, 240);
-  if (bubbleTimer) clearTimeout(bubbleTimer);
-  bubbleTimer = setTimeout(() => {
-    bubbleText.value = '';
-    bubbleTimer = null;
-  }, Math.max(1500, settings.value.bubbleDurationMs));
+/** WebView 要求用户手势后才能异步播放，这里用极短静音解锁。 */
+let audioUnlocked = false;
+let unlockEl: HTMLAudioElement | null = null;
+
+function unlockAudio(): void {
+  if (audioUnlocked) return;
+  try {
+    if (!unlockEl) {
+      unlockEl = new Audio();
+      unlockEl.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAAAA=';
+      unlockEl.volume = 0;
+    }
+    void unlockEl
+      .play()
+      .then(() => {
+        audioUnlocked = true;
+        unlockEl?.pause();
+      })
+      .catch(() => {});
+  } catch {
+    // 解锁失败不影响其它功能。
+  }
 }
 
-/**
- * 拖拽区域固定为宠物本体。菜单画在宠物下方，永远不与之重叠，
- * 所以菜单按钮能收到触摸，菜单展开时也照样能拖动窗口。
- */
-async function updateDragRegion(): Promise<void> {
-  const stage = stageEl.value;
-  if (!stage) return;
-  const rect = stage.getBoundingClientRect();
-  await aicode.overlay
-    .setDragRegion({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
-    .catch(() => {});
+function playSpeech(audio: SpeechAudio | null): void {
+  if (!audio?.url) return;
+  if (!speechEl) {
+    speechEl = new Audio();
+    speechEl.preload = 'auto';
+  }
+  speechEl.pause();
+  speechEl.src = audio.url;
+  void speechEl.play().catch(() => {});
 }
 
-async function applySize(): Promise<void> {
-  if (lastWidth === windowWidth.value && lastHeight === windowHeight.value) return;
-  lastWidth = windowWidth.value;
-  lastHeight = windowHeight.value;
-  await aicode.overlay.resize(windowWidth.value, windowHeight.value).catch(() => {});
-  await updateDragRegion();
+/* ---------------------------------------------------------------- 手势 */
+
+interface DragSession {
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  startAt: number;
+  moved: boolean;
+  trail: TrailSample[];
+  pointerId: number;
+  originX: number;
+  originY: number;
 }
 
-/**
- * 把窗口尺寸同步到当前状态。拖动中不能 resize（会打断原生触摸序列），
- * 先记下待办，松手后由 dragEnd 补上。
- */
-async function syncWindowSize(): Promise<void> {
-  if (dragging.value) {
-    pendingResize = true;
+let drag: DragSession | null = null;
+let flyRaf = 0;
+let flyState = { x: 0, y: 0, vx: 0, vy: 0 };
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let lastTapAt = 0;
+
+function screenBounds(): { left: number; top: number; right: number; bottom: number } {
+  return {
+    left: 0,
+    top: 0,
+    right: Math.max(0, window.screen.width - windowWidth.value),
+    bottom: Math.max(0, window.screen.height - windowHeight.value)
+  };
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 && event.pointerType === 'mouse') return;
+  unlockAudio();
+  if (menuOpen.value) closeMenu();
+  if (flyRaf) stopFly(true);
+
+  const now = performance.now() / 1000;
+  drag = {
+    startX: event.screenX,
+    startY: event.screenY,
+    lastX: event.screenX,
+    lastY: event.screenY,
+    startAt: now,
+    moved: false,
+    trail: [{ t: now, x: event.screenX, y: event.screenY }],
+    pointerId: event.pointerId,
+    originX: originX.value,
+    originY: originY.value
+  };
+  dragActive.value = true;
+  try {
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  } catch {
+    // 老内核不支持指针捕获，仍可依靠 window 上的监听。
+  }
+  if (longPressTimer) clearTimeout(longPressTimer);
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    if (drag && !drag.moved) {
+      drag = null;
+      dragActive.value = false;
+      void openMenu();
+    }
+  }, 500);
+  dispatch({ type: 'dragStart' });
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerup', onPointerUp, { once: true });
+  window.addEventListener('pointercancel', onPointerUp, { once: true });
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const dx = event.screenX - drag.startX;
+  const dy = event.screenY - drag.startY;
+  if (!drag.moved && Math.hypot(dx, dy) > 6) {
+    drag.moved = true;
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+  if (!drag.moved) return;
+
+  const now = performance.now() / 1000;
+  drag.trail.push({ t: now, x: event.screenX, y: event.screenY });
+  if (drag.trail.length > 60) drag.trail.shift();
+  drag.lastX = event.screenX;
+  drag.lastY = event.screenY;
+
+  const bounds = screenBounds();
+  const next = clampPosition(drag.originX + dx, drag.originY + dy, bounds);
+  originX.value = next.x;
+  originY.value = next.y;
+  void aicode.overlay.moveBy(dx - (next.x - drag.originX), dy - (next.y - drag.originY)).catch(() => {});
+}
+
+function onPointerUp(): void {
+  window.removeEventListener('pointermove', onPointerMove);
+  if (longPressTimer) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+  const session = drag;
+  drag = null;
+  dragActive.value = false;
+  if (!session) return;
+
+  if (!session.moved) {
+    const now = Date.now();
+    if (now - lastTapAt < 320) {
+      lastTapAt = 0;
+      void onDoubleTap();
+      dispatch({ type: 'dragEnd', settled: true });
+      return;
+    }
+    lastTapAt = now;
+    playClickSound();
+    quietUntil = now + settings.value.behavior.tapQuietMs;
+    dispatch({ type: 'tap' });
+    void aicode.overlay.postMessage({ type: 'pet.tap' }).catch(() => {});
+    dispatch({ type: 'dragEnd', settled: true });
     return;
   }
-  pendingResize = false;
-  await applySize();
-}
 
-async function applySettings(next: PetSettings): Promise<void> {
-  settings.value = normalizeSettings(next);
-  await nextTick();
-  // 桌宠浮层始终悬浮在其它应用之上，设置关掉「置顶」时退回仅 App 前台可见。
-  await aicode.overlay
-    .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
-    .catch(() => {});
-  await applySize();
-  if (currentAnimation === null || !ANIMATION_ASSETS[currentAnimation]) {
-    await playAnimation(state.value.sleeping ? 'sleepLoop' : idleAnimation(), true);
+  const now = performance.now() / 1000;
+  const velocity = estimateReleaseVelocity(session.trail, now);
+  const power = settings.value.throwPower;
+  if (power > 0 && Math.hypot(velocity.vx, velocity.vy) > 500) {
+    startFly(velocity.vx * power, velocity.vy * power);
+    return;
   }
+  dispatch({ type: 'dragEnd', settled: true });
 }
 
-function applyState(next: PetState): void {
-  const previous = state.value;
-  const animationChanged = next.lastAnimation !== previous.lastAnimation;
-  const textChanged = (next.lastText || '') !== (previous.lastText || '');
-  const moodDropped = typeof next.mood === 'number' && next.mood <= 30 && previous.mood > 30;
-  state.value = {
-    sleeping: next.sleeping === true,
-    runActive: next.runActive === true,
-    toolsActive: typeof next.toolsActive === 'number' ? next.toolsActive : 0,
-    mood: typeof next.mood === 'number' ? next.mood : MOOD_DEFAULT,
-    lastAnimation: (next.lastAnimation as PetAnimation | null) ?? null,
-    lastText: typeof next.lastText === 'string' ? next.lastText : '',
-    updatedAt: typeof next.updatedAt === 'number' ? next.updatedAt : Date.now()
+function startFly(vx: number, vy: number): void {
+  dispatch({ type: 'dragEnd', settled: false });
+  const bounds = screenBounds();
+  flyState = { x: originX.value, y: originY.value, vx, vy };
+  let last = performance.now();
+  const step = (now: number): void => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const next = throwStep(flyState, dt, bounds);
+    flyState = { x: next.x, y: next.y, vx: next.vx, vy: next.vy };
+    void aicode.overlay.moveBy(next.x - originX.value, next.y - originY.value).catch(() => {});
+    originX.value = next.x;
+    originY.value = next.y;
+    if (isAtRest(flyState, bounds, next.bounced)) {
+      flyRaf = 0;
+      dispatch({ type: 'land' });
+      return;
+    }
+    flyRaf = requestAnimationFrame(step);
   };
-  if (textChanged && state.value.lastText) {
-    // 睡着时只有睡眠台词能弹气泡，运行状态/碎碎念一律静默。
-    const sleepLine = !state.value.sleeping || SLEEP_ANIMATIONS.includes(state.value.lastAnimation ?? 'idle');
-    // 唱歌期间气泡只留给歌词。
-    const singingNow = singing.value;
-    if (sleepLine && !singingNow) showBubble(state.value.lastText);
-  }
-  if (animationChanged && state.value.lastAnimation) {
-    // 睡着时只播睡眠动画，避免任何状态推送把它叫起来。
-    const sleeping = state.value.sleeping;
-    if (!sleeping || SLEEP_ANIMATIONS.includes(state.value.lastAnimation)) {
-      void playAnimation(state.value.lastAnimation, true);
-    }
-  } else if (moodDropped && !state.value.runActive && !state.value.sleeping) {
-    void playAnimation(settings.value.animations.turn);
-  }
+  flyRaf = requestAnimationFrame(step);
 }
 
-function onMessage(raw: OverlayMessage): void {
-  const message = parseMessage(raw);
-  if (message.type === 'pet.settings' && message.settings) {
-    void applySettings(message.settings as PetSettings);
-  } else if (message.type === 'pet.state' && message.state) {
-    applyState(message.state as PetState);
-  } else if (message.type === 'pet.speech') {
-    playSpeech(message.audio as SpeechAudio | null);
-  } else if (message.type === 'pet.sing') {
-    // 进程把歌词与音频 token 放在消息顶层，这里合并，保持 playSong 单一入口。
-    const song = message.song as { url?: string; title?: string; cover?: string } | null;
-    const lines = Array.isArray(message.lyrics) ? (message.lyrics as LyricLine[]) : [];
-    playSong(
-      song
-        ? {
-            ...song,
-            lyrics: lines,
-            audioToken: typeof message.audioToken === 'string' ? message.audioToken : '',
-            chunkCount: typeof message.chunkCount === 'number' ? message.chunkCount : 0,
-            mimeType: typeof message.mimeType === 'string' ? message.mimeType : ''
-          }
-        : null
-    );
-  } else if (message.type === 'pet.audioChunk') {
-    settleAudioChunk(message);
-  } else if (message.type === 'pet.singStop') {
-    stopSong();
-  } else if (message.type === 'click') {
-    void closeMenu();
-    if (state.value.sleeping) {
-      showBubble('唔……我在睡觉呢。');
-    } else {
-      playClickSound();
-      void aicode.overlay.postMessage({ type: 'pet.click' }).catch(() => {});
-    }
-  } else if (message.type === 'longPress') {
-    void openMenu();
-  } else if (message.type === 'dragStart') {
-    // 拖动时不能改窗口尺寸，否则原生触摸序列会被打断（断触），菜单也不能在这里收起。
-    dragging.value = true;
-  } else if (message.type === 'dragEnd') {
-    dragging.value = false;
-    // 拖动期间被推迟的尺寸变化在这里补上。
-    if (pendingResize) void syncWindowSize();
-  } else if (message.type === 'snap') {
-    document.body.dataset.edge = String(message.edge ?? '');
-  } else if (message.type === 'appState' && message.foreground === true) {
-    void closeMenu();
-  }
+function stopFly(landed: boolean): void {
+  if (flyRaf) cancelAnimationFrame(flyRaf);
+  flyRaf = 0;
+  if (landed) dispatch({ type: 'land' });
 }
+
+async function onDoubleTap(): Promise<void> {
+  unlockAudio();
+  void aicode.overlay.postMessage({ type: 'pet.openSettings' }).catch(() => {});
+  flashNotice('在「设置 → 插件 → AiCode 桌宠」里调整');
+}
+
+/* ---------------------------------------------------------------- 菜单 */
+
+const menuStyle = computed(() => ({ left: '8px', right: '8px', bottom: '4px' }));
+const menuItems = computed(() => {
+  const list: Array<{ id: MenuId; label: string }> = MENU_ITEMS.map((item) => ({
+    id: item.id,
+    label: item.id === 'sleep' && state.value.sleeping ? '叫醒' : item.label
+  }));
+  return list;
+});
 
 async function openMenu(): Promise<void> {
   menuOpen.value = true;
+  const rows = Math.ceil(MENU_ITEMS.length / 2);
+  const nextHeight = Math.min(1200, windowHeight.value + rows * 34 + 8);
   await nextTick();
-  await syncWindowSize();
+  await aicode.overlay.resize(windowWidth.value, nextHeight).catch(() => {});
 }
 
 async function closeMenu(): Promise<void> {
   if (!menuOpen.value) return;
   menuOpen.value = false;
   await nextTick();
-  await syncWindowSize();
+  const entry = currentEntry();
+  const geo = computeGeometry({ size: settings.value.pet.size, entry, bubbleHeight: bubbleHeight.value });
+  await aicode.overlay.resize(geo.width, geo.height).catch(() => {});
 }
 
-/**
- * 点菜单以外的区域收起菜单。拖拽手柄上的点由宿主按 click 回传、不经过这里，
- * 所以拖动结束时不会被误判成「点空白」。
- */
-function onWindowPointerDown(event: PointerEvent): void {
-  // 任何一次触摸都尝试解锁音频，这样从设置页发起的播放也能出声。
-  unlockAudio();
-  if (!menuOpen.value) return;
-  if ((event.target as HTMLElement | null)?.closest('.menu')) return;
+function runMenu(id: MenuId): void {
   void closeMenu();
+  switch (id) {
+    case 'headpat':
+    case 'feed':
+      void aicode.overlay.postMessage({ type: 'pet.interact', kind: id }).catch(() => {});
+      break;
+    case 'play':
+      dispatch({ type: 'idleTick' });
+      break;
+    case 'sleep':
+      if (state.value.sleeping) dispatch({ type: 'wake' });
+      else dispatch({ type: 'sleep' });
+      void aicode.overlay.postMessage({ type: 'pet.toggleSleep' }).catch(() => {});
+      break;
+    case 'size': {
+      const next = settings.value.pet.size >= 320 ? 160 : settings.value.pet.size + 60;
+      settings.value = {
+        ...settings.value,
+        pet: { ...settings.value.pet, size: next }
+      };
+      layout();
+      flashNotice('大小 ' + next + ' dp');
+      void aicode.overlay
+        .postMessage({ type: 'pet.saveSize', size: next })
+        .catch(() => {});
+      break;
+    }
+    case 'settings':
+      void aicode.overlay.postMessage({ type: 'pet.openSettings' }).catch(() => {});
+      flashNotice('在「设置 → 插件 → AiCode 桌宠」里调整');
+      break;
+    case 'hide':
+      void aicode.overlay.postMessage({ type: 'pet.hide' }).catch(() => {});
+      break;
+    default:
+      break;
+  }
 }
 
-/**
- * 浮层桥只提供 overlay.* / context / app.isForeground，没有 plugin.invoke，
- * 需要副作用时一律用 overlay.postMessage 交给插件进程的 overlay.message。
- */
-function request(type: string, extra: Record<string, unknown> = {}): void {
-  void aicode.overlay.postMessage({ type, ...extra }).catch(() => {});
+/* ---------------------------------------------------------------- 消息 */
+
+function parse(raw: OverlayMessage): Record<string, unknown> {
+  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 }
 
-async function doInteract(kind: 'headpat' | 'feed'): Promise<void> {
-  void closeMenu();
-  request('pet.interact', { kind });
-}
-async function toggleSleep(): Promise<void> {
-  void closeMenu();
-  request('pet.toggleSleep');
-}
-
-async function showSettingsTip(): Promise<void> {
-  void closeMenu();
-  bubbleText.value = '';
-  showBubble('在「设置 → 插件 → AiCode 桌宠 → 插件配置」里修改设置。');
+function applySettings(raw: unknown): void {
+  settings.value = normalizeSettings(raw);
+  void aicode.overlay
+    .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
+    .catch(() => {});
+  layout();
 }
 
-async function hidePet(): Promise<void> {
-  void closeMenu();
-  request('pet.hide');
+function applyState(raw: Record<string, unknown>): void {
+  const previous = state.value;
+  state.value = {
+    sleeping: raw.sleeping === true,
+    runActive: raw.runActive === true,
+    toolsActive: typeof raw.toolsActive === 'number' ? raw.toolsActive : 0,
+    mood: typeof raw.mood === 'number' ? raw.mood : MOOD_DEFAULT,
+    lastAnimation: (raw.lastAnimation as PetState['lastAnimation']) ?? null,
+    lastText: typeof raw.lastText === 'string' ? raw.lastText : '',
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now()
+  };
+
+  // 插件进程推来的是一种「期望」；页面状态机自己维护真实的播放阶段。
+  if (state.value.sleeping && !previous.sleeping) dispatch({ type: 'sleep' });
+  if (!state.value.sleeping && previous.sleeping) dispatch({ type: 'wake' });
+  if (state.value.lastText && state.value.lastText !== previous.lastText) {
+    showBubble(state.value.lastText);
+  }
+  if (state.value.runActive && !previous.runActive) dispatch({ type: 'runStarted' });
+  if (!state.value.runActive && previous.runActive) {
+    dispatch({ type: 'runFinished', status: 'success' });
+  }
+  if (state.value.toolsActive > previous.toolsActive) {
+    for (let i = previous.toolsActive; i < state.value.toolsActive; i += 1) {
+      dispatch({ type: 'toolStarted' });
+    }
+  } else if (state.value.toolsActive < previous.toolsActive) {
+    for (let i = state.value.toolsActive; i < previous.toolsActive; i += 1) {
+      dispatch({ type: 'toolFinished' });
+    }
+  }
 }
 
-onMounted(async () => {
-  offMessage = aicode.overlay.onMessage(onMessage);
-  // 浮层整个窗口的触摸都作为解锁音频的手势来源。
-  window.addEventListener('pointerdown', () => unlockAudio(), { passive: true });
-  await applySize();
-  await prepareLayer(0, settings.value.animations.idle);
-  await prepareLayer(1, settings.value.animations.drag);
+function onMessage(raw: OverlayMessage): void {
+  const message = parse(raw);
+  const type = typeof message.type === 'string' ? message.type : '';
+  switch (type) {
+    case 'pet.settings':
+      applySettings(message.settings);
+      break;
+    case 'pet.state':
+      if (message.state && typeof message.state === 'object') {
+        applyState(message.state as Record<string, unknown>);
+      }
+      break;
+    case 'pet.speech':
+      playSpeech((message.audio as SpeechAudio) ?? null);
+      break;
+    case 'pet.assetChunk':
+      settleAsset(message);
+      break;
+    case 'pet.assets':
+      downloaded.value = new Set(
+        Array.isArray(message.names) ? message.names.filter((n): n is string => typeof n === 'string') : []
+      );
+      break;
+    case 'pet.showBubble':
+      if (typeof message.text === 'string') showBubble(message.text);
+      break;
+    case 'pet.dismissBubble':
+      dismissBubble();
+      break;
+    case 'pet.play':
+      if (typeof message.name === 'string') {
+        const entry = findEntry(items.value, message.name);
+        if (entry) {
+          void resolveSource(entry).then((url) => {
+            if (!url) return;
+            void engine.value?.play({ name: entry.name, url, loop: false, noMirror: entry.noMirror }, true);
+          });
+        }
+      }
+      break;
+    case 'pet.snap':
+      if (typeof message.edge === 'string' && message.edge) {
+        facing.value = message.edge === 'left' ? 1 : message.edge === 'right' ? -1 : facing.value;
+        if (engine.value) engine.value.setFacing(facing.value < 0);
+      }
+      break;
+    case 'appState':
+      engine.value?.setSuspended(message.foreground !== true);
+      if (message.foreground !== true) closeMenu();
+      break;
+    default:
+      break;
+  }
+}
+
+/* ---------------------------------------------------------------- 生命周期 */
+
+async function boot(): Promise<void> {
+  const loaded = await loadCatalog();
+  catalog.value = loaded.catalog;
+  items.value = loaded.items;
+
+  const canvas = canvasEl.value;
+  if (canvas) {
+    canvas.addEventListener('pointerdown', unlockAudio, { passive: true });
+  }
+  mountCanvas();
+
+  const el = rootEl.value;
+  if (el) {
+    engine.value = new AnimationEngine(el, {
+      onEnded: () => dispatch({ type: 'clipEnd' }),
+      onError: (name, reason) => flashNotice(name + '：' + reason)
+    });
+  }
+
+  dispatch({ type: 'ready' });
+  rafId = requestAnimationFrame(frameLoop);
+  window.addEventListener('resize', mountCanvas);
+
+  // 公告板：让进程知道页面准备好了。
   void aicode.overlay.postMessage({ type: 'pet.ready' }).catch(() => {});
+}
+
+onMounted(() => {
+  offMessage = aicode.overlay.onMessage(onMessage);
+  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  void boot().catch((error) => {
+    flashNotice('初始化失败：' + (error as Error).message, 6000);
+  });
 });
 
 onBeforeUnmount(() => {
   if (offMessage) offMessage();
+  if (rafId) cancelAnimationFrame(rafId);
+  if (flyRaf) cancelAnimationFrame(flyRaf);
   if (bubbleTimer) clearTimeout(bubbleTimer);
+  if (idleTimer) clearTimeout(idleTimer);
+  if (longPressTimer) clearTimeout(longPressTimer);
+  if (noticeTimer) clearTimeout(noticeTimer);
+  window.removeEventListener('resize', mountCanvas);
+  window.removeEventListener('pointermove', onPointerMove);
+  engine.value?.dispose();
+  engine.value = null;
   void audioCtx?.close().catch(() => {});
   audioCtx = null;
-  videoA.value?.pause();
-  videoB.value?.pause();
-  stopSong();
-  stopLyricTimer();
-  songEl = null;
-  videoA.value?.removeAttribute('src');
-  videoB.value?.removeAttribute('src');
 });
 </script>
 
@@ -858,29 +917,39 @@ button {
   font: inherit;
 }
 
-.pet-window {
+/* 宿主页面把应用挂到 #app，浮层窗口的整体高度由它撑开，
+   否则 flex 子项会按内容收缩，角色看起来被挤到画布上半部分。 */
+#app {
+  width: 100%;
+  height: 100%;
+}
+
+.pet-root {
   position: relative;
   width: 100%;
   height: 100%;
-  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 
-.pet-window.is-dragging .pet-placeholder,
-.pet-window.is-dragging .sleep-mark {
-  animation-play-state: paused;
+.pet-canvas {
+  display: block;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  touch-action: none;
+}
+
+.pet-root.dragging .pet-canvas {
+  cursor: grabbing;
 }
 
 .bubble {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 0;
-  z-index: 3;
-  min-height: 30px;
-  max-height: 38px;
-  overflow: hidden;
+  position: relative;
+  margin: 2px 4px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 6px 9px;
   border-radius: 12px;
@@ -888,20 +957,18 @@ button {
   color: var(--aicode-on-surface);
   box-shadow: 0 3px 14px rgba(0, 0, 0, 0.18);
   font-size: calc(12px * var(--aicode-font-scale));
-  line-height: 1.35;
+  line-height: 1.4;
+  flex: 0 0 auto;
 }
 
-.bubble.sleeping {
-  opacity: 0.88;
+.bubble.below {
+  order: 2;
 }
 
 .bubble-text {
   flex: 1;
   min-width: 0;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  word-break: break-word;
 }
 
 .bubble-close {
@@ -918,168 +985,54 @@ button {
   cursor: pointer;
 }
 
-.pet-stage {
-  position: absolute;
-  overflow: visible;
-  touch-action: none;
-}
-
-/* 无过渡：两帧直接切换，避免透明浮层上出现半透明残影。 */
-.pet-video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  pointer-events: none;
-  background: transparent;
-  opacity: 0;
-}
-
-.pet-video.show {
-  opacity: 1;
-}
-
-.pet-placeholder {
-  position: absolute;
-  left: 50%;
-  top: 54%;
-  width: 52%;
-  height: 40%;
-  transform: translate(-50%, -50%);
-  border-radius: 46% 46% 44% 44% / 52% 52% 48% 48%;
-  background: linear-gradient(160deg, #9ec5ff 0%, #6f9cf5 58%, #5a86e6 100%);
-  box-shadow: inset 0 -6px 14px rgba(30, 60, 130, 0.22), 0 6px 16px rgba(40, 70, 140, 0.22);
-  animation: pet-breathe 3.2s ease-in-out infinite;
-  pointer-events: none;
-}
-
-.pet-placeholder .eye {
-  position: absolute;
-  top: 38%;
-  width: 11%;
-  height: 16%;
-  border-radius: 50%;
-  background: #1d2b4d;
-  animation: pet-blink 4.8s ease-in-out infinite;
-}
-
-.pet-placeholder .eye.left {
-  left: 27%;
-}
-
-.pet-placeholder .eye.right {
-  right: 27%;
-}
-
-.pet-placeholder .mouth {
-  position: absolute;
-  left: 50%;
-  top: 60%;
-  width: 18%;
-  height: 9%;
-  transform: translateX(-50%);
-  border-bottom: 2px solid #1d2b4d;
-  border-radius: 0 0 50% 50%;
-}
-
-.sleep-mark {
-  position: absolute;
-  right: 4px;
-  top: -6px;
-  color: var(--aicode-primary);
-  font-size: calc(18px * var(--aicode-font-scale));
-  font-weight: 700;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-  animation: sleep-float 2.6s ease-in-out infinite;
-}
-
-/* 拖动时只做一点极淡的整体下沉，不在脚下画任何线条。 */
-.pet-window.is-dragging .pet-stage {
-  transform: translateY(-2px);
-}
-
-/* 菜单固定在宠物本体下方：永远不落在拖拽区域里，展开时也仍然可以拖动窗口。 */
 .menu {
   position: absolute;
   display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
-  z-index: 4;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(20, 24, 34, 0.92);
+  z-index: 5;
 }
 
 .menu button {
-  min-width: 0;
-  height: 30px;
+  height: 28px;
   padding: 0 2px;
   border: 0;
-  border-radius: 9px;
-  background: rgba(20, 24, 34, 0.86);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
   color: #fff;
   font-size: 11px;
-  line-height: 1.15;
+  line-height: 1.1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.menu button.hide {
-  background: rgba(170, 44, 56, 0.86);
+.menu button:active {
+  background: rgba(255, 255, 255, 0.24);
 }
 
-.bubble-enter-active,
-.bubble-leave-active {
-  transition: opacity 140ms ease, transform 140ms ease;
-}
-
-.bubble-enter-from,
-.bubble-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
-}
-
-@keyframes pet-breathe {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) scale(1);
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.04, 0.97);
-  }
-}
-
-@keyframes pet-blink {
-  0%,
-  92%,
-  100% {
-    transform: scaleY(1);
-  }
-  95% {
-    transform: scaleY(0.1);
-  }
-}
-
-@keyframes sleep-float {
-  0%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.65;
-  }
-  50% {
-    transform: translateY(-5px);
-    opacity: 1;
-  }
+.notice {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(20, 24, 34, 0.86);
+  color: #fff;
+  font-size: 11px;
+  text-align: center;
+  z-index: 6;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bubble-enter-active,
-  .bubble-leave-active {
+  .notice {
     transition: none;
-  }
-  .sleep-mark,
-  .pet-placeholder,
-  .pet-placeholder .eye {
-    animation: none;
   }
 }
 </style>

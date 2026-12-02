@@ -1,5 +1,3 @@
-import type { PetAnimation } from './settings';
-
 /** 台词类别；canned 语料与模型提示共用同一组类别。 */
 export type VoiceKind = 'idle' | 'greet' | 'headpat' | 'feed' | 'cheer' | 'click' | 'wake' | 'sleep' | 'work' | 'success' | 'error';
 
@@ -63,11 +61,12 @@ export function instructionFor(kind: VoiceKind, petName: string, mood: number): 
 export interface InteractionSpec {
   kind: Extract<VoiceKind, 'headpat' | 'feed' | 'cheer'>;
   moodDelta: number;
-  animation: PetAnimation;
+  /** 对应的素材名；空字符串表示沿用当前动画。 */
+  animation: string;
 }
 
 export const INTERACTIONS: Record<string, InteractionSpec> = {
-  headpat: { kind: 'headpat', moodDelta: 8, animation: 'click' },
-  feed: { kind: 'feed', moodDelta: 12, animation: 'action' },
-  cheer: { kind: 'cheer', moodDelta: 5, animation: 'say' }
+  headpat: { kind: 'headpat', moodDelta: 8, animation: '点击回应-开心跃动' },
+  feed: { kind: 'feed', moodDelta: 12, animation: '原地专心玩魔方' },
+  cheer: { kind: 'cheer', moodDelta: 5, animation: '碎碎念-对屏碎碎念' }
 };

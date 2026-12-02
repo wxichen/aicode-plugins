@@ -1,6 +1,6 @@
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import { cannedLine, instructionFor, type VoiceKind } from './shared/voice';
-import type { PetSettings } from './shared/settings';
+import { cannedLine, instructionFor, type VoiceKind } from './lines-data';
+import type { PetSettings } from '../core/settings';
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_LINE = 60;

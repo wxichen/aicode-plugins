@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync, watch } from 'node:fs';
 import path from 'node:path';
 import { buildPluginPages } from './build-pages.mjs';
@@ -26,6 +26,24 @@ const options = {
   logLevel: 'warning'
 };
 
+/**
+ * 把 assets/catalog.json 内联进进程代码：进程读不到插件包内资源，
+ * 但需要清单来校验播放请求、列出可用动画。
+ */
+async function syncCatalogData() {
+  const raw = await readFile('assets/catalog.json', 'utf8');
+  const parsed = JSON.parse(raw);
+  const source =
+    '/**\n * 素材清单的构建期内联版本，由 build.mjs 从 assets/catalog.json 生成，请勿手改。\n */\n\n' +
+    "import type { AnimationCatalog } from './core/catalog';\n\n" +
+    'export const CATALOG_JSON: AnimationCatalog = ' +
+    JSON.stringify(parsed) +
+    ';\n';
+  const target = path.resolve('src/catalog-data.ts');
+  const current = await readFile(target, 'utf8').catch(() => '');
+  if (current !== source) await writeFile(target, source, 'utf8');
+}
+
 async function buildPages() {
   const pages = await buildPluginPages(process.cwd(), { minify: args.has('--minify') });
   for (const page of pages) {
@@ -35,6 +53,7 @@ async function buildPages() {
 }
 
 if (args.has('--watch')) {
+  await syncCatalogData();
   const ctx = await context(options);
   await ctx.watch();
   await buildPages();
@@ -56,6 +75,7 @@ if (args.has('--watch')) {
   }
   console.log('正在监听 src/ 与 src/pages/，按 Ctrl+C 退出');
 } else {
+  await syncCatalogData();
   await build(options);
   await buildPages();
   console.log(`构建完成 -> ${path.relative(process.cwd(), outfile)}`);

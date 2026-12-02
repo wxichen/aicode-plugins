@@ -1,5 +1,5 @@
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import type { PetSettings, SpeechAudio, TtsSettings } from './shared/settings';
+import type { PetSettings, SpeechAudio, TtsSettings } from '../core/settings';
 
 /**
  * 台词朗读的音频合成。

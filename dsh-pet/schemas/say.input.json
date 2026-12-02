@@ -8,9 +8,10 @@
     },
     "animation": {
       "type": "string",
-      "description": "可选动作：say、click、action",
-      "enum": ["say", "click", "action"]
+      "description": "可选动作素材名，省略则沿用当前动画",
+      "maxLength": 64
     }
   },
-  "required": ["text"]
+  "required": ["text"],
+  "additionalProperties": false
 }

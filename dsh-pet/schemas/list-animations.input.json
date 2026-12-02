@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "category": {
+      "type": "string",
+      "description": "只看某一类：idle 待机、turn 转向、drag 拖拽、click 点击回应、move 移动、random 随机动作",
+      "enum": ["idle", "turn", "drag", "click", "move", "random"]
+    }
+  },
+  "additionalProperties": false
+}
