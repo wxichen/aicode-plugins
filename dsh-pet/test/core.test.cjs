@@ -347,3 +347,30 @@ test('settings: 禁用动画列表去重并限制长度', () => {
   const settings = core.normalizeSettings({ behavior: { disabledAnimations: list } });
   assert.deepStrictEqual(settings.behavior.disabledAnimations, ['写代码']);
 });
+
+// ------------------------------------------------- 素材包命名（Release 资产名）
+
+test('catalog: 非核心素材都有可发布的 ASCII 资产名', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const pending = items.filter((item) => !item.core);
+  assert.ok(pending.length > 0, '没有需要下载的素材');
+
+  const seen = new Set();
+  for (const item of pending) {
+    // Release 资产名不能含中文：实测会被 GitHub 截断成 default.webm
+    assert.match(item.asset, /^[a-z]+-\d{3}\.webm$/, `${item.name} 的资产名不是 ASCII：${item.asset}`);
+    assert.ok(!seen.has(item.asset), `资产名重复：${item.asset}`);
+    seen.add(item.asset);
+  }
+});
+
+test('catalog: 核心素材不必有独立资产名但也有映射', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  for (const item of items) {
+    assert.ok(typeof item.asset === 'string' && item.asset.endsWith('.webm'), `${item.name} 缺少资产名`);
+  }
+});

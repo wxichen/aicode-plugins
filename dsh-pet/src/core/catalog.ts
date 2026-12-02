@@ -13,6 +13,12 @@ export interface AnimationEntry {
   name: string;
   /** 例如 `random/写代码.webm` */
   file: string;
+  /**
+   * 素材包里的资产名（ASCII）。
+   * Release 资产名不能含中文（实测会被 GitHub 截断成 default.webm），
+   * 因此素材包统一用 `<分类>-<序号>.webm`，这里保存映射。
+   */
+  asset: string;
   cat: AnimationCategory;
   /** 随插件包分发；非核心素材需要先下载。 */
   core: boolean;
@@ -69,9 +75,11 @@ export function normalizeCatalog(raw: unknown): AnimationEntry[] {
     if (file.includes('..') || file.startsWith('/')) continue;
     seen.add(name);
     const cat = CATEGORIES.includes(item.cat as AnimationCategory) ? (item.cat as AnimationCategory) : 'random';
+    const asset = typeof item.asset === 'string' && /^[a-z]+-\d{3}\.webm$/.test(item.asset) ? item.asset : name + '.webm';
     out.push({
       name,
       file,
+      asset,
       cat,
       core: item.core === true,
       noMirror: item.noMirror === true,

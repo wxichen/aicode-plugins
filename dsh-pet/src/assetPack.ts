@@ -116,7 +116,8 @@ function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
 
 /** 逐个下载：每个素材一个请求，成功即落盘并更新状态。 */
 async function downloadOne(entry: AnimationEntry): Promise<boolean> {
-  const url = baseUrlFor(entry.name + '.webm');
+  // 用 catalog 里的 ASCII 资产名：Release 资产不能含中文。
+  const url = baseUrlFor(entry.asset);
   try {
     const bytes = await fetchBytes(url);
     if (bytes.length === 0) {
