@@ -11,8 +11,6 @@ import { BODY_RATIO, CATALOG_CANVAS, type AnimationEntry } from './catalog';
 /** 角色高度占 size 的比例：留出一点上下余量，避免顶到气泡。 */
 
 /** 气泡区预留高度（dp）。实际高度由页面按内容决定，这里只用于初算窗口。 */
-export const BUBBLE_MIN_DP = 34;
-export const BUBBLE_MAX_DP = 76;
 
 export interface StageGeometry {
   /** 窗口宽度（dp） */
@@ -35,7 +33,6 @@ export interface GeometryOptions {
   /** 当前动画；缺省按待机比例估算。 */
   entry?: AnimationEntry | null;
   /** 气泡区高度（dp）。 */
-  bubbleHeight?: number;
 }
 
 function clamp(value: number, lo: number, hi: number): number {
@@ -58,12 +55,6 @@ function clamp(value: number, lo: number, hi: number): number {
  */
 export function computeGeometry(options: GeometryOptions): StageGeometry {
   const size = clamp(Math.round(options.size), 32, 720);
-  const bubble = clamp(
-    Math.round(options.bubbleHeight ?? BUBBLE_MIN_DP),
-    BUBBLE_MIN_DP,
-    BUBBLE_MAX_DP
-  );
-
   const bodyHeight = Math.round(size * BODY_RATIO);
 
   // 窗口必须容纳「所有可能播放的动作」，否则挥手、道具类的画面会被裁掉。
@@ -75,9 +66,8 @@ export function computeGeometry(options: GeometryOptions): StageGeometry {
   const stageWidth = Math.max(40, Math.round(widest * scale));
   const stageHeight = Math.max(40, Math.round(tallest * scale));
 
-  // 120dp 是气泡的最小可读宽度。
-  const width = clamp(stageWidth + 6, 120, 720);
-  const height = clamp(stageHeight + bubble + 8, 120, 1200);
+  const width = clamp(stageWidth + 6, 48, 720);
+  const height = clamp(stageHeight + 8, 48, 1200);
 
   return {
     width,

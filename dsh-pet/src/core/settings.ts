@@ -308,7 +308,6 @@ export interface PetState {
   toolsActive: number;
   mood: number;
   lastAnimation: string | null;
-  lastText: string;
   updatedAt: number;
 }
 

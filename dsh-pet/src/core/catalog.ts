@@ -226,10 +226,9 @@ export function paintRect(
  */
 export function tightWindow(
   entry: AnimationEntry | null,
-  options: { size: number; bubbleHeight?: number; minWidth?: number }
+  options: { size: number; minWidth?: number }
 ): { width: number; height: number; offsetX: number; offsetY: number } {
   const size = Math.max(32, Math.round(options.size));
-  const bubble = Math.max(0, Math.round(options.bubbleHeight ?? 0));
   // 与 paintRect 用同一个基准：角色目标高度 = size（不含再乘 BODY_RATIO）。
   // 两处若用不同比例，窗口会按小比例算、绘制按大比例画，边缘必然被裁。
   const bodyHeight = Math.max(24, Math.round(size));
@@ -257,7 +256,7 @@ export function tightWindow(
   const minW = Math.max(48, Math.round(options.minWidth ?? 0));
   // +6dp 安全余量：dp 与设备像素来回换算会损失 1~4dp 精度。
   const width = Math.max(minW, 48, Math.min(720, Math.ceil(needW) + 6));
-  const height = Math.max(48, Math.min(1200, Math.ceil(needH) + bubble + 6));
+  const height = Math.max(48, Math.min(1200, Math.ceil(needH) + 6));
   return { width, height, offsetX: 0, offsetY: 0 };
 }
 

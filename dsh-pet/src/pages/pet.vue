@@ -51,7 +51,6 @@ const state = ref<PetState>({
   toolsActive: 0,
   mood: MOOD_DEFAULT,
   lastAnimation: null,
-  lastText: '',
   updatedAt: 0
 });
 
@@ -808,7 +807,6 @@ function applyState(raw: Record<string, unknown>): void {
     toolsActive: typeof raw.toolsActive === 'number' ? raw.toolsActive : 0,
     mood: typeof raw.mood === 'number' ? raw.mood : MOOD_DEFAULT,
     lastAnimation: (raw.lastAnimation as PetState['lastAnimation']) ?? null,
-    lastText: typeof raw.lastText === 'string' ? raw.lastText : '',
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now()
   };
 
