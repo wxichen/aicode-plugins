@@ -112,7 +112,10 @@ async function resolveSource(entry: AnimationEntry): Promise<string | null> {
   if (inFlight) return inFlight;
 
   if (entry.core) {
-    const url = bundledUrl(entry.name + '.webm');
+    // 用清单里的 ASCII 资产名取文件，不用中文名：
+    // 中文名在不同 ZIP 实现、文件系统与解压工具上容易出现编码偏差，
+    // 一旦解码不一致就 404。
+    const url = bundledUrl(entry.asset);
     rememberUrl(entry.name, url);
     return url;
   }

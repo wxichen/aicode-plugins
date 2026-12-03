@@ -81,9 +81,10 @@ collect(manifest);
 // 清单本身必须在包里。
 files.add(manifestPath);
 
-// 素材目录：核心动画由 catalog 的 asset 字段在运行时拼接路径，
-// 清单里没有逐条字符串，必须整目录打入，否则装好后没有动画可播。
-const assetsDir = path.join(PLUGIN_DIR, 'assets', 'animations');
+// 素材与清单目录：页面在运行时用相对路径拼出 catalog.json 与 animations/，
+// 这些路径不会出现在 plugin.json 里，必须整目录打入。
+// 少了 catalog.json 时，浮层页面 fetch 失败，表现为「初始化失败：Failed to fetch」。
+const assetsDir = path.join(PLUGIN_DIR, 'assets');
 if (existsSync(assetsDir)) walk(assetsDir, files);
 
 let crcTable = null;
@@ -155,7 +156,10 @@ function writeZip(target, baseDir, rels) {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
+    // 通用标志位 0x800：文件名按 UTF-8 编码。
+    // 不设这一位时，解压端会按 CP437 解码非 ASCII 文件名，
+    // 结果就是包内文件变成乱码名。
+    local.writeUInt16LE(0x0800, 6);
     local.writeUInt16LE(method, 8);
     local.writeUInt16LE(dosTime, 10);
     local.writeUInt16LE(dosDate, 12);
@@ -171,7 +175,7 @@ function writeZip(target, baseDir, rels) {
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(0x0800, 8);
     cd.writeUInt16LE(method, 10);
     cd.writeUInt16LE(dosTime, 12);
     cd.writeUInt16LE(dosDate, 14);
