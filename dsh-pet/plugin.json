@@ -6,12 +6,12 @@
     "default": "DSH Pet",
     "zh-CN": "AiCode 桌宠"
   },
-  "version": "0.11.0",
+  "version": "1.0.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
-    "default": "A floating desktop pet for AiCode with canvas-rendered alpha animations, throw physics, mood, and AI-run reactions. Ships 15 core animations and downloads the full set of 106 on demand.",
-    "zh-CN": "AiCode 悬浮桌宠：canvas 逐帧渲染透明动画，支持拖拽抛掷、心情与 AI 运行状态联动；包内自带 15 个核心动画，其余 106 个可按需下载。"
+    "default": "A floating desktop pet for AiCode with canvas-rendered alpha animations. Follows your agent's activity with mood, sleep, and 106 animations (15 bundled, the rest downloadable). Speech is voiced through your configured TTS.",
+    "zh-CN": "AiCode 悬浮桌宠：canvas 逐帧渲染透明动画，跟随 AI 运行状态联动心情与睡眠，共 106 个动作（内置 15 个，其余按需下载）。台词通过已配置的 TTS 以语音播出。"
   },
   "license": "MIT",
   "icon": "assets/logo.png",
@@ -25,11 +25,11 @@
   },
   "contributes": {
     "modelAccess": {
-      "purpose": "按使用者配置的人设，为桌宠生成气泡台词与状态反馈"
+      "purpose": "按使用者配置的人设，为桌宠生成语音台词与状态反馈"
     },
     "configPage": "pages/config.html",
     "overlay": {
-      "purpose": "显示 AiCode 桌宠、运行状态和交互气泡",
+      "purpose": "显示 AiCode 桌宠、运行状态与动画反馈",
       "surfaces": [
         {
           "id": "pet",
@@ -98,8 +98,8 @@
           "zh-CN": "让桌宠说话"
         },
         "description": {
-          "default": "Show a short message in the AiCode floating pet bubble.",
-          "zh-CN": "让 AiCode 桌宠显示一条简短气泡消息。"
+          "default": "Have the AiCode pet speak a short line aloud through the configured TTS.",
+          "zh-CN": "让 AiCode 桌宠用已配置的 TTS 说一句简短的话。"
         },
         "inputSchema": "schemas/say.input.json",
         "handler": "tools.say"

@@ -110,7 +110,7 @@ export function transition(machine: PetMachine, event: PetEvent, now: number): P
       return phase === 'boot' ? enter(machine, 'idle', now) : null;
 
     case 'dragStart':
-      if (phase === 'fly') return null;
+      // 飞行中按住 = 接住：允许直接回到拖拽，否则一旦 fly 没落地就永久卡死。
       return { ...enter(machine, 'drag', now), frozen: true };
 
     case 'dragEnd':

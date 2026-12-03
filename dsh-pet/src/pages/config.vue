@@ -16,6 +16,7 @@
         <setting-switch v-model="settings.pet.alwaysOnTop" title="始终置顶" subtitle="关闭后只在 AiCode 位于前台时显示" @update:model-value="save" />
         <aicode-divider />
         <setting-switch v-model="settings.pet.snap" title="贴边吸附" subtitle="拖到屏幕边缘 40dp 内自动贴边" @update:model-value="save" />
+
         <aicode-divider />
         <setting-switch v-model="settings.pet.clickSound" title="点击音效" subtitle="点一下桌宠时播放合成的提示音" @update:model-value="save" />
       </aicode-group>
@@ -23,22 +24,66 @@
       <aicode-group title="大小">
         <div class="slider-row">
           <div class="slider-head">
-            <span>角色高度</span>
+            <span>角色大小</span>
             <span class="value">{{ settings.pet.size }} dp</span>
           </div>
-          <input v-model.number="settings.pet.size" type="range" :min="SIZE_MIN" :max="SIZE_MAX" step="8" @change="save" />
-          <p class="hint">决定角色本体的高度，窗口会按动画的可见范围自动收放。</p>
+          <input v-model.number="settings.pet.size" type="range" :min="SIZE_MIN" :max="SIZE_MAX" step="4" @change="save" />
+          <p class="hint">角色本体的大小（dp）。切换动作时保持不变。</p>
         </div>
       </aicode-group>
 
-      <aicode-group title="气泡">
-        <aicode-field label="停留时间">
-          <aicode-select v-model="bubbleDuration" :options="bubbleDurations" />
-        </aicode-field>
+      <aicode-group title="显示面积">
+        <div class="slider-row">
+          <div class="slider-head">
+            <span>悬浮窗完整度</span>
+            <span class="value">{{ settings.pet.areaPercent }}%</span>
+          </div>
+          <input
+            v-model.number="settings.pet.areaPercent"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            @change="saveArea"
+          />
+          <p class="hint">
+            100% 完整显示所有动作；0% 只保留角色本体，超出部分会被裁掉。
+          </p>
+        </div>
         <aicode-divider />
-        <aicode-field label="位置">
-          <aicode-select v-model="settings.bubble.placement" :options="placements" @update:model-value="save" />
-        </aicode-field>
+        <setting-switch
+          v-model="settings.pet.areaFineTune"
+          title="精细调整四边"
+          subtitle="关闭时用上面的完整度；打开后按角色本体单独设置上下左右留白"
+          @update:model-value="saveArea"
+        />
+        <template v-if="settings.pet.areaFineTune">
+          <aicode-divider />
+          <div v-for="dir in INSET_DIRS" :key="dir.key" class="slider-row">
+            <div class="slider-head">
+              <span>{{ dir.label }}</span>
+              <span class="value">{{ settings.pet.areaInset[dir.key] }} dp</span>
+            </div>
+            <input
+              v-model.number="settings.pet.areaInset[dir.key]"
+              type="range"
+              :min="INSET_MIN"
+              :max="INSET_MAX"
+              step="2"
+              @change="saveArea"
+            />
+          </div>
+          <p class="hint">
+            以角色本体为基准向四个方向扩出留白；负值表示收进本体（会裁到本体边缘）。
+          </p>
+        </template>
+        <aicode-divider />
+        <setting-switch
+          v-model="settings.pet.showAreaOutline"
+          title="显示悬浮窗范围"
+          subtitle="在悬浮窗边缘画一圈淡虚线，方便确认可点击区域"
+          @update:model-value="save"
+        />
       </aicode-group>
 
       <aicode-group title="当前状态">
@@ -84,10 +129,6 @@
       </aicode-group>
 
       <aicode-group title="手感">
-        <aicode-field label="拖拽抛掷">
-          <aicode-select v-model="throwPowerValue" :options="throwPowers" />
-        </aicode-field>
-        <aicode-divider />
         <aicode-field label="点击后安静（秒）">
           <input v-model.number="tapQuietSec" class="num-input" type="number" min="0" max="60" @change="save" />
         </aicode-field>
@@ -128,15 +169,12 @@
         </div>
       </aicode-group>
 
-      <aicode-group title="朗读">
-        <setting-switch
-          :model-value="settings.voice.speakAloud"
-          title="朗读台词"
-          subtitle="气泡出现时用云端语音念出来，需先配置 TTS"
-          @update:model-value="toggleSpeakAloud"
-        />
-        <template v-if="settings.voice.speakAloud">
-          <aicode-divider />
+      <aicode-group title="语音（说出台词）">
+        <p class="hint">
+          桌宠没有文字气泡，台词一律用语音念出来。不配置语音时桌宠只会做动作，不会说话。
+        </p>
+        <aicode-divider />
+        <template v-if="true">
           <aicode-field label="供应商">
             <aicode-select v-model="ttsDraft.providerId" :options="ttsProviderOptions" @update:model-value="onTtsProviderPick" />
           </aicode-field>
@@ -248,6 +286,8 @@ import { computed, defineComponent, h, onMounted, ref, resolveComponent } from '
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
+  INSET_MAX,
+  INSET_MIN,
   MOOD_DEFAULT,
   SIZE_MAX,
   SIZE_MIN,
@@ -343,34 +383,10 @@ const ttsProviderOptions = [
   { label: 'Gemini', value: 'gemini' }
 ];
 
-const bubbleDurations = [
-  { label: '3 秒', value: '3000' },
-  { label: '6 秒', value: '6000' },
-  { label: '10 秒', value: '10000' },
-  { label: '15 秒', value: '15000' }
-];
-const placements = [
-  { label: '自动', value: 'auto' },
-  { label: '气泡在上', value: 'above' },
-  { label: '气泡在下', value: 'below' }
-];
-const throwPowers = [
-  { label: '关闭', value: '0' },
-  { label: '标准', value: '1' },
-  { label: '更弹', value: '1.5' }
-];
 const assetSources = [
   { label: '官方 Release', value: 'auto' },
   { label: '自建镜像', value: 'custom' }
 ];
-
-const bubbleDuration = computed({
-  get: () => String(settings.value.bubble.durationMs),
-  set: (value: string) => {
-    settings.value.bubble.durationMs = Number(value) || 6000;
-    void save();
-  }
-});
 
 const idleMinSec = computed({
   get: () => Math.round(settings.value.behavior.idleMinMs / 1000),
@@ -395,14 +411,6 @@ const tapQuietSec = computed({
   get: () => Math.round(settings.value.behavior.tapQuietMs / 1000),
   set: (value: number) => {
     settings.value.behavior.tapQuietMs = Math.max(0, Math.min(60, Number(value) || 0)) * 1000;
-  }
-});
-
-const throwPowerValue = computed({
-  get: () => String(settings.value.throwPower),
-  set: (value: string) => {
-    settings.value.throwPower = Number(value) || 0;
-    void save();
   }
 });
 
@@ -573,11 +581,6 @@ function toggleVoice(enabled: boolean): void {
   void save();
 }
 
-function toggleSpeakAloud(enabled: boolean): void {
-  settings.value.voice = { ...settings.value.voice, speakAloud: enabled };
-  void save();
-}
-
 function onTtsProviderPick(value: string): void {
   const provider = value === 'none' ? 'none' : value === 'gemini' ? 'gemini' : 'openai';
   ttsDraft.value.provider = provider;
@@ -685,20 +688,55 @@ async function downloadAssets(): Promise<void> {
   downloading.value = true;
   assetHint.value = '';
   try {
-    const result = await aicode.invoke<{ ok?: boolean; message?: string; failed?: number }>('ui.assets.download');
-    assetHint.value = result?.message ?? (result?.ok ? '全部下载完成' : '下载结束，部分素材失败');
-    await loadAssets();
+    const result = await aicode.invoke<{ ok?: boolean; started?: boolean; message?: string }>('ui.assets.download');
+    if (result?.message) assetHint.value = result.message;
+    // 下载在后台跑，这里轮询进度；取消按钮因此随时可点。
+    await watchDownload();
     await loadAnimations();
   } catch (error) {
     assetHint.value = '下载失败：' + (error as Error).message;
   } finally {
     downloading.value = false;
+    downloadWatchTimer = null;
   }
 }
 
+let downloadWatchTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 轮询后台下载状态，直到结束。 */
+function watchDownload(): Promise<void> {
+  return new Promise((resolve) => {
+    const tick = async (): Promise<void> => {
+      await loadAssets();
+      if (!downloading.value) {
+        if (downloadWatchTimer) clearInterval(downloadWatchTimer);
+        downloadWatchTimer = null;
+        assetHint.value = assetHint.value || '下载已结束';
+        resolve();
+      }
+    };
+    if (downloadWatchTimer) clearInterval(downloadWatchTimer);
+    downloadWatchTimer = setInterval(() => void tick(), 700);
+    void tick();
+  });
+}
+
 async function cancelDownload(): Promise<void> {
-  await aicode.invoke('ui.assets.cancel').catch(() => {});
   assetHint.value = '正在取消…';
+  // 先把按钮状态切掉，给用户即时反馈；后台真正停下后再刷新一次。
+  downloading.value = false;
+  if (downloadWatchTimer) {
+    clearInterval(downloadWatchTimer);
+    downloadWatchTimer = null;
+  }
+  try {
+    const result = await aicode.invoke<{ ok?: boolean; message?: string }>('ui.assets.cancel');
+    assetHint.value = result?.message || '已取消，已下载的部分会保留';
+  } catch (error) {
+    assetHint.value = '取消失败：' + (error as Error).message;
+  }
+  await loadAssets();
+  await loadAnimations();
 }
 
 function toggleAnimation(name: string): void {
@@ -710,6 +748,18 @@ function toggleAnimation(name: string): void {
   if (row) row.disabled = !row.disabled;
   void save();
 }
+
+/** 显示面积变化：清掉尺寸缓存并按新面积重排窗口。 */
+async function saveArea(): Promise<void> {
+  await save();
+}
+
+const INSET_DIRS = [
+  { key: 'top', label: '上边留白' },
+  { key: 'bottom', label: '下边留白' },
+  { key: 'left', label: '左边留白' },
+  { key: 'right', label: '右边留白' }
+] as const;
 
 async function reset(): Promise<void> {
   if (saving.value) return;

@@ -28,6 +28,7 @@ import {
   updateSettings
 } from './host/store';
 import {
+  aliveOverlayId,
   closeOverlay,
   currentOverlayId,
   lastLaunchError,
@@ -63,6 +64,7 @@ import {
 import {
   assetStatus,
   cancelDownload,
+  startDownloadInBackground,
   downloadAssetPack,
   installedAssets,
   loadAssetState,
@@ -102,9 +104,10 @@ async function applyEnabledState(reveal: boolean): Promise<{ opened: boolean; cl
     return { opened: false, closed: true };
   }
   restartTimers();
-  if (currentOverlayId()) {
+  // 已完成窗口创建 + 设置/状态同步，视为「无需动作」。
+  if (await aliveOverlayId()) {
     await publishSettings();
-    await publishState(state.lastAnimation, state.lastText);
+    await publishState(state.lastAnimation);
     return { opened: false, closed: false };
   }
   if (!reveal) return { opened: false, closed: false };
@@ -119,8 +122,9 @@ async function say(text: string, animation?: string | null): Promise<void> {
     const opened = await openPet();
     if (!opened.ok) throw new Error(opened.message || opened.code || '桌宠浮层不可用');
   }
-  await publishState(animation ?? null, text);
+  await publishState(animation ?? null);
   void settings;
+  void text;
 }
 
 async function interact(kind: string): Promise<{ ok: boolean; mood: number; text: string; source: string }> {
@@ -134,7 +138,7 @@ async function interact(kind: string): Promise<{ ok: boolean; mood: number; text
   }
   const line = await sayLine(spec.kind, state.mood);
   const mood = applyMood(spec.moodDelta);
-  await publishState(spec.animation, line.text);
+  await publishState(spec.animation);
   touchActivity();
   return { ok: true, mood, text: line.text, source: line.source };
 }
@@ -149,7 +153,7 @@ async function playNamed(animation: string): Promise<void> {
   const items = animationCatalog();
   const known = items.length === 0 || Boolean(findEntry(items, animation));
   if (!known) throw new Error(`没有叫「${animation}」的动画`);
-  await publishState(animation, undefined);
+  await publishState(animation);
 }
 
 const handlers: Record<string, PluginHandler> = {
@@ -179,7 +183,7 @@ const handlers: Record<string, PluginHandler> = {
     state.toolsActive = 0;
     if (!currentOverlayId()) return { ok: true };
     if (getSettings().workStatusEnabled) {
-      await publishState('工作状态-思考冒泡', undefined);
+      await publishState('工作状态-思考冒泡');
     }
     return { ok: true };
   },
@@ -192,7 +196,7 @@ const handlers: Record<string, PluginHandler> = {
     if (!currentOverlayId()) return { ok: true };
     if (!getSettings().workStatusEnabled) return { ok: true };
     const animation = state.toolsActive > 1 ? '工作状态-忙碌点按' : '工作状态-清点归档';
-    await publishState(animation, undefined);
+    await publishState(animation);
     return { ok: true };
   },
 
@@ -201,7 +205,7 @@ const handlers: Record<string, PluginHandler> = {
     state.toolsActive = Math.max(0, state.toolsActive - 1);
     if (!currentOverlayId() || !getSettings().workStatusEnabled) return { ok: true };
     if (readString(args, 'status') === 'error') {
-      await publishState('工作状态-垂头叹气冒汗', undefined);
+      await publishState('工作状态-垂头叹气冒汗');
     }
     return { ok: true };
   },
@@ -216,7 +220,7 @@ const handlers: Record<string, PluginHandler> = {
     if (currentOverlayId() && settings.workStatusEnabled) {
       applyMood(succeeded ? 6 : -4);
       const line = await speakLine(succeeded ? 'success' : 'error', state.mood);
-      await publishState(succeeded ? '工作状态-雀跃庆祝' : '工作状态-垂头叹气冒汗', line.text);
+      await publishState(succeeded ? '工作状态-雀跃庆祝' : '工作状态-垂头叹气冒汗');
       void sayAloudSafe(line.text);
     }
     if (succeeded ? settings.notifyOnRunFinished : settings.notifyOnToolError) {
@@ -240,14 +244,14 @@ const handlers: Record<string, PluginHandler> = {
       case 'pet.ready': {
         await publishSettings();
         await postOverlay({ type: 'pet.assets', names: installedAssets() });
-        await publishState(state.lastAnimation, state.lastText);
+        await publishState(state.lastAnimation);
         return { ok: true };
       }
       case 'pet.tap': {
         touchActivity();
         applyMood(1);
         if (state.sleeping) {
-          await publishState('原地小憩沉眠', '唔……我在睡觉呢。');
+          await publishState('原地小憩沉眠');
         }
         return { ok: true };
       }
@@ -301,7 +305,7 @@ const handlers: Record<string, PluginHandler> = {
       }
       case 'pet.refresh': {
         await publishSettings();
-        await publishState(state.lastAnimation, state.lastText);
+        await publishState(state.lastAnimation);
         return { ok: true };
       }
       default:
@@ -318,25 +322,30 @@ const handlers: Record<string, PluginHandler> = {
 
   'ui.settings.save': async (args: PluginArgs) => {
     await load();
-    const before = getSettings();
     await updateSettings(args.settings);
     const after = getSettings();
-    const result = await applyEnabledState(!before.pet.enabled && after.pet.enabled);
+    // 每次保存都按当前开关收敛窗口状态：只依赖「由关转开」的话，
+    // 首次安装（enabled 本来就是 true）永远不会创建窗口。
+    const result = await applyEnabledState(after.pet.enabled);
     await publishSettings();
     return { settings: after, ...overlayState(), ...result };
   },
 
   'ui.settings.reset': async () => {
     await load();
-    const before = getSettings();
     await updateSettings(DEFAULT_SETTINGS);
-    const result = await applyEnabledState(!before.pet.enabled && DEFAULT_SETTINGS.pet.enabled);
+    const result = await applyEnabledState(DEFAULT_SETTINGS.pet.enabled);
     await publishSettings();
     return { settings: getSettings(), ...overlayState(), ...result };
   },
 
   'ui.pet.state': async () => {
     await load();
+    // 兜底自愈：开关是开的、但窗口其实不存在时顺手补建一次。
+    // 用户打开设置页这一动作本身就是「现在要用桌宠」的明确信号。
+    if (getSettings().pet.enabled && !(await aliveOverlayId())) {
+      await openPet().catch(() => null);
+    }
     return {
       settings: getSettings(),
       state,
@@ -405,7 +414,13 @@ const handlers: Record<string, PluginHandler> = {
     return assetStatus();
   },
 
-  'ui.assets.download': async () => downloadAssetPack(),
+  'ui.assets.downloaded': async () => {
+    await load();
+    return { names: installedAssets() };
+  },
+
+  // 后台启动：设置页的取消按钮要在下载过程中立即可用。
+  'ui.assets.download': async () => startDownloadInBackground(),
 
   'ui.assets.cancel': async () => {
     cancelDownload();

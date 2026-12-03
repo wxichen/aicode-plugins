@@ -34,12 +34,15 @@ export async function speakLine(kind: VoiceKind, mood: number): Promise<LineResu
 }
 
 /**
- * 台词落到气泡后朗读。
- * 失败只记日志，不影响气泡与动画；新台词视为打断上一句。
+ * 台词以语音形式输出。
+ *
+ * 气泡已移除，语音是台词唯一的出口，因此不再受「朗读开关」限制：
+ * 只要配置了 TTS 供应商就念出来。未配置时静默（没有别的展示渠道）。
+ * 失败只记日志，不影响动画；新台词视为打断上一句。
  */
 export async function speakAloud(text: string): Promise<void> {
   const settings = getSettings();
-  if (!settings.voice.speakAloud || settings.voice.tts.provider === 'none') return;
+  if (settings.voice.tts.provider === 'none') return;
   if (!currentOverlayId()) return;
   try {
     const audio = await synthesize(settings, text);
@@ -50,7 +53,7 @@ export async function speakAloud(text: string): Promise<void> {
   }
 }
 
-/** 显示一句台词并按需朗读。 */
+/** 生成一句台词并以语音输出（气泡已移除，语音是唯一出口）。 */
 export async function sayLine(kind: VoiceKind, mood: number): Promise<LineResult> {
   const line = await speakLine(kind, mood);
   void speakAloud(line.text);

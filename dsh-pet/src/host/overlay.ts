@@ -30,8 +30,30 @@ export function clearLaunchError(): void {
   launchError = '';
 }
 
+/**
+ * 确认缓存的 overlayId 仍然对应一个真实窗口。
+ *
+ * 宿主在撤销授权、系统回收、App 重启等情况下会销毁窗口，但进程里的
+ * overlayId 还在。此时再发 postMessage 只是静默失败，表现为“开关是开的，
+ * 桌宠却不显示”。这里用一个轻量请求探活，失败就丢掉旧 id 重建。
+ */
+export async function aliveOverlayId(): Promise<string | null> {
+  if (!overlayId) return null;
+  try {
+    await hostCall('host.overlay.postMessage', {
+      overlayId,
+      payload: { type: 'pet.ping' }
+    });
+    return overlayId;
+  } catch {
+    overlayId = null;
+    return null;
+  }
+}
+
 export async function ensureOverlay(width = CREATE_WIDTH, height = CREATE_HEIGHT): Promise<string> {
-  if (overlayId) return overlayId;
+  const alive = await aliveOverlayId();
+  if (alive) return alive;
   if (!overlayPromise) {
     overlayPromise = hostCall<{ overlayId?: unknown }>('host.overlay.create', {
       surface: PET_SURFACE,
@@ -69,10 +91,9 @@ export async function publishSettings(): Promise<void> {
   await postOverlay({ type: 'pet.settings', settings: getSettings() });
 }
 
-export async function publishState(animation?: string | null, text?: string): Promise<void> {
+export async function publishState(animation?: string | null): Promise<void> {
   state.updatedAt = Date.now();
   if (animation) state.lastAnimation = animation;
-  if (text !== undefined) state.lastText = text;
   await postOverlay({
     type: 'pet.state',
     state: statePayload(),
@@ -105,7 +126,7 @@ export async function openPet(): Promise<{
     await ensureOverlay();
     launchError = '';
     await publishSettings();
-    await publishState(state.lastAnimation, state.lastText);
+    await publishState(state.lastAnimation);
     return { ok: true, overlayId: overlayId ?? undefined };
   } catch (error) {
     launchError = errorCode(error) ?? 'OVERLAY_FAILED';

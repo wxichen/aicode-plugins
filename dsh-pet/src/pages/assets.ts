@@ -9,9 +9,13 @@
  * 向进程要一个资源，进程回 `assetChunk` 分片，这里拼成 Blob 再播放。
  */
 
-import { CATALOG_CANVAS, type AnimationCatalog, type AnimationEntry, normalizeCatalog } from '../core/catalog';
+import { type AnimationCatalog, type AnimationEntry, normalizeCatalog } from '../core/catalog';
 
-/** 页面内缓存的素材对象地址；blob URL 用完必须回收。 */
+/**
+ * 页面内缓存的素材对象地址；blob URL 用完必须回收。
+ * 带 LRU 上限：素材包有 91 段，全留着会让 blob 一直占内存。
+ */
+const OBJECT_URL_LIMIT = 32;
 const objectUrls = new Map<string, string>();
 const pending = new Map<string, Promise<string>>();
 
@@ -42,6 +46,12 @@ export function cachedUrl(name: string): string | undefined {
 export function rememberUrl(name: string, url: string): void {
   releaseUrl(name);
   objectUrls.set(name, url);
+  // 超出上限就释放最早写入的（Map 保持插入顺序）。
+  while (objectUrls.size > OBJECT_URL_LIMIT) {
+    const oldest = objectUrls.keys().next().value;
+    if (!oldest || oldest === name) break;
+    releaseUrl(oldest);
+  }
 }
 
 export function setPending(name: string, task: Promise<string>): void {
@@ -51,52 +61,6 @@ export function setPending(name: string, task: Promise<string>): void {
 
 export function pendingUrl(name: string): Promise<string> | undefined {
   return pending.get(name);
-}
-
-/**
- * 计算一条素材在画布上的绘制参数。
- * 素材只画 box 区域，等比缩放到目标尺寸，绝不拉伸——旧实现在窗口尺寸
- * 来不及跟上时会把人偶拉扁，这里用等比包含从根上避免。
- */
-export interface PaintRect {
-  sx: number;
-  sy: number;
-  sw: number;
-  sh: number;
-  dx: number;
-  dy: number;
-  dw: number;
-  dh: number;
-}
-
-export function paintRect(
-  entry: AnimationEntry | null,
-  canvasWidth: number,
-  canvasHeight: number,
-  /** 底部留给气泡等 UI 的高度（CSS 像素）；角色只在剩余区域内居中。 */
-  bottomInset = 0
-): PaintRect {
-  const [canvasW, canvasH] = CATALOG_CANVAS;
-  const box = entry?.box ?? [0, 0, canvasW, canvasH];
-  const sx = Math.max(0, Math.min(canvasW - 1, box[0]));
-  const sy = Math.max(0, Math.min(canvasH - 1, box[1]));
-  const sw = Math.max(1, Math.min(canvasW - sx, box[2]));
-  const sh = Math.max(1, Math.min(canvasH - sy, box[3]));
-
-  const usableHeight = Math.max(1, canvasHeight - Math.max(0, bottomInset));
-  const scale = Math.min(canvasWidth / sw, usableHeight / sh);
-  const dw = sw * scale;
-  const dh = sh * scale;
-  return {
-    sx,
-    sy,
-    sw,
-    sh,
-    dx: (canvasWidth - dw) / 2,
-    dy: (usableHeight - dh) / 2,
-    dw,
-    dh
-  };
 }
 
 export interface CatalogSource {

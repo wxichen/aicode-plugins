@@ -14,7 +14,9 @@
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
 import { get as httpsGet } from 'node:https';
+import type { ClientRequest } from 'node:http';
 import { normalizeCatalog, type AnimationEntry } from './core';
+import { CATALOG_JSON } from './catalog-data';
 import { getSettings } from './host/store';
 import { postOverlay } from './host/overlay';
 
@@ -30,16 +32,21 @@ let catalog: AnimationEntry[] = [];
 let installed = new Set<string>();
 let running = false;
 let cancelled = false;
+/** 正在进行的下载请求；取消时直接 destroy，不等它自然超时。 */
+const activeRequests = new Set<ClientRequest>();
+
+/** 取消时抛这个，便于和普通网络错误区分。 */
+class CancelledError extends Error {
+  constructor() {
+    super('已取消');
+    this.name = 'CancelledError';
+  }
+}
 
 export async function loadAssetState(): Promise<void> {
-  let raw: unknown = null;
-  try {
-    const cached = await hostCall<{ content?: unknown }>('host.fs.read', { path: 'data://catalog.json' });
-    if (typeof cached?.content === 'string') raw = JSON.parse(cached.content);
-  } catch {
-    raw = null;
-  }
-  catalog = normalizeCatalog(raw);
+  // 清单随构建内联：data:// 目录里没有 catalog.json（也没必要写一份），
+  // 之前只读文件导致「没有素材清单」。
+  catalog = normalizeCatalog(CATALOG_JSON);
   installed = new Set(await listInstalled());
 }
 
@@ -81,8 +88,11 @@ function baseUrlFor(file: string): string {
  * 有完整网络能力，直接 https 请求最稳妥。
  */
 function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
+  if (cancelled) return Promise.reject(new CancelledError());
   return new Promise((resolve, reject) => {
     const request = httpsGet(url, { timeout: timeoutMs }, (response) => {
+      // 重定向后要重新发请求，旧请求已结束，先从活动集合移除。
+      activeRequests.delete(request);
       const status = response.statusCode ?? 0;
       // GitHub Release 资产会 302 到对象存储，这里手动跟一次。
       const location = response.headers.location;
@@ -109,13 +119,23 @@ function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
       response.on('end', () => resolve(Buffer.concat(chunks)));
       response.on('error', reject);
     });
-    request.on('timeout', () => request.destroy(new Error('下载超时')));
-    request.on('error', reject);
+    activeRequests.add(request);
+    request.on('timeout', () => {
+      activeRequests.delete(request);
+      request.destroy(new Error('下载超时'));
+    });
+    request.on('error', (error) => {
+      activeRequests.delete(request);
+      // 取消导致的 aborted 转成 CancelledError，便于上层识别。
+      reject(cancelled ? new CancelledError() : error);
+    });
+    request.on('close', () => activeRequests.delete(request));
   });
 }
 
 /** 逐个下载：每个素材一个请求，成功即落盘并更新状态。 */
-async function downloadOne(entry: AnimationEntry): Promise<boolean> {
+async function downloadOne(entry: AnimationEntry): Promise<boolean | 'cancelled'> {
+  if (cancelled) return 'cancelled';
   // 用 catalog 里的 ASCII 资产名：Release 资产不能含中文。
   const url = baseUrlFor(entry.asset);
   try {
@@ -136,6 +156,8 @@ async function downloadOne(entry: AnimationEntry): Promise<boolean> {
     installed.add(entry.name);
     return true;
   } catch (error) {
+    // 取消不算失败，也不要写日志噪声。
+    if (error instanceof CancelledError || cancelled) return 'cancelled';
     log(`下载 ${entry.name} 异常：${error instanceof Error ? error.message : String(error)}`);
     return false;
   }
@@ -163,8 +185,36 @@ export function assetStatus(): Record<string, unknown> {
   };
 }
 
+/**
+ * 后台启动下载，立即返回。
+ *
+ * 设置页的取消按钮必须在下载过程中可点、并且立刻有反应；
+ * 若等整个下载跑完才返回，界面上看就是「点了取消没反应」。
+ */
+export function startDownloadInBackground(): Record<string, unknown> {
+  if (running) return { ok: true, started: false, message: '正在下载中' };
+  // 先把 cancelled 复位再交给后台任务，避免上一次的取消标志影响本次。
+  cancelled = false;
+  void downloadAssetPack().catch(() => {});
+  return { ok: true, started: true };
+}
+
+export function isDownloading(): boolean {
+  return running;
+}
+
 export function cancelDownload(): void {
   cancelled = true;
+  // 真正中断进行中的请求：只设标志位的话，每个 worker 都要等当前文件
+  // 下载完（最长 60 秒）才检查，用户点取消会像没反应。
+  for (const request of activeRequests) {
+    try {
+      request.destroy(new CancelledError());
+    } catch {
+      // 忽略。
+    }
+  }
+  activeRequests.clear();
 }
 
 /**
@@ -195,9 +245,10 @@ export async function downloadAssetPack(): Promise<Record<string, unknown>> {
       const entry = pending[index];
       if (!entry) return;
       progress.current = entry.name;
-      const ok = await downloadOne(entry);
+      const result = await downloadOne(entry);
+      if (result === 'cancelled' || cancelled) return;
       progress.done += 1;
-      if (ok) progress.ok += 1;
+      if (result) progress.ok += 1;
       else progress.failed += 1;
       await postOverlay({ type: 'pet.assetProgress', progress }).catch(() => {});
     }

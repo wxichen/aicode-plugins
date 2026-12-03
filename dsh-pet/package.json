@@ -1,13 +1,13 @@
 {
   "name": "aicode-plugin-dsh-pet",
   "private": true,
-  "version": "0.11.0",
+  "version": "1.0.0",
   "description": "AiCode 桌宠插件 wxichen.dsh-pet",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
-    "test": "node test/core.test.cjs && node test/runtime.test.cjs",
+    "test": "node test/core.test.cjs && node test/asset-cancel.test.cjs && node test/runtime.test.cjs",
     "test:core": "node test/core.test.cjs",
     "test:e2e": "node test/runtime.test.cjs"
   },

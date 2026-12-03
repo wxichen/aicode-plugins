@@ -9,7 +9,7 @@ import { hostCall, log } from '@jieapi/plugin-sdk';
 import { clampMood } from '../core/settings';
 import { getSettings, state, persistState } from './store';
 import { closeOverlay, currentOverlayId, openPet, postOverlay, publishState } from './overlay';
-import { speakLine } from '../speech';
+import { speakAloud, speakLine } from '../speech';
 
 const MOOD_DRIFT_MS = 10 * 60_000;
 const MOOD_DRIFT_STEP = 2;
@@ -35,7 +35,9 @@ function canPoke(): boolean {
 export async function whisper(): Promise<void> {
   if (!canPoke()) return;
   const line = await speakLine('idle', state.mood);
-  await publishState(state.mood < 30 ? '东张西望' : null, line.text);
+  // 碎碎念改为语音输出（气泡已移除）。
+  void speakAloud(line.text);
+  await publishState(state.mood < 30 ? '东张西望' : null);
 }
 
 function startWhisper(): void {
@@ -69,7 +71,6 @@ function statePayloadForOverlay(): Record<string, unknown> {
     toolsActive: state.toolsActive,
     mood: state.mood,
     lastAnimation: state.lastAnimation,
-    lastText: state.lastText,
     updatedAt: state.updatedAt
   };
 }
@@ -111,7 +112,8 @@ export async function setSleeping(next: boolean): Promise<{ ok: boolean; sleepin
   persistState();
   if (currentOverlayId()) {
     const line = await speakLine(next ? 'sleep' : 'wake', state.mood);
-    await publishState(next ? '原地小憩沉眠' : '打瞌睡被惊醒', line.text);
+    void speakAloud(line.text);
+    await publishState(next ? '原地小憩沉眠' : '打瞌睡被惊醒');
   }
   if (!next) restartTimers();
   return { ok: true, sleeping: state.sleeping };
@@ -146,17 +148,20 @@ export async function startAutomatically(): Promise<{ ok: boolean; overlayId?: s
   }
   if (!settings.pet.autoStart) return { ok: true };
 
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  // App 冷启动时浮层服务与权限往往还没就绪，第一次 create 会失败。
+  // 之前的重试窗口只有约 2.4 秒，太短；这里按递增间隔退避到约 10 秒，
+  // 覆盖「刚装好第一次打开 App」这种最慢的情况。
+  const delays = [400, 900, 1800, 3000, 4000];
+  let lastError: { code?: string; message?: string } | null = null;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
     const result = await openPet();
     if (result.ok) return { ok: true, overlayId: result.overlayId };
     lastError = result;
-    const code = result.code ?? '';
-    // 授权类错误重试没有意义，直接返回让上层安静处理。
-    if (code === 'OVERLAY_NOT_AUTHORIZED' || code === 'OVERLAY_SYSTEM_PERMISSION_MISSING') break;
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1200));
+    if (attempt < delays.length) {
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
   }
-  return { ok: false, code: (lastError as { code?: string } | null)?.code ?? 'OVERLAY_FAILED' };
+  return { ok: false, code: lastError?.code ?? 'OVERLAY_FAILED' };
 }
 
 /** 系统通知：任务完成/异常。 */

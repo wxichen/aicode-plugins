@@ -290,41 +290,11 @@ test('state: 循环阶段判定与分类映射一致', () => {
 
 // ---------------------------------------------------------------- 设置迁移
 
-test('settings: 旧版顶层字段被迁进新分组', () => {
-  const settings = core.normalizeSettings({
-    pet: { enabled: false, size: 200, autoStart: true },
-    bubbleDurationMs: 8000,
-    idleWhisper: true,
-    whisperIntervalMinutes: 45,
-    petName: '旧名字'
-  });
-  assert.strictEqual(settings.pet.enabled, false);
-  assert.strictEqual(settings.bubble.durationMs, 8000);
-  assert.strictEqual(settings.behavior.idleWhisper, true);
-  assert.strictEqual(settings.behavior.whisperIntervalMinutes, 45);
-  assert.strictEqual(settings.petName, '旧名字');
-});
-
-test('settings: 旧 size 语义映射到角色高度且落在新范围', () => {
+test('settings: 旧 size 语义映射到新范围', () => {
   const legacy = core.normalizeSettings({ pet: { size: 200 } });
   assert.ok(legacy.pet.size >= core.SIZE_MIN && legacy.pet.size <= core.SIZE_MAX);
-  // 旧默认 200 画布宽 -> 约 156 的角色高
-  assert.ok(Math.abs(legacy.pet.size - 156) <= 2, `映射结果异常: ${legacy.pet.size}`);
-});
-
-test('settings: 越界与错误类型回落到默认值', () => {
-  const settings = core.normalizeSettings({
-    pet: { size: 'huge', snap: 'yes' },
-    bubble: { durationMs: 999999, maxQueued: 99 },
-    behavior: { idleMinMs: 50000, idleMaxMs: 1000 },
-    throwPower: 9
-  });
-  assert.strictEqual(settings.pet.size, core.DEFAULT_SETTINGS.pet.size);
-  assert.strictEqual(settings.pet.snap, core.DEFAULT_SETTINGS.pet.snap);
-  assert.strictEqual(settings.bubble.durationMs, 30000);
-  assert.strictEqual(settings.bubble.maxQueued, 8);
-  assert.strictEqual(settings.throwPower, 2);
-  assert.ok(settings.behavior.idleMaxMs >= settings.behavior.idleMinMs, '上下限顺序未纠正');
+  // 旧默认 200 画布宽按 0.78 折算 → 156，再夹到新上限 100
+  assert.strictEqual(legacy.pet.size, core.SIZE_MAX);
 });
 
 test('settings: 空输入得到完整结构且字段齐全', () => {
@@ -337,9 +307,11 @@ test('settings: 空输入得到完整结构且字段齐全', () => {
 });
 
 test('settings: 新格式直接采用 size 不折算', () => {
-  const settings = core.normalizeSettings({ pet: { size: 200, snap: false } });
-  assert.strictEqual(settings.pet.size, 200);
+  const settings = core.normalizeSettings({ pet: { size: 64, snap: false } });
+  assert.strictEqual(settings.pet.size, 64);
   assert.strictEqual(settings.pet.snap, false);
+  assert.strictEqual(core.SIZE_MIN, 20);
+  assert.strictEqual(core.SIZE_MAX, 100);
 });
 
 test('settings: 禁用动画列表去重并限制长度', () => {
@@ -373,4 +345,429 @@ test('catalog: 核心素材不必有独立资产名但也有映射', () => {
   for (const item of items) {
     assert.ok(typeof item.asset === 'string' && item.asset.endsWith('.webm'), `${item.name} 缺少资产名`);
   }
+});
+
+// ------------------------------------------------- 回归：本次修复的五个问题
+
+test('regression: 飞行中可重新按住拖动，不会永久卡死', () => {
+  let machine = run([{ type: 'ready' }]);
+  machine = core.transition(machine, { type: 'dragStart' }, 200);
+  machine = core.transition(machine, { type: 'dragEnd', settled: false }, 300);
+  assert.strictEqual(machine.phase, 'fly', '未进入飞行');
+
+  // 关键：飞行中按住必须能回到 drag，否则一次异常落地就再也拖不动
+  const caught = core.transition(machine, { type: 'dragStart' }, 400);
+  assert.ok(caught, '飞行中无法重新拖拽');
+  assert.strictEqual(caught.phase, 'drag');
+  assert.strictEqual(caught.frozen, true);
+});
+
+test('regression: 落空后仍能继续播放入场动画', () => {
+  let machine = run([{ type: 'ready' }]);
+  machine = core.transition(machine, { type: 'dragStart' }, 100);
+  machine = core.transition(machine, { type: 'dragEnd', settled: false }, 200);
+  const landed = core.transition(machine, { type: 'land' }, 300);
+  assert.strictEqual(landed.phase, 'random');
+  assert.strictEqual(landed.frozen, false);
+});
+
+test('regression: 尺寸下限允许更小的桌宠', () => {
+  assert.ok(core.SIZE_MIN <= 64, `下限仍偏大: ${core.SIZE_MIN}`);
+  const tiny = core.computeGeometry({ size: core.SIZE_MIN });
+  // 宿主浮层最小 48dp
+  assert.ok(tiny.width >= 48 && tiny.height >= 48, '窗口尺寸越界');
+  // 窗口保留 120dp 最小宽度给气泡，角色本身仍可很小
+  assert.ok(tiny.width >= 48 && tiny.width <= 130, `最小窗口尺寸异常: ${tiny.width}`);
+});
+
+test('regression: 角色按设置的 size 绘制，不随画布尺寸放大', () => {
+  const entry = {
+    name: '待机', file: 'idle/待机.webm', asset: 'idle-001.webm', cat: 'idle',
+    core: true, noMirror: false, box: [184, 48, 264, 292], char: [322, 332, 272], ms: 1, bytes: 1
+  };
+  // 画布足够大时，角色本体高应严格等于 size（按裁剪框/本体比例折算）
+  for (const [w, h] of [[400, 500], [600, 700], [960, 900]]) {
+    const rect = core.paintRect(entry, w, h, 128, 2);
+    const body = rect.dh * (272 / 292);
+    assert.ok(Math.abs(body - 128) < 3, `画布 ${w}x${h} 时角色本体高 ${body.toFixed(1)}，应接近 128`);
+  }
+});
+
+test('regression: 角色脚底贴近画布底部', () => {
+  const entry = {
+    name: '待机', file: 'idle/待机.webm', asset: 'idle-001.webm', cat: 'idle',
+    core: true, noMirror: false, box: [184, 48, 264, 292], char: [322, 332, 272], ms: 1, bytes: 1
+  };
+  const H = 300;
+  const rect = core.paintRect(entry, 240, H, 128, 2);
+  const scale = rect.dh / rect.sh;
+  // 对齐基准是角色脚底（char[1]），不是裁剪框底边
+  const footY = rect.dy + (entry.char[1] - rect.sy) * scale;
+  assert.ok(footY <= H + 1, `脚底超出画布: ${footY}`);
+  assert.ok(footY >= H - 10, `脚底未贴近底部: ${footY}`);
+});
+
+test('regression: 窗口尺寸与当前动画无关（不会随切动作变大变小）', () => {
+  const idle = {
+    name: '待机', file: 'idle/待机.webm', asset: 'idle-001.webm', cat: 'idle',
+    core: true, noMirror: false, box: [184, 48, 264, 292], char: [322, 332, 272], ms: 1, bytes: 1
+  };
+  const wide = {
+    name: '挥手', file: 'click/挥手.webm', asset: 'click-001.webm', cat: 'click',
+    core: true, noMirror: false, box: [120, 8, 400, 340], char: [322, 332, 272], ms: 1, bytes: 1
+  };
+  const a = core.computeGeometry({ size: 200, entry: idle });
+  const b = core.computeGeometry({ size: 200, entry: wide });
+  const c = core.computeGeometry({ size: 200, entry: null });
+
+  // 三段动画的可见范围差很多，但窗口必须一模一样
+  assert.strictEqual(a.width, b.width, `窗口宽度随动画变化: ${a.width} vs ${b.width}`);
+  assert.strictEqual(a.height, b.height, `窗口高度随动画变化: ${a.height} vs ${b.height}`);
+  assert.strictEqual(a.width, c.width, '有无动画信息时窗口不一致');
+  assert.strictEqual(a.height, c.height, '有无动画信息时窗口不一致');
+});
+
+test('regression: 窗口尺寸随 size 单调增长', () => {
+  let lastW = 0;
+  let lastH = 0;
+  for (const size of [64, 96, 140, 200, 280, 360]) {
+    const g = core.computeGeometry({ size });
+    assert.ok(g.height >= lastH, `高度未随 size 增长: ${size}`);
+    assert.ok(g.width >= lastW, `宽度未随 size 增长: ${size}`);
+    lastH = g.height;
+    lastW = g.width;
+  }
+});
+
+// ------------------------------------------------- 本轮：尺寸范围与不裁剪
+
+test('regression: 尺寸范围收紧，最小值更低', () => {
+  assert.ok(core.SIZE_MIN <= 40, `最小值仍偏大: ${core.SIZE_MIN}`);
+  assert.ok(core.SIZE_MAX <= 320, `最大值仍偏大: ${core.SIZE_MAX}`);
+  assert.ok(core.normalizeSettings({ pet: { size: 5, snap: true } }).pet.size === core.SIZE_MIN);
+  assert.ok(core.normalizeSettings({ pet: { size: 9999, snap: true } }).pet.size === core.SIZE_MAX);
+});
+
+test('regression: 连续点击都能触发动效，且能回到待机', () => {
+  let machine = run([{ type: 'ready' }]);
+  for (let i = 0; i < 5; i += 1) {
+    const tapped = core.transition(machine, { type: 'tap' }, 100 + i * 50);
+    assert.ok(tapped, `第 ${i + 1} 次点击被忽略`);
+    assert.strictEqual(tapped.phase, 'click');
+    // 播完回到待机，下一次点击才有效
+    const ended = core.transition(tapped, { type: 'clipEnd' }, 200 + i * 50);
+    assert.strictEqual(ended.phase, 'idle');
+    machine = ended;
+  }
+});
+
+test('regression: 气泡显示时窗口至少容纳气泡宽度', () => {
+  const entry = {
+    name: '待机', file: 'idle/待机.webm', asset: 'idle-001.webm', cat: 'idle',
+    core: true, noMirror: false, box: [184, 48, 264, 292], char: [322, 332, 272], ms: 1, bytes: 1
+  };
+  // size 很小时内容很窄，但有气泡时必须保证窗口够宽，否则气泡左右被裁
+  const narrow = core.tightWindow(entry, { size: 40 });
+  const wide = core.tightWindow(entry, { size: 40, minWidth: 240 });
+  assert.ok(narrow.width < 120, `无气泡时窗口应贴合内容: ${narrow.width}`);
+  assert.ok(wide.width >= 240, `有气泡时窗口未放宽: ${wide.width}`);
+  assert.ok(wide.width <= 720, '窗口超过上限');
+});
+
+test('regression: 按下即可进入拖拽姿态（不等宿主 dragStart）', () => {
+  let machine = run([{ type: 'ready' }]);
+  const lifted = core.transition(machine, { type: 'dragStart' }, 100);
+  assert.ok(lifted, '按下时无法进入拖拽');
+  assert.strictEqual(lifted.phase, 'drag');
+  assert.strictEqual(lifted.frozen, true);
+
+  // 长按后原地松手（只回 dragEnd）也要复位
+  const released = core.transition(lifted, { type: 'dragEnd', settled: true }, 900);
+  assert.strictEqual(released.phase, 'idle');
+  assert.strictEqual(released.frozen, false);
+});
+
+test('regression: 绘制循环不得依赖 requestAnimationFrame', () => {
+  // 实测本 WebView 里 rAF 可能长时间不回调（900ms 内 0 帧），
+  // 用它驱动绘制会让动作切换延迟约 1 秒。
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const loop = src.slice(src.indexOf('function startFrameLoop'));
+  const body = loop.slice(0, loop.indexOf('\n}') + 2);
+  assert.ok(body.includes('setInterval'), '绘制循环应使用 setInterval');
+  assert.ok(!body.includes('requestAnimationFrame'), '绘制循环不应使用 requestAnimationFrame');
+});
+
+test('regression: 绘图上下文无条件初始化', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const paint = src.slice(src.indexOf('function paint('));
+  const head = paint.slice(0, paint.indexOf('clearRect'));
+  // ctx2d 只在尺寸变化时赋值会导致首次渲染永久空白
+  assert.ok(head.includes("canvas.getContext('2d')"), 'paint 里应能自愈获取上下文');
+});
+
+test('regression: 切换动作不得触发窗口 resize', () => {
+  // resize 是宿主 IPC + 窗口重排，每切一次动作都调会造成明显卡顿。
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const fn = src.slice(src.indexOf('async function playPhase'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.ok(!body.includes('layout()'), 'playPhase 不应调用 layout（会触发 resize）');
+  assert.ok(body.includes('scheduleIdle'), 'playPhase 应只安排空闲计时');
+});
+
+test('regression: 窗口按最宽动作预留，切动作无需改尺寸', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const size = 96;
+  // 所有动作的窗口需求：取最大值后，任意动作都应装得下
+  let maxW = 0, maxH = 0;
+  for (const entry of items) {
+    const win = core.tightWindow(entry, { size });
+    maxW = Math.max(maxW, win.width);
+    maxH = Math.max(maxH, win.height);
+  }
+  for (const entry of items) {
+    const win = core.tightWindow(entry, { size });
+    assert.ok(win.width <= maxW, `${entry.name} 宽度超出预留`);
+    assert.ok(win.height <= maxH, `${entry.name} 高度超出预留`);
+    // 且不能被裁
+    const rect = core.paintRect(entry, maxW * 2, maxH * 2, size * 2, 2);
+    assert.ok(rect.dw <= maxW * 2 + 1.5, `${entry.name} 在预留窗口里被裁剪`);
+  }
+});
+
+test('regression: 气泡宽度跟随角色本体，不铺满窗口', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const bubble = src.slice(src.indexOf('.bubble {'));
+  const block = bubble.slice(0, bubble.indexOf('\n}'));
+  assert.ok(block.includes('var(--bubble-w'), '气泡宽度应由 --bubble-w 决定');
+  assert.ok(!/left:\s*0;/.test(block) || !/right:\s*0;/.test(block), '气泡不应左右贴满窗口');
+});
+
+test('regression: 角色大小只由 size 决定，不随动作与窗口变化', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+
+  for (const size of [64, 96, 200]) {
+    const dpr = 2;
+    const bodies = [];
+    for (const entry of items) {
+      const win = core.tightWindow(entry, { size });
+      const rect = core.paintRect(entry, win.width * dpr, win.height * dpr, size * dpr, 2);
+      bodies.push((rect.dh / rect.sh) * entry.char[2]);
+    }
+    const min = Math.min(...bodies);
+    const max = Math.max(...bodies);
+    assert.ok(Math.abs(min - size * dpr) < 2, `size=${size} 角色最小高 ${min.toFixed(0)}，应≈${size * dpr}`);
+    assert.ok(Math.abs(max - size * dpr) < 2, `size=${size} 角色最大高 ${max.toFixed(0)}，应≈${size * dpr}`);
+  }
+});
+
+test('regression: 所有动作的角色位置对齐，切换不位移', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const size = 96, dpr = 2;
+
+  // 统一画布（取所有动作的最大需求），测纯对齐性
+  let W = 0, H = 0;
+  for (const entry of items) {
+    const win = core.tightWindow(entry, { size });
+    W = Math.max(W, win.width);
+    H = Math.max(H, win.height);
+  }
+  const centers = [];
+  const feet = [];
+  for (const entry of items) {
+    const r = core.paintRect(entry, W * dpr, H * dpr, size * dpr, 2);
+    const scale = r.dh / r.sh;
+    centers.push(r.dx + (entry.char[0] - r.sx) * scale);
+    feet.push(r.dy + (entry.char[1] - r.sy) * scale);
+  }
+  assert.ok(Math.max(...centers) - Math.min(...centers) <= 3, '角色横向未对齐');
+  assert.ok(Math.max(...feet) - Math.min(...feet) <= 3, '角色纵向未对齐');
+});
+
+test('settings: 显示面积默认 100%，下限可到 0', () => {
+  assert.strictEqual(core.DEFAULT_SETTINGS.pet.areaPercent, 100);
+  assert.strictEqual(core.normalizeSettings({ pet: { areaPercent: -5, snap: true } }).pet.areaPercent, 0);
+  assert.strictEqual(core.normalizeSettings({ pet: { areaPercent: 999, snap: true } }).pet.areaPercent, 100);
+  assert.strictEqual(core.DEFAULT_SETTINGS.pet.showAreaOutline, false);
+});
+
+test('settings: 角色大小范围 20-100dp', () => {
+  assert.strictEqual(core.SIZE_MIN, 20);
+  assert.strictEqual(core.SIZE_MAX, 100);
+});
+
+test('regression: 调整显示面积时角色等比缩放，不向上偏移', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const GAP = core.BOTTOM_GAP_DP;
+  const size = 96;
+  const dpr = 2;
+  const entry = items.find((i) => i.cat === 'idle');
+
+  let maxW = 0;
+  let maxH = 0;
+  for (const e of items) {
+    const sc = size / e.char[2];
+    maxW = Math.max(maxW, e.box[2] * sc + Math.abs((e.box[0] + e.box[2] / 2 - e.char[0]) * sc) * 2);
+    maxH = Math.max(maxH, Math.max((e.char[1] - e.box[1]) * sc + GAP, e.box[3] * sc + GAP));
+  }
+  const fullW = Math.ceil(maxW) + 16;
+  const fullH = Math.ceil(maxH) + 16;
+
+  const base = core.paintRect(entry, fullW * dpr, fullH * dpr, size * dpr, GAP * dpr);
+  const baseRatio = base.dh / (fullH * dpr);
+
+  for (const pct of [80, 60, 40]) {
+    const ratio = pct / 100;
+    const W = Math.round(fullW * ratio);
+    const H = Math.round(fullH * ratio);
+    const r = core.paintRect(entry, W * dpr, H * dpr, Math.round(size * dpr * ratio), GAP * ratio * dpr);
+    const cur = r.dh / (H * dpr);
+    assert.ok(Math.abs(cur - baseRatio) < 0.06, `${pct}% 时角色占窗口比例 ${baseRatio.toFixed(2)}→${cur.toFixed(2)}，未等比`);
+    assert.ok(r.dy >= -2, `${pct}% 时角色被顶出窗口上沿`);
+  }
+});
+
+test('regression: 显示面积只裁特效，角色大小与完整性不变', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const GAP = core.BOTTOM_GAP_DP;
+  const size = 96;
+  const dpr = 2;
+
+  // 与页面一致的插值：0% ≈ 角色本体，100% = 所有动作
+  let maxW = 0, maxH = 0, baseW = 0, baseH = 0;
+  for (const e of items) {
+    const charH = e.char[2];
+    const sc = size / charH;
+    baseW = Math.max(baseW, charH * sc * 0.62);
+    baseH = Math.max(baseH, size);
+    maxW = Math.max(maxW, e.box[2] * sc + Math.abs((e.box[0] + e.box[2] / 2 - e.char[0]) * sc) * 2);
+    maxH = Math.max(maxH, Math.max((e.char[1] - e.box[1]) * sc + GAP, e.box[3] * sc + GAP));
+  }
+  baseW = Math.max(baseW, 60) + 12;
+  baseH = Math.max(baseH, 60) + GAP + 12;
+
+  const idle = items.find((i) => i.cat === 'idle');
+  for (const pct of [100, 80, 60, 40]) {
+    const r = pct / 100;
+    const W = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * r);
+    const H = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * r);
+
+    // 角色高度必须恒等于 size（不随面积变化）
+    const rect = core.paintRect(idle, W * dpr, H * dpr, size * dpr, GAP * dpr);
+    const bodyH = (rect.dh / rect.sh) * idle.char[2];
+    assert.ok(Math.abs(bodyH - size * dpr) < 2, `${pct}% 时角色高 ${bodyH.toFixed(0)}，应恒为 ${size * dpr}`);
+
+    // 每个动作的角色本体都不能被裁（裁的只能是特效）
+    for (const e of items) {
+      const p = core.paintRect(e, W * dpr, H * dpr, size * dpr, GAP * dpr);
+      const sc = p.dh / p.sh;
+      const footY = p.dy + (e.char[1] - p.sy) * sc;
+      const headY = footY - e.char[2] * sc;
+      assert.ok(headY >= -2, `${e.name} 角色头部被裁（${pct}%）`);
+      assert.ok(footY <= H * dpr + 2, `${e.name} 角色脚部被裁（${pct}%）`);
+    }
+  }
+});
+
+test('regression: 显示面积与桌宠大小是两个独立设置', () => {
+  // 面积变化只影响窗口，不影响角色尺寸 —— 否则两者就是同一个功能
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const size = 96;
+  const dpr = 2;
+  const GAP = core.BOTTOM_GAP_DP;
+  const entry = items.find((i) => i.cat === 'idle');
+
+  const small = core.paintRect(entry, 200, 200, size * dpr, GAP * dpr);
+  const large = core.paintRect(entry, 400, 400, size * dpr, GAP * dpr);
+  const h1 = (small.dh / small.sh) * entry.char[2];
+  const h2 = (large.dh / large.sh) * entry.char[2];
+  assert.ok(Math.abs(h1 - h2) < 0.01, '窗口尺寸不应影响角色大小');
+});
+
+test('regression: 绘制取景必须是完整包围盒，不做源裁剪', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const size = 64;
+  const dpr = 2;
+
+  for (const entry of items) {
+    const r = core.paintRect(entry, 600, 600, size * dpr, 0);
+    // 取景源矩形必须等于 catalog 里的 box，任何一侧都不能缩
+    assert.strictEqual(r.sx, entry.box[0], `${entry.name} 左侧被源裁剪`);
+    assert.strictEqual(r.sy, entry.box[1], `${entry.name} 顶部被源裁剪`);
+    assert.strictEqual(Math.round(r.sw), Math.round(entry.box[2]), `${entry.name} 宽度被源裁剪`);
+    assert.strictEqual(Math.round(r.sh), Math.round(entry.box[3]), `${entry.name} 高度被源裁剪`);
+  }
+});
+
+test('regression: 任意显示面积下角色本体都不被裁', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'catalog.json'), 'utf8'));
+  const items = core.normalizeCatalog(raw);
+  const GAP = core.BOTTOM_GAP_DP;
+
+  for (const size of [20, 64, 100]) {
+    let maxW = 0, maxH = 0, baseW = 0, baseH = 0;
+    for (const e of items) {
+      const charH = e.char[2], sc = size / charH;
+      baseW = Math.max(baseW, charH * sc * 0.62);
+      baseH = Math.max(baseH, size);
+      maxW = Math.max(maxW, e.box[2] * sc + Math.abs((e.box[0] + e.box[2] / 2 - e.char[0]) * sc) * 2);
+      maxH = Math.max(maxH, Math.max((e.char[1] - e.box[1]) * sc + GAP, e.box[3] * sc + GAP));
+    }
+    baseW = Math.max(baseW, 40) + 4;
+    baseH = Math.max(baseH, 40) + 4;
+
+    for (const pct of [100, 60, 30, 0]) {
+      const ratio = pct / 100;
+      const dpr = 2;
+      const W = Math.max(48, Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio));
+      const H = Math.max(48, Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio));
+      const gapPx = GAP * dpr * ratio;
+
+      for (const e of items) {
+        const p = core.paintRect(e, W * dpr, H * dpr, size * dpr, gapPx);
+        const sc = p.dh / p.sh;
+        const footY = p.dy + (e.char[1] - p.sy) * sc;
+        const headY = footY - e.char[2] * sc;
+        const cx = p.dx + (e.char[0] - p.sx) * sc;
+        const halfW = e.char[2] * 0.28 * sc;
+        assert.ok(headY >= -2, `${e.name} 头部被裁（size=${size}, ${pct}%）`);
+        assert.ok(footY <= H * dpr + 2, `${e.name} 脚部被裁（size=${size}, ${pct}%）`);
+        assert.ok(cx - halfW >= -2, `${e.name} 左侧被裁（size=${size}, ${pct}%）`);
+        assert.ok(cx + halfW <= W * dpr + 2, `${e.name} 右侧被裁（size=${size}, ${pct}%）`);
+      }
+    }
+  }
+});
+
+test('settings: 精细调整默认关闭，四边内缩有范围限制且缺省回落到默认值', () => {
+  assert.strictEqual(core.DEFAULT_SETTINGS.pet.areaFineTune, false);
+  assert.deepStrictEqual(core.DEFAULT_SETTINGS.pet.areaInset, { top: 8, bottom: 8, left: 8, right: 8 });
+
+  const s1 = core.normalizeSettings({ pet: { areaFineTune: true, areaInset: { top: 999, bottom: -999, left: 20 }, snap: true } });
+  assert.strictEqual(s1.pet.areaFineTune, true);
+  assert.strictEqual(s1.pet.areaInset.top, core.INSET_MAX);
+  assert.strictEqual(s1.pet.areaInset.bottom, core.INSET_MIN);
+  assert.strictEqual(s1.pet.areaInset.left, 20);
+  assert.strictEqual(s1.pet.areaInset.right, 8, '缺失字段回落到默认值');
+
+  const s2 = core.normalizeSettings({ pet: { areaInset: 'bad', snap: true } });
+  assert.deepStrictEqual(s2.pet.areaInset, { top: 8, bottom: 8, left: 8, right: 8 });
 });

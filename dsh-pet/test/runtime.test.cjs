@@ -79,11 +79,19 @@ hostHandlers.set('host.fs.list', async (params) => {
   return { entries };
 });
 hostHandlers.set('host.fs.stat', async (params) => ({ exists: files.has(String(params.path)), isDir: false, size: 0 }));
+let overlayAlive = true;
 hostHandlers.set('host.overlay.create', async (params) => {
   calls.push({ created: params });
+  overlayAlive = true;
   return { overlayId: 'overlay-1', width: params.width, height: params.height };
 });
 hostHandlers.set('host.overlay.postMessage', async (params) => {
+  // 模拟宿主销毁窗口后继续投递：返回 OVERLAY_NOT_FOUND
+  if (!overlayAlive) {
+    const error = new Error('overlay not found');
+    error.code = 'OVERLAY_NOT_FOUND';
+    throw error;
+  }
   calls.push({ overlay: params.payload });
   return { ok: true };
 });
@@ -401,6 +409,18 @@ async function run() {
   const closed = await waitFor(() => calls.some((item) => item.created));
   check(closed, '浮层创建流程异常');
 
+  // 模拟系统回收了窗口：进程里的 id 还在，但窗口已不存在
+  overlayAlive = false;
+  const recreated = await invokeHandler('ui.settings.save', {
+    settings: { ...settings, petName: '重建测试' }
+  });
+  check(recreated && recreated.overlayOpen === true, '窗口失效后保存设置没有重建浮层');
+  const createdAgain = await waitFor(
+    () => calls.filter((item) => item.created).length >= 2,
+    3000
+  );
+  check(createdAgain, '未重新调用 overlay.create');
+
   // 再次显示应重新创建
   const shown = await invokeHandler('ui.pet.show');
   check(shown && shown.settings.pet.enabled === true, 'ui.pet.show 未恢复启用');
@@ -469,3 +489,5 @@ run().catch((error) => {
   child.kill();
   process.exitCode = 1;
 });
+
+// 由 test/asset-cancel.test.cjs 单独覆盖下载取消

@@ -30,7 +30,6 @@ export interface PetRuntimeState {
   mood: number;
   /** 最近一次推给页面的动作名（素材名，不是阶段名）。 */
   lastAnimation: string | null;
-  lastText: string;
   updatedAt: number;
 }
 
@@ -40,7 +39,6 @@ export const state: PetRuntimeState = {
   toolsActive: 0,
   mood: MOOD_DEFAULT,
   lastAnimation: null,
-  lastText: '',
   updatedAt: Date.now()
 };
 
@@ -110,7 +108,6 @@ export async function loadState(): Promise<void> {
     state.toolsActive = 0;
     state.mood = typeof saved.mood === 'number' ? clampMood(saved.mood) : MOOD_DEFAULT;
     state.lastAnimation = typeof saved.lastAnimation === 'string' ? saved.lastAnimation : null;
-    state.lastText = typeof saved.lastText === 'string' ? saved.lastText : '';
     state.updatedAt = typeof saved.updatedAt === 'number' ? saved.updatedAt : Date.now();
   } catch {
     // 首次运行没有保存的状态，使用默认值即可。
@@ -129,7 +126,6 @@ export function statePayload(): Record<string, unknown> {
     toolsActive: state.toolsActive,
     mood: state.mood,
     lastAnimation: state.lastAnimation,
-    lastText: state.lastText,
     updatedAt: state.updatedAt
   };
 }

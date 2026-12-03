@@ -1,20 +1,28 @@
 /**
- * 双缓冲动画引擎。
+ * 动画引擎：按素材名常驻 video 的缓存池。
  *
- * 关键约束来自真机实测与各移植版的踩坑记录：
- * 1. 复用 <video> 换源时必须把 currentTime 拨回 0，否则新片一开播就到尾，
- *    ended 提前触发、动作被腰斩（gqpG10 的真机日志记录过这个 bug）。
- * 2. requestVideoFrameCallback 在部分 WebView 存在但永不回调，必须用 canplay
- *    加超时兜底，不能只等 rVFC。
- * 3. 切换用两个 video 元素交替，新片就绪后才交换可见层，避免黑场。
- * 4. 画面用 canvas 逐帧绘制，不把 <video> 直接叠在窗口上：透明浮层里原生
- *    媒体控件与合成行为都不可控。
+ * 关键设计来自真机实测与各移植版的踩坑记录：
+ *
+ * 1. **每个素材保留自己的 <video>**。
+ *    早先用两只元素轮换，超过两段的动作每次切换都要换源重新解码，
+ *    表现为「第一次播某个动作要等」。现在按素材名缓存元素，用过一次就常驻，
+ *    再次播放是零等待（只要还在缓存里）。
+ *
+ * 2. **复用元素必须把 currentTime 拨回 0**，否则新片一开播就到尾，
+ *    ended 提前触发、动作被腰斩。
+ *
+ * 3. **requestVideoFrameCallback 在部分 WebView 存在但永不回调**，
+ *    所以只等 canplay，并用超时兜底。
+ *
+ * 4. **画面用 canvas 逐帧绘制**，不把 <video> 叠在窗口上：
+ *    透明浮层里原生媒体控件与合成行为都不可控。
+ *
+ * 5. **缓存有上限**（LRU），超出后释放最久未用的元素，
+ *    避免把 106 段动画全部驻留内存。
  */
 
-export type VideoFactory = () => HTMLVideoElement;
-
 export interface ClipSource {
-  /** 素材名，用于日志与去重。 */
+  /** 素材名，用作缓存键。 */
   name: string;
   /** 可直接赋给 video.src 的地址。 */
   url: string;
@@ -31,16 +39,21 @@ export interface EngineHooks {
   onError?: (name: string, reason: string) => void;
 }
 
-interface Layer {
+interface CacheEntry {
   video: HTMLVideoElement;
   name: string;
-  ready: boolean;
+  url: string;
   loop: boolean;
+  /** 最近一次被使用的时间，用于 LRU 淘汰。 */
+  usedAt: number;
+  ready: boolean;
 }
 
 const READY_TIMEOUT_MS = 4000;
-/** 允许比素材时长更晚一点判定“真的结束”，吸收编码与时钟误差。 */
+/** 允许比素材时长更晚一点判定「真的结束」，吸收编码与时钟误差。 */
 const END_SLACK_SEC = 0.25;
+/** 常驻缓存上限。一段 640×360 VP9 解码后约 350 KB，12 段约 4 MB，够用且安全。 */
+const MAX_CACHED = 12;
 
 function createVideo(): HTMLVideoElement {
   const video = document.createElement('video');
@@ -87,123 +100,226 @@ function waitReady(video: HTMLVideoElement, timeoutMs = READY_TIMEOUT_MS): Promi
     video.addEventListener('canplay', onReady);
     video.addEventListener('loadeddata', onReady);
     video.addEventListener('error', onError);
-    // 某些内核在 readyState 已够时不再补发事件。
     if (video.readyState >= 2 && video.videoWidth > 0) finish(true);
   });
 }
 
 export class AnimationEngine {
-  private layers: Layer[] = [];
-  private front = 0;
+  private page: HTMLElement;
+  private cache = new Map<string, CacheEntry>();
   private current: ClipSource | null = null;
-  /** 镜像方向：-1 表示朝左。 */
+  private visible: CacheEntry | null = null;
   private mirror = false;
   private disposed = false;
   private hooks: EngineHooks;
   private seq = 0;
   private watchdog = 0;
+  private preloadSeq = 0;
 
   constructor(page: HTMLElement, hooks: EngineHooks = {}) {
+    this.page = page;
     this.hooks = hooks;
-    this.layers = [
-      { video: createVideo(), name: '', ready: false, loop: true },
-      { video: createVideo(), name: '', ready: false, loop: true }
-    ];
-    for (const layer of this.layers) {
-      page.appendChild(layer.video);
-      layer.video.addEventListener('ended', () => this.handleEnded(layer));
-    }
   }
 
   get currentName(): string {
     return this.current?.name ?? '';
   }
 
-  get currentSource(): ClipSource | null {
-    return this.current;
-  }
-
   get isMirrored(): boolean {
     return this.mirror;
   }
 
-  /** 朝左/朝右。含文字的动画不镜像，由调用方通过 noMirror 决定。 */
+  /** 已缓存的动作名，用于调试与日志。 */
+  get cachedNames(): string[] {
+    return [...this.cache.keys()];
+  }
+
   setFacing(mirror: boolean): void {
     this.mirror = mirror;
   }
 
+  /** 取或创建某个素材的缓存元素。 */
+  private entryFor(source: ClipSource): CacheEntry {
+    const existing = this.cache.get(source.name);
+    if (existing && existing.url === source.url) {
+      existing.usedAt = Date.now();
+      existing.loop = source.loop;
+      return existing;
+    }
+
+    // 素材地址变了（重新下载过），旧元素作废。
+    if (existing) this.dropEntry(source.name);
+
+    const video = createVideo();
+    this.page.appendChild(video);
+    const entry: CacheEntry = {
+      video,
+      name: source.name,
+      url: source.url,
+      loop: source.loop,
+      usedAt: Date.now(),
+      ready: false
+    };
+    video.addEventListener('ended', () => this.handleEnded(entry));
+    this.cache.set(source.name, entry);
+    this.evictIfNeeded(source.name);
+    return entry;
+  }
+
+  /** LRU 淘汰：保留当前正在播的元素，其余按最久未用释放。 */
+  private evictIfNeeded(keep: string): void {
+    if (this.cache.size <= MAX_CACHED) return;
+    const candidates = [...this.cache.values()]
+      .filter((entry) => entry.name !== keep && entry !== this.visible)
+      .sort((a, b) => a.usedAt - b.usedAt);
+    let overflow = this.cache.size - MAX_CACHED;
+    for (const entry of candidates) {
+      if (overflow <= 0) break;
+      this.dropEntry(entry.name);
+      overflow -= 1;
+    }
+  }
+
+  private dropEntry(name: string): void {
+    const entry = this.cache.get(name);
+    if (!entry) return;
+    this.cache.delete(name);
+    try {
+      entry.video.pause();
+      entry.video.removeAttribute('src');
+      entry.video.load();
+    } catch {
+      // 忽略：元素可能已被移除。
+    }
+    entry.video.remove();
+  }
+
   /**
-   * 加载并播放。相同素材且已在播时直接复用，避免无谓重载。
-   * `force` 为 true 时即使同名也重新开始。
+   * 加载并播放。素材已缓存且就绪时是同步级别的快（无需重新解码）。
+   * `force` 为 true 时即使同名也从头开始。
    */
   async play(source: ClipSource, force = false): Promise<boolean> {
     if (this.disposed) return false;
-    if (!force && this.current?.name === source.name && !this.layers[this.front].video.ended) {
+    const currentEntry = this.current ? this.cache.get(this.current.name) : null;
+    if (!force && this.current?.name === source.name && currentEntry && !currentEntry.video.ended) {
       return true;
     }
     const seq = ++this.seq;
+    const entry = this.entryFor(source);
 
-    const back = this.layers[1 - this.front];
-    // 换源前先清掉上一次的监听状态，避免旧 ended 串到新片。
-    back.name = source.name;
-    back.loop = source.loop;
-    back.ready = false;
+    if (!entry.ready) {
+      // 首次加载：设置源并等待可播放。
+      const video = entry.video;
+      video.loop = source.loop;
+      video.muted = true;
+      if (video.src !== source.url) {
+        video.src = source.url;
+        video.load();
+      }
+      try {
+        video.currentTime = 0;
+      } catch {
+        // 未完成加载时设置会抛错，canplay 后再补一次。
+      }
+      const ok = await waitReady(video);
+      if (this.disposed || seq !== this.seq) return false;
+      if (!ok) {
+        this.dropEntry(source.name);
+        this.hooks.onError?.(source.name, '素材加载失败');
+        return false;
+      }
+      entry.ready = true;
+    }
 
-    const video = back.video;
+    if (this.disposed || seq !== this.seq) return false;
+
+    const video = entry.video;
     video.loop = source.loop;
     video.muted = true;
-    if (video.src !== source.url) {
-      video.src = source.url;
-      video.load();
-    }
-    // 复用元素必须回到片头，否则会“一播就到尾”。
+    // 复用元素必须回到片头，否则会「一播就到尾」。
     try {
       video.currentTime = 0;
     } catch {
-      // 未完成加载时设置会抛错，canplay 后再补一次。
-    }
-
-    const ok = await waitReady(video);
-    if (this.disposed || seq !== this.seq) return false;
-    if (!ok) {
-      this.hooks.onError?.(source.name, '素材加载失败');
-      return false;
+      // 忽略。
     }
 
     try {
-      video.currentTime = 0;
-      video.play().catch(() => {
+      void video.play().catch(() => {
         // 被系统拒绝时保持旧画面，不算致命错误。
       });
     } catch {
       return false;
     }
 
-    // 交换可见层；旧层延迟暂停，避免交换瞬间闪白。
-    const previous = this.front;
-    this.front = 1 - this.front;
+    // 旧的可见元素延迟暂停，避免交换瞬间闪白；但元素本身保留在缓存里。
+    const previous = this.visible;
+    this.visible = entry;
     this.current = source;
-    back.ready = true;
-    if (previous !== this.front) {
-      const old = this.layers[previous];
+    if (previous && previous !== entry) {
       window.setTimeout(() => {
-        if (!this.disposed && old !== this.layers[this.front]) {
-          try {
-            old.video.pause();
-          } catch {
-            // 忽略：元素可能已被销毁。
-          }
+        if (this.disposed) return;
+        if (previous === this.visible) return;
+        try {
+          previous.video.pause();
+        } catch {
+          // 忽略。
         }
       }, 120);
     }
+
     this.armWatchdog(video, source);
     return true;
   }
 
   /** 当前可见 video，供 canvas 绘制。 */
   activeVideo(): HTMLVideoElement | null {
-    const layer = this.layers[this.front];
-    return layer.video.readyState >= 2 && layer.video.videoWidth > 0 ? layer.video : null;
+    const entry = this.visible;
+    if (!entry) return null;
+    return entry.video.readyState >= 2 && entry.video.videoWidth > 0 ? entry.video : null;
+  }
+
+  /**
+   * 预加载到缓存：把素材读进它自己的 video 并等到可播放。
+   * 之后正式播放时无需再解码，切过去几乎无延迟。
+   */
+  async preload(source: ClipSource): Promise<void> {
+    if (this.disposed) return;
+    const seq = ++this.preloadSeq;
+    const entry = this.entryFor(source);
+    if (entry.ready) return;
+    const video = entry.video;
+    video.loop = source.loop;
+    video.muted = true;
+    if (video.src !== source.url) {
+      video.src = source.url;
+      video.load();
+    }
+    const ok = await waitReady(video, 6000);
+    if (this.disposed || seq > this.preloadSeq) return;
+    if (!ok) {
+      this.dropEntry(source.name);
+      return;
+    }
+    entry.ready = true;
+    // 预加载的元素停在片头，等真正播放时再 play。
+    try {
+      video.pause();
+      video.currentTime = 0;
+    } catch {
+      // 忽略。
+    }
+  }
+
+  /** 批量预热；串行避免同时解码太多把 CPU 打满。 */
+  async preloadMany(sources: ClipSource[]): Promise<void> {
+    for (const source of sources) {
+      if (this.disposed) return;
+      try {
+        await this.preload(source);
+      } catch {
+        // 单个失败不影响其它。
+      }
+    }
   }
 
   private armWatchdog(video: HTMLVideoElement, source: ClipSource): void {
@@ -218,14 +334,14 @@ export class AnimationEngine {
     }, duration * 1000 + 2000);
   }
 
-  private handleEnded(layer: Layer): void {
+  private handleEnded(entry: CacheEntry): void {
     if (this.disposed) return;
-    // 只认当前可见层的事件；旧层的迟到 ended 一律忽略。
-    if (layer !== this.layers[this.front]) return;
-    if (!this.current || layer.name !== this.current.name) return;
+    // 只认当前可见的那一个；其它元素的迟到 ended 一律忽略。
+    if (entry !== this.visible) return;
+    if (!this.current || entry.name !== this.current.name) return;
     if (this.current.loop) return;
 
-    const video = layer.video;
+    const video = entry.video;
     const duration = Number.isFinite(video.duration) ? video.duration : 0;
     const currentTime = video.currentTime;
     // 距片尾还差得远就判结束，说明是复用元素没归零导致提前 ended，忽略。
@@ -235,29 +351,9 @@ export class AnimationEngine {
     this.hooks.onEnded?.(this.current.name);
   }
 
-  /**
-   * 预加载下一段到空闲层，切换时只做交换。
-   * 失败不影响当前播放。
-   */
-  async preload(source: ClipSource): Promise<void> {
-    if (this.disposed) return;
-    const back = this.layers[1 - this.front];
-    if (back.name === source.name && back.ready) return;
-    try {
-      const ok = await waitReady(back.video, 1500);
-      if (!ok) {
-        back.video.src = source.url;
-        back.video.load();
-        back.name = source.name;
-      }
-    } catch {
-      // 预加载失败交给正式播放时重试。
-    }
-  }
-
   pause(): void {
     try {
-      this.layers[this.front].video.pause();
+      this.visible?.video.pause();
     } catch {
       // 忽略。
     }
@@ -266,7 +362,7 @@ export class AnimationEngine {
   resume(): void {
     if (this.disposed) return;
     try {
-      void this.layers[this.front].video.play().catch(() => {});
+      void this.visible?.video.play().catch(() => {});
     } catch {
       // 忽略。
     }
@@ -284,16 +380,8 @@ export class AnimationEngine {
   dispose(): void {
     this.disposed = true;
     window.clearTimeout(this.watchdog);
-    for (const layer of this.layers) {
-      try {
-        layer.video.pause();
-        layer.video.removeAttribute('src');
-        layer.video.load();
-      } catch {
-        // 忽略。
-      }
-      layer.video.remove();
-    }
-    this.layers = [];
+    for (const name of [...this.cache.keys()]) this.dropEntry(name);
+    this.visible = null;
+    this.current = null;
   }
 }

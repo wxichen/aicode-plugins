@@ -1,43 +1,25 @@
 <template>
   <div ref="rootEl" class="pet-root" :class="{ dragging: dragActive }">
-    <div
-      ref="bubbleEl"
-      v-show="bubbleText"
-      class="bubble"
-      :class="bubbleEdge"
-      :style="bubbleStyle"
-    >
-      <span class="bubble-text">{{ bubbleText }}</span>
-      <button class="bubble-close" type="button" aria-label="收起气泡" @click.stop="dismissBubble">×</button>
-    </div>
-
-    <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDown" @dblclick="onDoubleTap"></canvas>
-
-    <div v-if="menuOpen" class="menu" :style="menuStyle">
-      <button v-for="item in menuItems" :key="item.id" type="button" @click.stop="runMenu(item.id)">
-        {{ item.label }}
-      </button>
-    </div>
+    <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDownEvent" @pointermove="onPointerMoveEvent"></canvas>
 
     <div v-if="notice" class="notice">{{ notice }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { OverlayMessage } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
   MOOD_DEFAULT,
+  AREA_MIN,
+  BOTTOM_GAP_DP,
   computeGeometry,
-  clampPosition,
-  estimateReleaseVelocity,
   findEntry,
-  isAtRest,
   isLooping,
   normalizeSettings,
+  paintRect,
   pickAnimation,
-  throwStep,
   transition,
   type AnimationCatalog,
   type AnimationEntry,
@@ -54,27 +36,13 @@ import {
   bundledUrl,
   cachedUrl,
   loadCatalog,
-  paintRect,
   pendingUrl,
   rememberUrl,
   setPending
 } from './assets';
 
-const MENU_ITEMS = [
-  { id: 'headpat', label: '摸头' },
-  { id: 'feed', label: '喂食' },
-  { id: 'play', label: '来一段' },
-  { id: 'sleep', label: '睡觉' },
-  { id: 'size', label: '大小' },
-  { id: 'settings', label: '设置' },
-  { id: 'hide', label: '隐藏' }
-] as const;
-
-type MenuId = (typeof MENU_ITEMS)[number]['id'];
-
 const rootEl = ref<HTMLElement | null>(null);
 const canvasEl = ref<HTMLCanvasElement | null>(null);
-const bubbleEl = ref<HTMLElement | null>(null);
 
 const settings = ref<PetSettings>(DEFAULT_SETTINGS);
 const state = ref<PetState>({
@@ -100,8 +68,8 @@ const catalog = ref<AnimationCatalog | null>(null);
 const items = ref<AnimationEntry[]>([]);
 const downloaded = ref<Set<string>>(new Set());
 
-const bubbleText = ref('');
-const menuOpen = ref(false);
+/** 拖动期间被推迟的尺寸同步。 */
+let layoutPending = false;
 const dragActive = ref(false);
 const notice = ref('');
 
@@ -113,15 +81,14 @@ const originX = ref(0);
 const originY = ref(0);
 const windowWidth = ref(240);
 const windowHeight = ref(260);
-const bubbleHeight = ref(34);
 
 let ctx2d: CanvasRenderingContext2D | null = null;
-let rafId = 0;
 let lastFrameAt = 0;
 const FRAME_ACTIVE_MS = 1000 / 25;
 const FRAME_IDLE_MS = 1000 / 10;
+/** 绘制循环的定时器间隔：取动作帧率，静止时降频省电。 */
+const PAINT_INTERVAL_MS = 1000 / 30;
 
-let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let quietUntil = 0;
@@ -192,34 +159,182 @@ function settleAsset(message: Record<string, unknown>): void {
 
 /* ---------------------------------------------------------------- 绘制 */
 
+/**
+ * 同步窗口尺寸。
+ *
+ * resize 会让宿主重建/重排窗口，频繁调用是启动卡顿的主因：
+ * 每切一段动画 box 不同就会触发一次。这里只在尺寸真变化时才发请求，
+ * 并且不在这里重复设置 visibilityPolicy（那个只在设置变更时改）。
+ */
+/** 拖动/飞行结束后补做被推迟的尺寸同步。 */
+function flushLayout(): void {
+  if (!layoutPending) return;
+  layoutPending = false;
+  // 等宿主把拖拽序列收尾再改窗口，避免立刻又打断一次。
+  window.setTimeout(() => {
+    layoutPending = false;
+    layout();
+  }, 120);
+}
+
 function layout(): void {
-  const entry = currentEntry();
-  const geo = computeGeometry({ size: settings.value.pet.size, entry, bubbleHeight: bubbleHeight.value });
-  if (geo.width === windowWidth.value && geo.height === windowHeight.value) return;
-  windowWidth.value = geo.width;
-  windowHeight.value = geo.height;
-  void aicode.overlay.resize(geo.width, geo.height).catch(() => {});
+  // 拖动中改窗口尺寸会打断宿主的触摸序列（断触），表现为拖一下就松手。
+  // 拖动期间只记下待办，松手后再补。
+  if (dragActive.value || phase === 'drag' || phase === 'fly') {
+    layoutPending = true;
+    return;
+  }
+  // 窗口按「所有动作的最大需求」定尺寸。
+  //
+  // 必须用最大值而不是常见值：画布是统一坐标系，各动作按同一画布绘制，
+  // 窗口小于某个动作的需求时，该动作只能缩小或被迫偏移，
+  // 出现「某些动作脚部被裁」「切换时跳位」这类问题。
+  // 气泡已移除，窗口变宽不再有副作用。
+  const base = maxActionSize(settings.value.pet.size);
+  const targetW = base.width;
+  const targetH = base.height;
+
+  if (targetW === windowWidth.value && targetH === windowHeight.value) return;
+  windowWidth.value = targetW;
+  windowHeight.value = targetH;
   void aicode.overlay
-    .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
+    .resize(targetW, targetH)
+    .then(() => {
+      // 窗口变了，canvas 的 CSS 尺寸与拖拽区域要一起跟上。
+      window.setTimeout(mountCanvas, 60);
+    })
     .catch(() => {});
+}
+
+/**
+ * 所有动作里最大的窗口需求（dp）。
+ *
+ * 画布是统一坐标系：所有动作都按同一画布绘制并按角色脚底/中心对齐。
+ * 窗口一旦小于某个动作的需求，该动作就会被裁或被迫偏移，
+ * 所以这里取最大值，保证任何动作都完整可见且不跳位。
+ * 结果按 size 缓存，切动作时不再重算。
+ */
+let maxSizeCache: {
+  size: number;
+  width: number;
+  height: number;
+  pct: number;
+  fine: boolean;
+  inset: string;
+} | null = null;
+
+function maxActionSize(size: number): { width: number; height: number } {
+  const pctNow = Math.max(AREA_MIN, Math.min(100, settings.value.pet.areaPercent));
+  const fineNow = settings.value.pet.areaFineTune;
+  const insetNow = settings.value.pet.areaInset;
+  const insetKey = `${insetNow.top},${insetNow.bottom},${insetNow.left},${insetNow.right}`;
+  if (
+    maxSizeCache &&
+    maxSizeCache.size === size &&
+    maxSizeCache.pct === pctNow &&
+    maxSizeCache.fine === fineNow &&
+    maxSizeCache.inset === insetKey
+  ) {
+    return { width: maxSizeCache.width, height: maxSizeCache.height };
+  }
+
+  // 两个基准：
+  // - 角色本体：角色完整可见所需的最小窗口（面积 0% 时）
+  // - 所有动作：连蝴蝶环绕、落叶这类特效都完整放下（面积 100% 时）
+  // 面积滑块在这两者之间插值 —— 只裁特效，角色永远完整。
+  const ratio = pctNow / 100;
+  let maxW = 0;
+  let maxH = 0;
+  let baseW = 0;
+  let baseH = 0;
+  for (const entry of items.value) {
+    const charH = entry.char[2] > 8 ? entry.char[2] : 272;
+    const sc = size / charH;
+    const box = entry.box;
+
+    // 角色本体最小窗口：按角色身高估算的窄框，作为面积 0% 的基准。
+    // 注意这只是「窗口」基准，绘制始终用完整包围盒，不会裁素材。
+    const bodyW = charH * sc * 0.62;
+    baseW = Math.max(baseW, bodyW);
+    baseH = Math.max(baseH, size);
+
+    // 完整动作范围（角色中心居中、脚底贴底）
+    const dw = box[2] * sc;
+    const shift = (box[0] + box[2] / 2 - entry.char[0]) * sc;
+    maxW = Math.max(maxW, dw + Math.abs(shift) * 2);
+
+    const footOffset = (entry.char[1] - box[1]) * sc;
+    const dh = box[3] * sc;
+    maxH = Math.max(maxH, Math.max(footOffset + BOTTOM_GAP_DP, dh + BOTTOM_GAP_DP));
+  }
+
+  if (maxW === 0) {
+    const fallback = computeGeometry({ size });
+    maxW = fallback.width;
+    maxH = fallback.height;
+  }
+
+  // 角色本体基准：只按角色真实尺寸留 4dp 边距，不再硬性加 12dp。
+  // 之前的下限（max(...,60)+12）比角色本身还大，导致面积调到最小
+  // 也有一圈明显的透明区域。
+  baseW = Math.max(baseW, 40) + 4;
+  baseH = Math.max(baseH, 40) + 4;
+
+  let w: number;
+  let h: number;
+  if (fineNow) {
+    // 精细调整：窗口 = 角色本体 + 四边留白，严格对应，不掺额外余量。
+    // 多留 1dp 都会让角色看起来偏上/偏左，所以这里只用这三项。
+    const bodyW = Math.max(24, size * 0.62);
+    // 低于 48dp 时宿主会强制放大，导致角色偏位，所以按 48 兜底。
+    // 兜底后角色仍居中，只是留白会比设定值略大。
+    w = Math.max(48, Math.round(bodyW + insetNow.left + insetNow.right));
+    h = Math.max(48, Math.round(size + insetNow.top + insetNow.bottom));
+  } else {
+    // 在「角色本体」与「完整动作」之间线性插值。
+    w = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio);
+    h = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio);
+  }
+  w = Math.max(48, w);
+  h = Math.max(48, h);
+  maxSizeCache = { size, width: w, height: h, pct: pctNow, fine: fineNow, inset: insetKey };
+  return { width: w, height: h };
 }
 
 function mountCanvas(): void {
   const canvas = canvasEl.value;
   if (!canvas) return;
-  // 必须用布局尺寸，不能量 getBoundingClientRect：后者会把 Q 弹的 transform 算进去。
-  const cssW = Math.max(1, canvas.clientWidth);
-  const cssH = Math.max(1, canvas.clientHeight);
+  // 优先用布局尺寸；窗口刚变化时 clientWidth 可能还没刷新，
+  // 此时回落到宿主给的 dp 尺寸（两者同量级），避免画布与窗口错位。
+  const cssW = Math.max(1, canvas.clientWidth || windowWidth.value);
+  const cssH = Math.max(1, canvas.clientHeight || windowHeight.value);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const bw = Math.round(cssW * dpr);
   const bh = Math.round(cssH * dpr);
+  // 上下文必须无条件获取：早先只在尺寸变化时赋值，
+  // 若初始尺寸恰好等于目标值，ctx2d 会一直是 null，绘制永远被跳过。
+  ctx2d = ctx2d ?? canvas.getContext('2d');
   if (canvas.width !== bw || canvas.height !== bh) {
     canvas.width = bw;
     canvas.height = bh;
+    // 改 backing 尺寸会重置上下文状态，重新取一次。
     ctx2d = canvas.getContext('2d');
     ctx2d?.clearRect(0, 0, bw, bh);
     lastFrameAt = 0;
+    // 改尺寸会清空画布，立刻补画一帧，避免闪白。
+    requestPaintNow();
   }
+  updateDragRegion(cssW, cssH);
+}
+
+/**
+ * 声明拖拽区域。
+ *
+ * 菜单展开时必须把拖拽区缩到画布部分：整块窗口都交给宿主拖拽的话，
+ * 菜单按钮的点击会被宿主的拖拽手势吃掉，表现为「点了没反应」。
+ */
+function updateDragRegion(cssW: number, cssH: number): void {
+  // 整块画布都是拖拽区（面板已移除，不再需要为气泡让位）。
   void aicode.overlay
     .setDragRegion({ left: 0, top: 0, width: cssW, height: cssH })
     .catch(() => {});
@@ -227,17 +342,67 @@ function mountCanvas(): void {
 
 function paint(now: number): void {
   const canvas = canvasEl.value;
+  if (!canvas) return;
+  // 自愈：任何时序导致上下文没拿到，这里补一次，避免画面永久空白。
+  if (!ctx2d) ctx2d = canvas.getContext('2d');
   const context = ctx2d;
   const video = engine.value?.activeVideo() ?? null;
-  if (!canvas || !context) return;
+  if (!context) return;
   const active = phase !== 'idle' && phase !== 'sleep' ? FRAME_ACTIVE_MS : FRAME_IDLE_MS;
   if (now - lastFrameAt < active) return;
   lastFrameAt = now;
 
-  context.clearRect(0, 0, canvas.width, canvas.height);
+  // 新素材还没解码出画面时不要清屏：清屏会让画面闪成空白。
+  // 保留上一帧，等新画面可用再替换（切换动作时的闪烁就出在这里）。
   if (!video) return;
+
+  context.clearRect(0, 0, canvas.width, canvas.height);
   const entry = findEntry(items.value, engine.value?.currentName ?? '') ?? null;
-  const rect = paintRect(entry, canvas.width, canvas.height, insetBottomPx());
+  // 角色高度严格按设置里的 size 换算成设备像素；气泡是覆盖层，
+  // 不参与计算，避免界面状态改变角色大小。
+  const dpr = canvas.clientHeight > 0 ? canvas.height / canvas.clientHeight : 1;
+  // 角色大小只由 size 决定；「显示面积」只调整窗口能容纳多少特效范围。
+  // 两者必须区分开：否则面积滑块就退化成第二个「大小」滑块。
+  const bodyPx = Math.round(settings.value.pet.size * dpr);
+  // 脚底留白：精细模式下用用户设的底边内缩，否则随显示面积收缩。
+  const areaRatio = Math.max(0, Math.min(100, settings.value.pet.areaPercent)) / 100;
+  const fine = settings.value.pet.areaFineTune;
+  const gapPx = fine
+    ? Math.max(0, settings.value.pet.areaInset.bottom) * dpr
+    : BOTTOM_GAP_DP * dpr * areaRatio;
+  const rect = paintRect(entry, canvas.width, canvas.height, bodyPx, gapPx);
+
+  // 精细模式下再按左右/上边内缩平移，让四边的留白各自生效。
+  if (fine) {
+    const inset = settings.value.pet.areaInset;
+    const scale = rect.dh / rect.sh;
+
+    // 横向：让角色本体居中于「扣掉左右留白后」的可用区域。
+    // 四边留白相等时，角色正好在窗口正中。
+    // 用画布实际尺寸算可用区域：窗口可能因 48dp 下限被放大，
+    // 此时多出来的空间要均分，角色才能保持居中。
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const bodyH = entry && entry.char[2] > 8 ? entry.char[2] * scale : rect.dh;
+
+    const availW = Math.max(1, cw - inset.left * dpr - inset.right * dpr);
+    const availH = Math.max(1, ch - inset.top * dpr - inset.bottom * dpr);
+
+    // 窗口被兜底放大时，把富余空间均分到两侧，视觉上仍居中。
+    const extraW = Math.max(0, availW - bodyH * 0.62);
+    const extraH = Math.max(0, availH - bodyH);
+    const wantCenterX = inset.left * dpr + extraW / 2 + (availW - extraW) / 2;
+    const curCenterX = entry ? rect.dx + (entry.char[0] - rect.sx) * scale : rect.dx + rect.dw / 2;
+    rect.dx += Math.round(wantCenterX - curCenterX);
+
+    // 纵向：头顶落在上留白 + 富余空间的一半处。
+    if (entry && entry.char[2] > 8) {
+      const headOffsetInBox = (entry.char[1] - entry.char[2] - rect.sy) * scale;
+      rect.dy = Math.round(inset.top * dpr + extraH / 2 - headOffsetInBox);
+    } else {
+      rect.dy = Math.round(inset.top * dpr + extraH / 2);
+    }
+  }
   const mirror = facing.value < 0 && !(entry?.noMirror ?? false);
 
   context.save();
@@ -251,35 +416,62 @@ function paint(now: number): void {
     // 解码还没准备好时 drawImage 会抛错，下一帧再试。
   }
   context.restore();
+
+  // 悬浮窗面积提示：沿画布边缘画一圈淡虚线，方便确认「窗口到哪儿为止」。
+  if (settings.value.pet.showAreaOutline) {
+    context.save();
+    context.setLineDash([4, 4]);
+    context.lineWidth = 1;
+    context.strokeStyle = 'rgba(120, 160, 255, 0.55)';
+    context.strokeRect(0.5, 0.5, canvas.width - 1, canvas.height - 1);
+    context.restore();
+  }
 }
 
 /**
- * 画布下方被气泡占用的高度（设备像素）。
- * 气泡是独立 DOM 元素，画布本身铺满窗口，绘制时需要把这块让出来，
- * 否则角色会整体偏上、看起来像被裁掉下半身。
+ * 气泡覆盖画布时，角色需要让出的空间（设备像素）。
+ *
+ * 气泡是铺在画布上的覆盖层，不再挤压布局，所以只让出气泡自身高度，
+ * 且按气泡在上/在下分别留出对应方向的空档；绝不按「画布到气泡」的距离算，
+ * 那样会把可用高度算成接近 0，角色直接看不见。
  */
-function insetBottomPx(): number {
-  const canvas = canvasEl.value;
-  const bubble = bubbleEl.value;
-  if (!canvas || !bubble || !bubbleText.value) return 0;
-  const canvasRect = canvas.getBoundingClientRect();
-  const bubbleRect = bubble.getBoundingClientRect();
-  const overlap = Math.max(0, canvasRect.bottom - bubbleRect.top);
-  const dpr = canvas.clientHeight > 0 ? canvas.height / canvas.clientHeight : 1;
-  return overlap * dpr;
+/**
+ * 绘制循环。
+ *
+ * 不用 requestAnimationFrame：实测本 WebView 里 rAF 可能长时间不回调
+ *（出现过 900ms 内 0 帧），导致画面卡住、动作切换要等一秒才出画面。
+ * 定时器由主线程驱动，稳定得多。
+ */
+let frameTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 立刻绘制一帧（不等定时器、不受帧率节流），用于改尺寸后消除闪白。 */
+function requestPaintNow(): void {
+  lastFrameAt = 0;
+  try {
+    paint(performance.now());
+  } catch {
+    // 忽略：下一帧定时器会重试。
+  }
 }
 
-function frameLoop(now: number): void {
-  paint(now);
-  rafId = requestAnimationFrame(frameLoop);
+function startFrameLoop(): void {
+  if (frameTimer) clearInterval(frameTimer);
+  frameTimer = setInterval(() => {
+    try {
+      paint(performance.now());
+    } catch (error) {
+      // 单帧异常不能中断整个循环。
+      console.warn('绘制失败', error);
+    }
+  }, PAINT_INTERVAL_MS);
+}
+
+function stopFrameLoop(): void {
+  if (frameTimer) clearInterval(frameTimer);
+  frameTimer = null;
 }
 
 /* ---------------------------------------------------------------- 状态 */
-
-function currentEntry(): AnimationEntry | null {
-  const name = engine.value?.currentName ?? '';
-  return name ? findEntry(items.value, name) ?? null : null;
-}
 
 function dispatch(event: PetEvent): void {
   const next = transition(machine.value, event, Date.now());
@@ -358,12 +550,18 @@ async function playPhase(target: PetPhase, force = false): Promise<void> {
     force
   );
   if (!ok) return;
-  layout();
+  // 不在这里调 layout：窗口尺寸已按「最大动作」预留，
+  // 切动作不需要改窗口，否则每次切换都要等一次宿主 resize，动作会明显延迟。
   scheduleIdle();
 }
 
 async function onPhaseEntered(next: PetPhase): Promise<void> {
   if (next === 'drag') {
+    // 优先用预解析好的素材：按下指针就立刻切，不等异步加载。
+    if (dragClip) {
+      void engine.value?.play(dragClip, true);
+      return;
+    }
     void playPhase('drag', true);
     return;
   }
@@ -402,39 +600,7 @@ function scheduleIdle(): void {
 
 /* ---------------------------------------------------------------- 气泡 */
 
-const bubbleStyle = computed(() => ({ minHeight: '30px' }));
-const bubbleEdge = computed(() => (settings.value.bubble.placement === 'below' ? 'below' : 'above'));
-
-function showBubble(text: string, options: { durationMs?: number } = {}): void {
-  if (!text) return;
-  bubbleText.value = text.slice(0, 240);
-  if (bubbleTimer) clearTimeout(bubbleTimer);
-  const duration = options.durationMs ?? settings.value.bubble.durationMs;
-  bubbleTimer = setTimeout(() => {
-    bubbleText.value = '';
-    bubbleTimer = null;
-  }, Math.max(1500, duration));
-  queueMicrotask(() => syncBubbleHeight());
-}
-
-/** 气泡高度按实际内容量，并把窗口一起调大，避免两行文字被裁掉。 */
-function syncBubbleHeight(): void {
-  const el = bubbleEl.value;
-  if (!el) return;
-  const height = Math.ceil(el.getBoundingClientRect().height);
-  if (!height) return;
-  const next = Math.min(76, Math.max(34, height + 4));
-  if (Math.abs(next - bubbleHeight.value) < 2) return;
-  bubbleHeight.value = next;
-  layout();
-}
-
-function dismissBubble(): void {
-  bubbleText.value = '';
-  if (bubbleTimer) clearTimeout(bubbleTimer);
-  bubbleTimer = null;
-}
-
+/** 短暂提示（加载失败等），与已移除的气泡是两套东西。 */
 function flashNotice(text: string, durationMs = 2600): void {
   notice.value = text;
   if (noticeTimer) clearTimeout(noticeTimer);
@@ -517,225 +683,105 @@ interface DragSession {
 }
 
 let drag: DragSession | null = null;
-let flyRaf = 0;
-let flyState = { x: 0, y: 0, vx: 0, vy: 0 };
-let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-let lastTapAt = 0;
 
-function screenBounds(): { left: number; top: number; right: number; bottom: number } {
-  return {
-    left: 0,
-    top: 0,
-    right: Math.max(0, window.screen.width - windowWidth.value),
-    bottom: Math.max(0, window.screen.height - windowHeight.value)
-  };
+/**
+ * 从宿主读回窗口的真实位置与尺寸。
+ *
+ * 位置必须以宿主为准：页面自己从 0 起步的话，拖拽的 moveBy 增量与抛掷的
+ * 绝对坐标都会偏，表现为「拖不动」或「甩一下就乱跑」。
+ */
+async function syncOverlayGeometry(): Promise<void> {
+  try {
+    const self = await aicode.overlay.self();
+    if (typeof self.x === 'number') originX.value = self.x;
+    if (typeof self.y === 'number') originY.value = self.y;
+    if (typeof self.width === 'number' && self.width > 0) windowWidth.value = self.width;
+    if (typeof self.height === 'number' && self.height > 0) windowHeight.value = self.height;
+  } catch {
+    // 读不到就沿用当前值，拖拽退化为相对移动。
+  }
 }
 
-function onPointerDown(event: PointerEvent): void {
+/**
+ * 拖拽交给宿主。
+ *
+ * 浮层声明了 draggable 后，宿主在 setDragRegion 划定的区域内自己完成按下、
+ * 移动、吸附，并回传 dragStart / dragEnd（带 dp 坐标）。页面若同时监听
+ * pointerdown 去抢事件，两套逻辑会互相打断，表现为「拖不动」。
+ * 因此这里只保留「点按 / 长按」的判定，位置一律以宿主回传的值为准。
+ */
+/**
+ * 按下即响应。
+ *
+ * 挂 window 而不是只挂 canvas：宿主接管拖拽区时不一定把事件派发到画布上，
+ * 但 window 级监听通常仍能收到。这个通道让「拎起来」不依赖宿主的拖拽判定，
+ * 从而消除按下后的延迟。
+ */
+function onImmediatePointerDown(event: PointerEvent): void {
+  unlockAudio();
+  if (event.button !== 0 && event.pointerType === 'mouse') return;
+  ensureDragClip();
+  if (phase !== 'drag') dispatch({ type: 'dragStart' });
+}
+
+function onPointerDownEvent(event: PointerEvent): void {
   if (event.button !== 0 && event.pointerType === 'mouse') return;
   unlockAudio();
-  if (menuOpen.value) closeMenu();
-  if (flyRaf) stopFly(true);
+  // 按下即「被拎起来」：不等宿主 dragStart，也不等素材加载。
+  // 宿主的 dragStart 只用于标记拖拽状态，动画已经在播了。
+  ensureDragClip();
+  if (phase !== 'drag') dispatch({ type: 'dragStart' });
 
   const now = performance.now() / 1000;
   drag = {
-    startX: event.screenX,
-    startY: event.screenY,
-    lastX: event.screenX,
-    lastY: event.screenY,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
     startAt: now,
     moved: false,
-    trail: [{ t: now, x: event.screenX, y: event.screenY }],
+    trail: [{ t: now, x: event.clientX, y: event.clientY }],
     pointerId: event.pointerId,
     originX: originX.value,
     originY: originY.value
   };
-  dragActive.value = true;
-  try {
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-  } catch {
-    // 老内核不支持指针捕获，仍可依靠 window 上的监听。
-  }
-  if (longPressTimer) clearTimeout(longPressTimer);
-  longPressTimer = setTimeout(() => {
-    longPressTimer = null;
-    if (drag && !drag.moved) {
-      drag = null;
-      dragActive.value = false;
-      void openMenu();
-    }
-  }, 500);
-  dispatch({ type: 'dragStart' });
-  window.addEventListener('pointermove', onPointerMove, { passive: true });
-  window.addEventListener('pointerup', onPointerUp, { once: true });
-  window.addEventListener('pointercancel', onPointerUp, { once: true });
 }
 
-function onPointerMove(event: PointerEvent): void {
+/** 记录轨迹：宿主负责移动窗口，这里只用来估算松手速度。 */
+function onPointerMoveEvent(event: PointerEvent): void {
   if (!drag || event.pointerId !== drag.pointerId) return;
-  const dx = event.screenX - drag.startX;
-  const dy = event.screenY - drag.startY;
-  if (!drag.moved && Math.hypot(dx, dy) > 6) {
-    drag.moved = true;
-    if (longPressTimer) {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
-    }
-  }
-  if (!drag.moved) return;
-
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (!drag.moved && Math.hypot(dx, dy) > 6) drag.moved = true;
   const now = performance.now() / 1000;
-  drag.trail.push({ t: now, x: event.screenX, y: event.screenY });
+  drag.trail.push({ t: now, x: event.clientX, y: event.clientY });
   if (drag.trail.length > 60) drag.trail.shift();
-  drag.lastX = event.screenX;
-  drag.lastY = event.screenY;
-
-  const bounds = screenBounds();
-  const next = clampPosition(drag.originX + dx, drag.originY + dy, bounds);
-  originX.value = next.x;
-  originY.value = next.y;
-  void aicode.overlay.moveBy(dx - (next.x - drag.originX), dy - (next.y - drag.originY)).catch(() => {});
+  drag.lastX = event.clientX;
+  drag.lastY = event.clientY;
 }
 
-function onPointerUp(): void {
-  window.removeEventListener('pointermove', onPointerMove);
-  if (longPressTimer) {
-    clearTimeout(longPressTimer);
-    longPressTimer = null;
-  }
-  const session = drag;
+/** 宿主松手：位置以宿主为准，结束拖拽并回到待机。 */
+function onHostDragEnd(payload: Record<string, unknown>): void {
+  clearLongPressReset();
   drag = null;
   dragActive.value = false;
-  if (!session) return;
-
-  if (!session.moved) {
-    const now = Date.now();
-    if (now - lastTapAt < 320) {
-      lastTapAt = 0;
-      void onDoubleTap();
-      dispatch({ type: 'dragEnd', settled: true });
-      return;
-    }
-    lastTapAt = now;
-    playClickSound();
-    quietUntil = now + settings.value.behavior.tapQuietMs;
-    dispatch({ type: 'tap' });
-    void aicode.overlay.postMessage({ type: 'pet.tap' }).catch(() => {});
-    dispatch({ type: 'dragEnd', settled: true });
-    return;
-  }
-
-  const now = performance.now() / 1000;
-  const velocity = estimateReleaseVelocity(session.trail, now);
-  const power = settings.value.throwPower;
-  if (power > 0 && Math.hypot(velocity.vx, velocity.vy) > 500) {
-    startFly(velocity.vx * power, velocity.vy * power);
-    return;
-  }
+  flushLayout();
+  if (typeof payload.x === 'number') originX.value = payload.x;
+  if (typeof payload.y === 'number') originY.value = payload.y;
   dispatch({ type: 'dragEnd', settled: true });
 }
 
-function startFly(vx: number, vy: number): void {
-  dispatch({ type: 'dragEnd', settled: false });
-  const bounds = screenBounds();
-  flyState = { x: originX.value, y: originY.value, vx, vy };
-  let last = performance.now();
-  const step = (now: number): void => {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    const next = throwStep(flyState, dt, bounds);
-    flyState = { x: next.x, y: next.y, vx: next.vx, vy: next.vy };
-    void aicode.overlay.moveBy(next.x - originX.value, next.y - originY.value).catch(() => {});
-    originX.value = next.x;
-    originY.value = next.y;
-    if (isAtRest(flyState, bounds, next.bounced)) {
-      flyRaf = 0;
-      dispatch({ type: 'land' });
-      return;
-    }
-    flyRaf = requestAnimationFrame(step);
-  };
-  flyRaf = requestAnimationFrame(step);
-}
-
-function stopFly(landed: boolean): void {
-  if (flyRaf) cancelAnimationFrame(flyRaf);
-  flyRaf = 0;
-  if (landed) dispatch({ type: 'land' });
-}
-
-async function onDoubleTap(): Promise<void> {
-  unlockAudio();
-  void aicode.overlay.postMessage({ type: 'pet.openSettings' }).catch(() => {});
-  flashNotice('在「设置 → 插件 → AiCode 桌宠」里调整');
-}
-
-/* ---------------------------------------------------------------- 菜单 */
-
-const menuStyle = computed(() => ({ left: '8px', right: '8px', bottom: '4px' }));
-const menuItems = computed(() => {
-  const list: Array<{ id: MenuId; label: string }> = MENU_ITEMS.map((item) => ({
-    id: item.id,
-    label: item.id === 'sleep' && state.value.sleeping ? '叫醒' : item.label
-  }));
-  return list;
-});
-
-async function openMenu(): Promise<void> {
-  menuOpen.value = true;
-  const rows = Math.ceil(MENU_ITEMS.length / 2);
-  const nextHeight = Math.min(1200, windowHeight.value + rows * 34 + 8);
-  await nextTick();
-  await aicode.overlay.resize(windowWidth.value, nextHeight).catch(() => {});
-}
-
-async function closeMenu(): Promise<void> {
-  if (!menuOpen.value) return;
-  menuOpen.value = false;
-  await nextTick();
-  const entry = currentEntry();
-  const geo = computeGeometry({ size: settings.value.pet.size, entry, bubbleHeight: bubbleHeight.value });
-  await aicode.overlay.resize(geo.width, geo.height).catch(() => {});
-}
-
-function runMenu(id: MenuId): void {
-  void closeMenu();
-  switch (id) {
-    case 'headpat':
-    case 'feed':
-      void aicode.overlay.postMessage({ type: 'pet.interact', kind: id }).catch(() => {});
-      break;
-    case 'play':
-      dispatch({ type: 'idleTick' });
-      break;
-    case 'sleep':
-      if (state.value.sleeping) dispatch({ type: 'wake' });
-      else dispatch({ type: 'sleep' });
-      void aicode.overlay.postMessage({ type: 'pet.toggleSleep' }).catch(() => {});
-      break;
-    case 'size': {
-      const next = settings.value.pet.size >= 320 ? 160 : settings.value.pet.size + 60;
-      settings.value = {
-        ...settings.value,
-        pet: { ...settings.value.pet, size: next }
-      };
-      layout();
-      flashNotice('大小 ' + next + ' dp');
-      void aicode.overlay
-        .postMessage({ type: 'pet.saveSize', size: next })
-        .catch(() => {});
-      break;
-    }
-    case 'settings':
-      void aicode.overlay.postMessage({ type: 'pet.openSettings' }).catch(() => {});
-      flashNotice('在「设置 → 插件 → AiCode 桌宠」里调整');
-      break;
-    case 'hide':
-      void aicode.overlay.postMessage({ type: 'pet.hide' }).catch(() => {});
-      break;
-    default:
-      break;
-  }
+/** 宿主判定为点按（非拖拽）。 */
+function onHostClick(): void {
+  clearLongPressReset();
+  drag = null;
+  dragActive.value = false;
+  playClickSound();
+  quietUntil = Date.now() + settings.value.behavior.tapQuietMs;
+  // 只有真的在拖拽阶段才需要先收尾；否则 dragEnd 会立刻把 tap 动画打断。
+  if (phase === 'drag') dispatch({ type: 'dragEnd', settled: true });
+  dispatch({ type: 'tap' });
+  void aicode.overlay.postMessage({ type: 'pet.tap' }).catch(() => {});
 }
 
 /* ---------------------------------------------------------------- 消息 */
@@ -746,6 +792,8 @@ function parse(raw: OverlayMessage): Record<string, unknown> {
 
 function applySettings(raw: unknown): void {
   settings.value = normalizeSettings(raw);
+  // 尺寸/面积可能变了，清掉缓存让 layout 重算窗口。
+  maxSizeCache = null;
   void aicode.overlay
     .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
     .catch(() => {});
@@ -767,9 +815,6 @@ function applyState(raw: Record<string, unknown>): void {
   // 插件进程推来的是一种「期望」；页面状态机自己维护真实的播放阶段。
   if (state.value.sleeping && !previous.sleeping) dispatch({ type: 'sleep' });
   if (!state.value.sleeping && previous.sleeping) dispatch({ type: 'wake' });
-  if (state.value.lastText && state.value.lastText !== previous.lastText) {
-    showBubble(state.value.lastText);
-  }
   if (state.value.runActive && !previous.runActive) dispatch({ type: 'runStarted' });
   if (!state.value.runActive && previous.runActive) {
     dispatch({ type: 'runFinished', status: 'success' });
@@ -808,12 +853,6 @@ function onMessage(raw: OverlayMessage): void {
         Array.isArray(message.names) ? message.names.filter((n): n is string => typeof n === 'string') : []
       );
       break;
-    case 'pet.showBubble':
-      if (typeof message.text === 'string') showBubble(message.text);
-      break;
-    case 'pet.dismissBubble':
-      dismissBubble();
-      break;
     case 'pet.play':
       if (typeof message.name === 'string') {
         const entry = findEntry(items.value, message.name);
@@ -825,6 +864,26 @@ function onMessage(raw: OverlayMessage): void {
         }
       }
       break;
+    case 'dragStart':
+      dragActive.value = true;
+      dispatch({ type: 'dragStart' });
+      break;
+    case 'longPress':
+      // 宿主判定长按后只发这个事件，不会补发 dragStart。
+      // 长按期间要显示「被拎起来」的姿态（菜单已移除，这里只做动作反馈）。
+      ensureDragClip();
+      dragActive.value = true;
+      if (phase !== 'drag') dispatch({ type: 'dragStart' });
+      // 兜底：长按后若没有后续 dragEnd（例如原地松手），一段时间后自动复位，
+      // 否则会一直停在拖拽姿态。
+      scheduleLongPressReset();
+      break;
+    case 'dragEnd':
+      onHostDragEnd(message);
+      break;
+    case 'click':
+      onHostClick();
+      break;
     case 'pet.snap':
       if (typeof message.edge === 'string' && message.edge) {
         facing.value = message.edge === 'left' ? 1 : message.edge === 'right' ? -1 : facing.value;
@@ -833,7 +892,6 @@ function onMessage(raw: OverlayMessage): void {
       break;
     case 'appState':
       engine.value?.setSuspended(message.foreground !== true);
-      if (message.foreground !== true) closeMenu();
       break;
     default:
       break;
@@ -841,6 +899,92 @@ function onMessage(raw: OverlayMessage): void {
 }
 
 /* ---------------------------------------------------------------- 生命周期 */
+
+/**
+ * 预热常用动作。
+ *
+ * 拖拽动作必须在按下前就绪，否则第一下拖动会明显延迟。
+ * 这里把待机与拖拽素材提前读进 video 缓冲，失败不影响启动。
+ */
+async function warmUp(): Promise<void> {
+  const ready = playableNames();
+  // 预热顺序即优先级：拖拽最影响手感，其次待机与点击、工作状态。
+  const order = ['drag', 'idle', 'click', 'turn'];
+  const picked: AnimationEntry[] = [];
+  for (const cat of order) {
+    for (const entry of items.value) {
+      if (entry.cat !== cat || !ready.has(entry.name)) continue;
+      picked.push(entry);
+    }
+  }
+  // 包内的核心动作也一并预热：它们本来就在本地，读盘很快。
+  for (const entry of items.value) {
+    if (entry.core && ready.has(entry.name) && !picked.includes(entry)) picked.push(entry);
+  }
+
+  const sources: Array<{ name: string; url: string; loop: boolean; noMirror: boolean }> = [];
+  for (const entry of picked) {
+    try {
+      const url = await resolveSource(entry);
+      if (!url) continue;
+      const clip = { name: entry.name, url, loop: isLoopingCat(entry.cat), noMirror: entry.noMirror };
+      if (entry.cat === 'drag' && !dragClip) dragClip = clip;
+      sources.push(clip);
+    } catch {
+      // 单个失败不影响其它。
+    }
+  }
+  await engine.value?.preloadMany(sources);
+}
+
+/** 该分类默认是否循环播放。 */
+function isLoopingCat(cat: string): boolean {
+  return cat === 'drag' || cat === 'idle' || cat === 'turn';
+}
+
+/** 预解析好的拖拽素材，按下指针即可零等待切换。 */
+let dragClip: { name: string; url: string; loop: boolean; noMirror: boolean } | null = null;
+
+/** 启动时把拖拽素材备好并进缓存，保证长按/拖动立刻有画面。 */
+async function primeDragClip(): Promise<void> {
+  const entry = items.value.find((item) => item.cat === 'drag');
+  if (!entry) return;
+  try {
+    const url = await resolveSource(entry);
+    if (!url) return;
+    dragClip = { name: entry.name, url, loop: true, noMirror: entry.noMirror };
+    await engine.value?.preload(dragClip);
+  } catch {
+    // 失败就退回按需加载。
+  }
+}
+
+let longPressResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 长按后无后续事件时自动复位到待机。 */
+function scheduleLongPressReset(): void {
+  if (longPressResetTimer) clearTimeout(longPressResetTimer);
+  longPressResetTimer = setTimeout(() => {
+    longPressResetTimer = null;
+    if (phase !== 'drag') return;
+    dragActive.value = false;
+    dispatch({ type: 'dragEnd', settled: true });
+  }, 2500);
+}
+
+function clearLongPressReset(): void {
+  if (longPressResetTimer) clearTimeout(longPressResetTimer);
+  longPressResetTimer = null;
+}
+
+function ensureDragClip(): void {
+  if (dragClip) return;
+  const entry = items.value.find((item) => item.cat === 'drag');
+  if (!entry) return;
+  void resolveSource(entry).then((url) => {
+    if (url) dragClip = { name: entry.name, url, loop: true, noMirror: entry.noMirror };
+  }).catch(() => {});
+}
 
 async function boot(): Promise<void> {
   const loaded = await loadCatalog();
@@ -861,8 +1005,16 @@ async function boot(): Promise<void> {
     });
   }
 
+  await syncOverlayGeometry();
+
+  // 先把拖拽素材解析好并交给引擎缓存，再继续启动。
+  // 这个必须 await：否则用户刚进来就长按/拖动时，素材还在加载，
+  // 表现为「按住了但没被拎起来」。
+  await primeDragClip();
+  void warmUp();
+
   dispatch({ type: 'ready' });
-  rafId = requestAnimationFrame(frameLoop);
+  startFrameLoop();
   window.addEventListener('resize', mountCanvas);
 
   // 公告板：让进程知道页面准备好了。
@@ -871,7 +1023,7 @@ async function boot(): Promise<void> {
 
 onMounted(() => {
   offMessage = aicode.overlay.onMessage(onMessage);
-  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  window.addEventListener('pointerdown', onImmediatePointerDown, { passive: true });
   void boot().catch((error) => {
     flashNotice('初始化失败：' + (error as Error).message, 6000);
   });
@@ -879,14 +1031,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (offMessage) offMessage();
-  if (rafId) cancelAnimationFrame(rafId);
-  if (flyRaf) cancelAnimationFrame(flyRaf);
-  if (bubbleTimer) clearTimeout(bubbleTimer);
+  stopFrameLoop();
   if (idleTimer) clearTimeout(idleTimer);
-  if (longPressTimer) clearTimeout(longPressTimer);
   if (noticeTimer) clearTimeout(noticeTimer);
+  clearLongPressReset();
   window.removeEventListener('resize', mountCanvas);
-  window.removeEventListener('pointermove', onPointerMove);
   engine.value?.dispose();
   engine.value = null;
   void audioCtx?.close().catch(() => {});
@@ -934,10 +1083,13 @@ button {
 }
 
 .pet-canvas {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100%;
   display: block;
   width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
   touch-action: none;
 }
 
@@ -945,74 +1097,55 @@ button {
   cursor: grabbing;
 }
 
+/* 气泡绝对定位：不参与文档流，避免出现时挤压画布把角色挤没。 */
+/*
+ * 气泡宽度按内容自适应，最小 120px：
+ * 桌宠窗口可能只有 50dp 宽，若让气泡跟着窗口左右留边，可用宽度只剩几十像素，
+ * 中文会被逐字折行，看起来就是“竖着的一列”。这里允许气泡超出窗口宽度绘制，
+ * 浮层本身不裁剪子元素，视觉上仍然完整。
+ */
 .bubble {
-  position: relative;
-  margin: 2px 4px;
+  position: absolute;
+  /* 宽度只跟角色本体走，不铺满窗口。
+     窗口还要容纳挥手/道具的横向余量，铺满会让气泡比角色宽出好几倍。 */
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--bubble-w, 120px);
+  top: 2px;
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 6px 9px;
+  padding: 5px 7px;
   border-radius: 12px;
   background: var(--aicode-surface);
   color: var(--aicode-on-surface);
   box-shadow: 0 3px 14px rgba(0, 0, 0, 0.18);
-  font-size: calc(12px * var(--aicode-font-scale));
-  line-height: 1.4;
-  flex: 0 0 auto;
+  font-size: calc(11px * var(--aicode-font-scale));
+  line-height: 1.35;
+  z-index: 3;
 }
 
 .bubble.below {
-  order: 2;
+  top: auto;
+  bottom: 2px;
+}
+
+.bubble-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .bubble-text {
-  flex: 1;
-  min-width: 0;
-  word-break: break-word;
-}
-
-.bubble-close {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--aicode-on-surface-variant);
-  font-size: 14px;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-.menu {
-  position: absolute;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
-  background: rgba(20, 24, 34, 0.92);
-  z-index: 5;
-}
-
-.menu button {
-  height: 28px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  font-size: 11px;
-  line-height: 1.1;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* 永远是单行、按自然宽度排布：不做省略号截断，超出部分靠滚动显示。 */
+  display: inline-block;
   white-space: nowrap;
-  cursor: pointer;
+  vertical-align: top;
 }
 
-.menu button:active {
-  background: rgba(255, 255, 255, 0.24);
+/* 超长文字：单向循环左移，文字整体滚出后再从右侧进入，不做回弹。 */
+.bubble-text.scrolling {
+  text-overflow: clip;
+  will-change: transform;
 }
 
 .notice {

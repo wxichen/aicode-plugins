@@ -8,3 +8,4 @@ guizang-design/pages/
 dsh-pet/dist-zip/
 dist-assets/
 dsh-pet/test/.core-bundle.cjs
+dsh-pet/test/.asset-bundle.cjs
