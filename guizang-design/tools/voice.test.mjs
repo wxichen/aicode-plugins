@@ -43,7 +43,11 @@ test('语气素材：从当前工作区的 AiCode 会话里收集用户自己写
   );
   const { voiceHandler } = await loadHandlers(host);
 
-  const result = await voiceHandler({ action: 'collect' });
+  const listed = await voiceHandler({ action: 'sessions' });
+  assert.equal(listed.count, 2);
+
+  // 只挑 s1：s2 里那条不该被收进来
+  const result = await voiceHandler({ action: 'collect', sessionIds: ['s1'] });
   assert.equal(result.messages, 2, `应只收 2 条成段文字，实际 ${result.messages}：${result.text}`);
   const corpus = store.get('data://voice-corpus.md');
   assert.ok(corpus, '素材要写进数据目录');
@@ -138,4 +142,22 @@ test('语气档案：clear 删掉档案与素材，没建档时不报错', async
   const again = await voiceHandler({ action: 'clear' });
   assert.equal(again.profile, false);
   assert.match(again.text, /还没有语气档案/);
+});
+
+test('语气素材：只收集用户选中的会话', async () => {
+  const long = (tag) => `这是${tag}里用户自己写的一段文字，长度要过三十字门槛，用来确认只收选中的会话。`;
+  const store = new Map();
+  const host = {
+    'host.chat.listSessions': () => ({ sessions: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }] }),
+    'host.chat.listMessages': ({ sessionId }) => ({ messages: [{ id: sessionId, role: 'user', content: long(sessionId), timestamp: 1 }], hasMore: false }),
+    'host.fs.read': ({ path }) => { if (!store.has(path)) throw Object.assign(new Error('nope'), { code: 'NOT_FOUND' }); return { content: store.get(path), size: 1 }; },
+    'host.fs.write': ({ path, content }) => { store.set(path, content); return null; }
+  };
+  const { voiceHandler } = await loadHandlers(host);
+  const result = await voiceHandler({ action: 'collect', sessionIds: ['a', 'c'] });
+  assert.equal(result.sessions, 2);
+  const corpus = store.get('data://voice-corpus.md');
+  assert.ok(corpus.includes('这是a里'));
+  assert.ok(corpus.includes('这是c里'));
+  assert.ok(!corpus.includes('这是b里'), '没选中的会话不能收');
 });

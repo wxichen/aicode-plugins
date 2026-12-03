@@ -5,12 +5,17 @@
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["show", "note", "save", "collect", "clear"],
-      "description": "show：读档案；note：在「对话中学到的」里追加一条；save：用 text 整份覆盖档案；collect：把用户在 AiCode 里发过的消息整理成学习素材；clear：删除档案与收集的素材"
+      "enum": ["show", "note", "save", "collect", "clear", "sessions"],
+      "description": "show：读档案；note：在「对话中学到的」里追加一条；save：用 text 整份覆盖档案；sessions：列出当前工作区的会话供用户挑选；collect：把用户在 AiCode 里发过的消息整理成学习素材（可只收集指定会话）；clear：删除档案与收集的素材"
     },
     "text": {
       "type": "string",
       "description": "note 时是一条观察（写清用户原话和改法）；save 时是整份档案的 Markdown"
+    },
+    "sessionIds": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "collect 用：只从这些会话收集；不传则收集当前工作区的全部会话"
     }
   }
 }

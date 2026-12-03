@@ -17,10 +17,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 
 const args = process.argv.slice(2);
-const opt = { route: 'voice', out: path.join(ROOT, 'tmp-shot.png'), width: 390, height: 844, click: '' };
+const opt = { route: 'voice', out: path.join(ROOT, 'tmp-shot.png'), width: 390, height: 844, click: '', pick: '', during: '' };
 for (let i = 0; i < args.length; i += 2) {
   const key = args[i].replace(/^--/, '');
-  if (key in opt) opt[key] = typeof opt[key] === 'string' && key === 'click' ? args[i + 1] : isNaN(Number(args[i + 1])) ? args[i + 1] : Number(args[i + 1]);
+  const raw = args[i + 1];
+  opt[key] = typeof opt[key] === 'string' && ['click', 'pick', 'during'].includes(key) ? raw : isNaN(Number(raw)) ? raw : Number(raw);
 }
 
 const PROFILE = [
@@ -54,7 +55,18 @@ window.aicode = {
   __calls: [],
   invoke: async (handler, payload) => {
     window.aicode.__calls.push([handler, payload]);
-    if (handler === 'tools.voice') return { text: ${JSON.stringify(PROFILE)} };
+    if (handler === 'tools.voice') {
+      if (payload && payload.action === 'sessions') return { sessions: [
+        { id: 's1', title: '设计稿讨论', updatedAt: 1764800000000, messageCount: 12 },
+        { id: 's2', title: '插件发布记录', updatedAt: 1764700000000, messageCount: 30 },
+        { id: 's3', title: '', updatedAt: 1764600000000, messageCount: 3 }
+      ] };
+      if (payload && payload.action === 'collect') {
+      await new Promise((r) => setTimeout(r, 600));
+      return { messages: 4, sessions: 1, scanned: 20, chars: 900, text: 'ok' };
+    }
+      return { text: ${JSON.stringify(PROFILE)} };
+    }
     if (handler === 'tools.library') return { works: [] };
     if (handler === 'tools.package') return { examples: [] };
     if (handler === 'tools.render') return { playwright: true, summary: 'ok' };
@@ -117,10 +129,32 @@ try {
   const page = await browser.newPage({ viewport: { width: opt.width, height: opt.height }, deviceScaleFactor: 2 });
   await page.goto(pageUrl, { waitUntil: 'networkidle' });
   await page.waitForTimeout(800);
+  page.on('dialog', (dialog) => dialog.accept());
   if (opt.click) {
-    page.on('dialog', (dialog) => dialog.accept());
     await page.getByRole('button', { name: opt.click }).first().click();
     await page.waitForTimeout(600);
+  }
+  if (opt.pick) {
+    if (opt.during === 'cancel') {
+      await page.getByText('设计稿讨论', { exact: true }).first().click();
+      await page.waitForTimeout(150);
+      await page.getByRole('button', { name: /学习选中的/ }).first().click();
+      await page.waitForTimeout(200);
+      await page.getByRole('button', { name: '取消' }).first().click();
+      const calls = await page.evaluate(() => window.aicode.__calls.filter(([h, p]) => p && p.action === 'collect').map(([h, p]) => p.sessionIds));
+      console.log('取消后的 collect 次数:', calls.length, JSON.stringify(calls));
+    }
+    for (const title of opt.pick.split(',')) {
+      await page.getByRole('checkbox').filter({ has: page.locator('xpath=..') }).nth(0).waitFor({ timeout: 5000 }).catch(() => {});
+      await page.getByText(title.trim(), { exact: true }).first().click();
+      await page.waitForTimeout(200);
+    }
+    if (opt.during) {
+      await page.getByRole('button', { name: /学习选中的/ }).first().click();
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: opt.out.replace(/\.png$/, '-during.png'), fullPage: true });
+      console.log('during 截图已保存');
+    }
   }
   await page.screenshot({ path: opt.out, fullPage: true });
 

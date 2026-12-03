@@ -110,7 +110,16 @@
     "voice.clear": "清空档案",
     "voice.clearConfirm": "清空语气档案？收集的素材也会一起删掉，之后要重新建档。",
     "voice.cleared": "已清空语气档案",
-    "voice.clearFailed": "清空失败：{0}"
+    "voice.clearFailed": "清空失败：{0}",
+    "voice.pickTitle": "选择要学习的会话",
+    "voice.pickHint": "已选 {0} / {1} 个会话",
+    "voice.pickAll": "全选",
+    "voice.pickNone": "全不选",
+    "voice.untitled": "未命名会话",
+    "voice.collectPicked": "学习选中的 {0} 个会话",
+    "voice.collecting": "正在收集 {0} / {1}",
+    "voice.cancel": "取消",
+    "voice.cancelled": "已取消，素材没有交给 AI"
   },
   "en": {
     "doc.title": "Design Studio",
@@ -223,6 +232,15 @@
     "voice.clear": "Clear profile",
     "voice.clearConfirm": "Clear the voice profile? The collected samples are removed too; you would start over.",
     "voice.cleared": "Voice profile cleared",
-    "voice.clearFailed": "Clear failed: {0}"
+    "voice.clearFailed": "Clear failed: {0}",
+    "voice.pickTitle": "Pick sessions to learn from",
+    "voice.pickHint": "{0} of {1} sessions selected",
+    "voice.pickAll": "Select all",
+    "voice.pickNone": "Select none",
+    "voice.untitled": "Untitled session",
+    "voice.collectPicked": "Learn from {0} sessions",
+    "voice.collecting": "Collecting {0} / {1}",
+    "voice.cancel": "Cancel",
+    "voice.cancelled": "Cancelled; nothing was sent to the AI"
   }
 }

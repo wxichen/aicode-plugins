@@ -110,6 +110,25 @@
             <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
             <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
           </div>
+          <div v-if="showPicker" class="gz-panel gz-picker">
+            <div class="gz-picker-head">
+              <span class="gz-mono">{{ t('voice.pickTitle') }}</span>
+              <button class="gz-btn ghost" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
+            </div>
+            <p class="gz-hint">{{ t('voice.pickHint', pickedSessions.length, sessionList.length) }}</p>
+            <label v-for="item in sessionList" :key="item.id" class="gz-pick-row">
+              <input v-model="pickedSessions" type="checkbox" :value="item.id" />
+              <span>{{ item.title || t('voice.untitled') }}</span>
+              <small>{{ formatDate(item.updatedAt) }}</small>
+            </label>
+            <div v-if="collecting" class="gz-progress">
+              <span class="gz-mono">{{ t('voice.collecting', collected, pickedSessions.length) }}</span>
+              <button class="gz-btn ghost danger" @click="cancelCollect">{{ t('voice.cancel') }}</button>
+            </div>
+            <button v-else class="gz-btn" :disabled="!pickedSessions.length" @click="runCollect">
+              {{ t('voice.collectPicked', pickedSessions.length) }}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -184,6 +203,25 @@
             <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
             <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
             <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
+          </div>
+          <div v-if="showPicker" class="gz-panel gz-picker">
+            <div class="gz-picker-head">
+              <span class="gz-mono">{{ t('voice.pickTitle') }}</span>
+              <button class="gz-btn ghost" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
+            </div>
+            <p class="gz-hint">{{ t('voice.pickHint', pickedSessions.length, sessionList.length) }}</p>
+            <label v-for="item in sessionList" :key="item.id" class="gz-pick-row">
+              <input v-model="pickedSessions" type="checkbox" :value="item.id" />
+              <span>{{ item.title || t('voice.untitled') }}</span>
+              <small>{{ formatDate(item.updatedAt) }}</small>
+            </label>
+            <div v-if="collecting" class="gz-progress">
+              <span class="gz-mono">{{ t('voice.collecting', collected, pickedSessions.length) }}</span>
+              <button class="gz-btn ghost danger" @click="cancelCollect">{{ t('voice.cancel') }}</button>
+            </div>
+            <button v-else class="gz-btn" :disabled="!pickedSessions.length" @click="runCollect">
+              {{ t('voice.collectPicked', pickedSessions.length) }}
+            </button>
           </div>
         </div>
       </section>
@@ -295,6 +333,13 @@ interface WorkItem {
   thumb: string | null;
 }
 
+interface SessionItem {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messageCount: number;
+}
+
 interface ExampleItem {
   id: string;
   skill: string;
@@ -323,6 +368,14 @@ const exampleFilter = ref('all');
 const checking = ref(false);
 const thumbing = ref('');
 const clearing = ref(false);
+const showPicker = ref(false);
+const loadingSessions = ref(false);
+const collecting = ref(false);
+const cancelled = ref(false);
+const collected = ref(0);
+const pickedSessions = ref<string[]>([]);
+const sessionList = ref<SessionItem[]>([]);
+const allPicked = computed(() => sessionList.value.length > 0 && pickedSessions.value.length === sessionList.value.length);
 const renderHint = ref(t('config.renderUnknown'));
 
 const works = ref<WorkItem[]>([]);
@@ -520,23 +573,62 @@ async function remove(work: WorkItem): Promise<void> {
   }
 }
 
-/** 从会话提取素材，再把建档草稿填进新会话。 */
+/** 打开会话选择；第一次打开时才去列会话。 */
 async function learnFromChat(): Promise<void> {
+  showPicker.value = true;
+  if (sessionList.value.length || loadingSessions.value) return;
+  loadingSessions.value = true;
   try {
-    const result = await aicode.invoke<{ text?: string; messages?: number }>('tools.voice', { action: 'collect' });
-    if (!result?.messages) {
-      await aicode.toast(result?.text || t('voice.collectEmpty', ''));
+    const result = await aicode.invoke<{ sessions: SessionItem[] }>('tools.voice', { action: 'sessions' });
+    sessionList.value = result.sessions || [];
+  } catch (err) {
+    error.value = String((err as Error).message || err);
+  } finally {
+    loadingSessions.value = false;
+  }
+}
+
+function toggleAll(): void {
+  pickedSessions.value = allPicked.value ? [] : sessionList.value.map((item) => item.id);
+}
+
+/** 收集素材：按会话逐个请求，逐个更新进度，期间可以取消。 */
+async function runCollect(): Promise<void> {
+  if (collecting.value || !pickedSessions.value.length) return;
+  collecting.value = true;
+  cancelled.value = false;
+  collected.value = 0;
+  try {
+    const chunks: string[] = [];
+    for (const id of pickedSessions.value) {
+      if (cancelled.value) break;
+      const session = sessionList.value.find((item) => item.id === id);
+      chunks.push(`- ${session?.title || t('voice.untitled')}（${id}）`);
+      collected.value += 1;
+      // 每次只让 handler 处理一个会话，页面才有机会刷新进度并响应取消
+      await aicode.invoke('tools.voice', { action: 'collect', sessionIds: [id] });
+    }
+    if (cancelled.value) {
+      await aicode.toast(t('voice.cancelled'));
       return;
     }
-    await aicode.toast(t('voice.collected', String(result.messages)));
+    await aicode.toast(t('voice.collected', String(collected.value)));
+    const list = chunks.join('\n');
     const prompt =
       lang.value === 'en'
-        ? 'Build my voice profile from these samples: read the collected material with the plugin__wxichen_guizang_design__package tool (action: read, kind: data, path: voice-corpus.md), extract my writing habits, and save the profile with the plugin__wxichen_guizang_design__voice tool (action: save). Show me the result afterwards.\n'
-        : '帮我从这些样本建语气档案：用 plugin__wxichen_guizang_design__package 工具（action: read, kind: data, path: voice-corpus.md）读整理好的素材，提炼我的写作习惯，再用 plugin__wxichen_guizang_design__voice 工具（action: save）保存档案，建完给我过目。\n';
+        ? `Build my voice profile from these samples.\n\nSessions used:\n${list}\n\nRead the collected material with the plugin__wxichen_guizang_design__package tool (action: read, kind: data, path: voice-corpus.md), extract my writing habits, and save the profile with the plugin__wxichen_guizang_design__voice tool (action: save). Show me the result afterwards.\n`
+        : `帮我从这些样本建语气档案。\n\n用到的会话：\n${list}\n\n用 plugin__wxichen_guizang_design__package 工具（action: read, kind: data, path: voice-corpus.md）读整理好的素材，提炼我的写作习惯，再用 plugin__wxichen_guizang_design__voice 工具（action: save）保存档案，建完给我过目。\n`;
+    showPicker.value = false;
     await startDraft(prompt);
   } catch (err) {
     error.value = String((err as Error).message || err);
+  } finally {
+    collecting.value = false;
   }
+}
+
+function cancelCollect(): void {
+  cancelled.value = true;
 }
 
 async function clearVoice(): Promise<void> {
@@ -706,6 +798,13 @@ onMounted(async () => {
 .gz-row p { margin: 4px 0 0; font-size: 12px; opacity: 0.7; }
 .gz-row-actions { display: flex; gap: 6px; }
 .gz-panel { border: 1px solid var(--gz-line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gz-picker { grid-column: 1 / -1; }
+.gz-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gz-pick-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; }
+.gz-pick-row span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gz-pick-row small { font-size: 11px; opacity: 0.6; flex: 0 0 auto; }
+.gz-progress { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+@media (max-width: 640px) { .gz-picker { grid-column: auto; } }
 .gz-voice { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
 .gz-voice > * { min-width: 0; }
 .gz-profile pre { margin: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-width: 100%; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.7; max-height: 320px; overflow: auto; }

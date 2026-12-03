@@ -4,6 +4,8 @@ import { addNote, clearVoice, NO_PROFILE, readProfile, saveProfile, writeCorpus 
 interface ChatSession {
   id: string;
   title?: string;
+  updatedAt?: number;
+  messageCount?: number;
 }
 
 interface ChatMessage {
@@ -14,22 +16,32 @@ interface ChatMessage {
   isError?: boolean;
 }
 
+const ACTIONS = ['show', 'note', 'save', 'collect', 'clear', 'sessions'];
+
 function requireAction(args: Record<string, unknown>): string {
   const action = typeof args.action === 'string' ? args.action : '';
-  if (!['show', 'note', 'save', 'collect', 'clear'].includes(action)) {
-    throw new Error('action 只能是 show / note / save / collect / clear');
+  if (!ACTIONS.includes(action)) {
+    throw new Error(`action 只能是 ${ACTIONS.join(' / ')}`);
   }
   return action;
 }
 
-/** 从当前工作区的会话里挑用户亲手发的成段文字。 */
-async function collectFromChat(): Promise<{
+/** 页面多选后传进来的会话 id 列表。 */
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+/** 从会话里挑用户亲手发的成段文字。 */
+async function collectFromChat(sessionIds: string[]): Promise<{
   messages: { text: string; time: number; title: string }[];
   sessions: number;
   scanned: number;
 }> {
-  const listed = await hostCall<{ sessions: ChatSession[] }>('host.chat.listSessions', { limit: 50 });
-  const sessions = listed.sessions || [];
+  const listed = await hostCall<{ sessions: ChatSession[] }>('host.chat.listSessions', { limit: 200 });
+  const all = listed.sessions || [];
+  // 页面给了 id 就只读这些；没给（模型直接调用）才退回到全部会话
+  const sessions = sessionIds.length ? all.filter((session) => sessionIds.includes(session.id)) : all;
   const messages: { text: string; time: number; title: string }[] = [];
   let scanned = 0;
   for (const session of sessions) {
@@ -95,7 +107,18 @@ export const voiceHandler: PluginHandler = async (args) => {
     };
   }
 
-  const { messages, sessions, scanned } = await collectFromChat();
+  if (action === 'sessions') {
+    const listed = await hostCall<{ sessions: ChatSession[] }>('host.chat.listSessions', { limit: 200 });
+    const sessions = (listed.sessions || []).map((session) => ({
+      id: session.id,
+      title: session.title || '',
+      updatedAt: session.updatedAt || 0,
+      messageCount: session.messageCount || 0
+    }));
+    return { sessions, count: sessions.length };
+  }
+
+  const { messages, sessions, scanned } = await collectFromChat(stringList(args.sessionIds));
   const result = await writeCorpus(messages, { sessions });
   return {
     text: result.messages
