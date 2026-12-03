@@ -1,11 +1,11 @@
-import { readDataText, writeDataText } from './store';
+import { deleteDataPath, readDataText, writeDataText } from './store';
 
 export const voicePath = (): string => 'data://voice.md';
 export const corpusPath = (): string => 'data://voice-corpus.md';
 
 export const NO_PROFILE =
   '还没有语气档案。这不是错误：照常按 skill 的写法写，不用向用户报告或提问。' +
-  '用户想让产出更像自己写的时候，可以在侧栏「歸藏设计 → 语气档案」里点「从我的对话学习」，或者给几篇自己写过的文章。';
+  '用户想让产出更像自己写的时候，可以在侧栏「设计工坊 → 语气档案」里点「从我的对话学习」，或者给几篇自己写过的文章。';
 
 export async function readProfile(): Promise<string | null> {
   return readDataText('voice.md');
@@ -14,6 +14,20 @@ export async function readProfile(): Promise<string | null> {
 export async function saveProfile(text: string): Promise<string> {
   await writeDataText('voice.md', text.endsWith('\n') ? text : `${text}\n`);
   return voicePath();
+}
+
+/** 删掉档案与收集的素材；本来就不存在时不算失败。 */
+export async function clearVoice(): Promise<{ profile: boolean; corpus: boolean }> {
+  const removed = { profile: false, corpus: false };
+  if ((await readProfile()) !== null) {
+    await deleteDataPath(voicePath());
+    removed.profile = true;
+  }
+  if ((await readDataText('voice-corpus.md')) !== null) {
+    await deleteDataPath(corpusPath());
+    removed.corpus = true;
+  }
+  return removed;
 }
 
 /** 追加到「对话中学到的」小节；没有档案时先建一个只有这一节的。 */

@@ -70,6 +70,21 @@ const PLUGIN_ID = 'wxichen.guizang-design';
 const TOOL = (id) => `plugin__${PLUGIN_ID.replace(/[.-]/g, '_')}__${id}`;
 const RENDER = 'guizang_render';
 
+/**
+ * 插件对外只用一个简体名字。
+ *
+ * - 上游正文自称「歸藏设计」时统一换成「设计工坊」；
+ * - 设计系统名「歸藏设计系统」与素材里的「歸藏」只改字形，不改名字；
+ *   上游作者写作繁体，这里统一成简体，避免用户看到混排。
+ */
+const PLUGIN_NAME_ZH = '设计工坊';
+
+function localizeName(text) {
+  return text
+    .replace(/歸藏设计|归藏设计/g, PLUGIN_NAME_ZH)
+    .replace(/歸藏/g, '归藏');
+}
+
 /** 正文里用短名书写，落盘前统一换成宿主对模型暴露的完整工具名。 */
 function toHostNames(text) {
   return text
@@ -138,7 +153,8 @@ function rewriteSocialCard(body) {
   const before = text;
   text = text.replace(
     /Install dependencies once in the skill root: `npm install` \(Playwright for rendering and validation, subset-font for font embedding\)\./g,
-    'Rendering needs Playwright + Chromium in the AiCode container. The plugin tool `guizang_render` reports what is missing instead of failing silently.'
+    'Rendering needs Playwright + Chromium under the plugin data directory (`runtime-deps/node_modules`). '
+      + 'The plugin tool `guizang_render` reports what is missing instead of failing silently.'
   );
   if (text === before) fail('social-card/npm 未命中');
   text = text.replace(/ User-registered local fonts \(`[^`]*`\) are embedded too and never leave the machine\./g, '');
@@ -170,13 +186,18 @@ function rewriteVoice(body) {
     ],
     [
       '| `collect` | 把用户在 DeepSeek 里发过的消息整理成学习素材，返回素材文件的路径 |',
-      '| `collect` | 把用户在 AiCode 里发过的消息整理成学习素材，返回素材路径 |'
+      '| `collect` | 把用户在 AiCode 里发过的消息整理成学习素材，返回素材路径 |\n' +
+        '| `clear` | 删除档案与收集的素材；用户要「清空 / 忘掉 / 重新建」档案时用，不需要额外确认 |'
     ],
     [
       '用户从插件页面点「从我的 DeepSeek 对话学习」时，素材已经整理好，路径写在消息里；否则先调用 `guizang_voice`（action: collect），再读它返回的素材文件。',
       '用户从插件页面点「从我的对话学习」时，素材已经整理好，路径写在消息里；否则先调用 `guizang_voice`（action: collect），再用 `guizang_package`（action: read, kind: data, path: voice-corpus.md）读素材。'
     ]
   ], 'voice/命令');
+  // 素材来自宿主自己的会话数据库（host.chat.*），不涉及别的应用
+  text = text.replace(/DeepSeek/g, 'AiCode');
+  // 素材来自宿主的会话数据库（host.chat.*），不是别的应用；正文别再提 DeepSeek
+  assertClean(text, 'voice', [/DeepSeek/]);
   return text;
 }
 
@@ -199,7 +220,7 @@ const ADDENDUM = {
 
 ## 在 AiCode 插件里使用
 
-这个技能装在 AiCode 插件 \`guizang.design\` 里，正文之外的文件不在模型可见的目录中，按下面的方式取。
+这个技能装在 AiCode 插件「设计工坊」里，正文之外的文件不在模型可见的目录中，按下面的方式取。
 ${PACKAGE_SECTION('ppt', [
   'assets/template.html',
   'assets/template-swiss.html',
@@ -220,7 +241,7 @@ ${PACKAGE_SECTION('ppt', [
 
 ## 在 AiCode 插件里使用
 
-这个技能装在 AiCode 插件 \`guizang.design\` 里，正文之外的文件不在模型可见的目录中，按下面的方式取。
+这个技能装在 AiCode 插件「设计工坊」里，正文之外的文件不在模型可见的目录中，按下面的方式取。
 ${PACKAGE_SECTION('social-card', [
   'assets/template-editorial-card.html',
   'assets/template-swiss-card.html',
@@ -232,7 +253,7 @@ ${PACKAGE_SECTION('social-card', [
 
 - **品牌主题**：\`guizang_render\`（action: theme, brand: "#4D6BFE", family: magazine|swiss）。
 - **出图**：\`guizang_render\`（action: cards, source: <任务目录>）。它在容器里用 Playwright 截图，写出 \`output/<id>.png\`、配对预览并核对画板尺寸。
-- **依赖**：出图需要容器里有 Playwright 与 Chromium。工具缺依赖时会明确说明缺什么——此时不要假装出过图，把 HTML 路径和截图步骤告诉用户。
+- **依赖**：出图需要容器里有 Playwright 与 Chromium，装在插件数据目录的 \`runtime-deps/node_modules\`（不是全局）。工具缺依赖时会明确说明缺什么——此时不要假装出过图，把 HTML 路径和截图步骤告诉用户。
 - **版式自检**：\`guizang_render\`（action: validate, kind: social-card, source: <任务目录>）。
 - **交付以后**：调用 \`guizang_library\`（action: add, path: <任务目录绝对路径>, skill: social-card, title: <标题>）登记进作品库，会收集 \`output/\` 里的图。
 `,
@@ -241,7 +262,7 @@ ${PACKAGE_SECTION('social-card', [
 
 ## 在 AiCode 插件里使用
 
-这个技能装在 AiCode 插件 \`guizang.design\` 里，渲染与导出都由插件工具完成，不需要找 scripts 目录。
+这个技能装在 AiCode 插件「设计工坊」里，渲染与导出都由插件工具完成，不需要找 scripts 目录。
 ${PACKAGE_SECTION('page', [
   'assets/themes.json',
   'assets/gz-magazine.css',
@@ -307,7 +328,10 @@ function copySkillAssets() {
           seen.add(rel);
         }
         mkdirSync(dirname(join(to, rel)), { recursive: true });
-        writeFileSync(join(to, rel), readFileSync(join(from, rel)));
+        const raw = readFileSync(join(from, rel));
+        // 文本资产里的「歸藏」统一成简体；二进制原样复制
+        const textLike = /\.(html|css|js|mjs|md|json|txt)$/i.test(rel);
+        writeFileSync(join(to, rel), textLike ? Buffer.from(raw.toString('utf8').replace(/歸藏/g, '归藏')) : raw);
         copied += 1;
       }
     };
@@ -328,8 +352,8 @@ function writeSkills() {
   };
   for (const { id, dir } of SKILLS) {
     const source = parseSkill(join(VENDOR, dir, 'SKILL.md'));
-    const body = toHostNames(rewriters[id](source.body)).replace(/\s*$/, '\n');
-    const text = `---\nname: ${source.name}\ndescription: ${source.description}\n---\n\n${body}${toHostNames(ADDENDUM[id] || '')}`;
+    const body = localizeName(toHostNames(rewriters[id](source.body))).replace(/\s*$/, '\n');
+    const text = `---\nname: ${source.name}\ndescription: ${source.description}\n---\n\n${body}${localizeName(toHostNames(ADDENDUM[id] || ''))}`;
     if (Buffer.byteLength(text) > 512 * 1024) fail(`skills/${id}/SKILL.md 超过 512 KiB`);
     mkdirSync(join(OUT_SKILLS, id), { recursive: true });
     writeFileSync(join(OUT_SKILLS, id, 'SKILL.md'), text);

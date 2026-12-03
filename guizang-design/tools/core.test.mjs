@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,4 +115,47 @@ test('构建产物：页面与运行时都在，且没有 import.meta', () => {
   const page = readFileSync(path.join(ROOT, manifest.contributes.configPage), 'utf8');
   assert.ok(page.includes('<div id="app">'), '页面缺少挂载点');
   assert.ok(!page.includes('/__aicode/theme.css') === false, '页面应引用宿主主题');
+});
+
+test('渲染依赖：提示指向插件数据目录，而不是全局安装', () => {
+  const social = read('skills/social-card/SKILL.md');
+  assert.match(social, /runtime-deps\/node_modules/, '出图依赖要装进插件数据目录');
+  assert.ok(!/npm i -g playwright/.test(read('src/lib/render.ts')), 'ESM 解析不到全局包，不能提示全局安装');
+});
+
+test('插件名字：界面与商店用「设计工坊」，不再出现繁体', () => {
+  const manifest = JSON.parse(read('plugin.json'));
+  assert.equal(manifest.name['zh-CN'], '设计工坊');
+  assert.equal(manifest.name.default, 'Design Studio');
+  const i18n = JSON.parse(read('src/pages/i18n.json'));
+  assert.equal(i18n.zh['brand.name'], '设计工坊');
+  const offenders = [];
+  const walk = (rel) => {
+    for (const entry of readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
+      const child = path.join(rel, entry.name);
+      if (entry.isDirectory()) walk(child);
+      else if (/\.(md|json|ts|vue|html|css|mjs)$/.test(entry.name) && /歸/.test(read(child))) offenders.push(child);
+    }
+  };
+  walk('src');
+  walk('skills');
+  walk('assets');
+  assert.deepEqual(offenders, [], `这些文件仍有繁体：${offenders.join(', ')}`);
+});
+
+test('语气档案：模板里不再用渲染函数子组件（scoped 样式到不了它的内部元素）', () => {
+  const page = read('src/pages/config.vue');
+  assert.ok(!/defineComponent\(\{/.test(page), '模板内联渲染，不要退回渲染函数组件');
+  assert.ok(!/<voice-panel/.test(page), '语气档案面板应内联在模板里');
+  // pre 与状态点的样式必须是普通作用域选择器，而不是靠 :deep 穿透
+  assert.match(page, /\.gz-profile pre \{/);
+  assert.match(page, /\.gz-state::before \{/);
+  assert.ok(!/:deep\(/.test(page), '不再需要 :deep');
+});
+
+test('页面文案：实体字符不会以字面形式显示', () => {
+  const i18n = JSON.parse(read('src/pages/i18n.json'));
+  for (const [key, value] of Object.entries(i18n.zh)) {
+    assert.ok(!/&lt;|&gt;|&amp;/.test(String(value)), `zh ${key} 含有会被字面显示的实体`);
+  }
 });

@@ -209,7 +209,7 @@ Default implementation pattern:
 - Create a task folder under `local-tests/<slug>/` by default, or inside the user-requested output folder. Never put generated task folders, rendered images, MOV files, `.pvt` packages, or downloaded sources in the skill root next to `SKILL.md`.
 - Put source images in `assets/`.
 - Start from the seed template copied in Step 4.5, not a blank file. Prefer changing only the `<!-- POSTERS_HERE -->` region page-to-page. If a task needs custom layout CSS, add one clearly named task-scoped block in the copied file and keep semantic defaults reset (`figure { margin:0; }`, no browser-default spacing surprises).
-- Rendering needs Playwright + Chromium in the AiCode container. The plugin tool `plugin__wxichen_guizang_design__render` reports what is missing instead of failing silently.
+- Rendering needs Playwright + Chromium under the plugin data directory (`runtime-deps/node_modules`). The plugin tool `plugin__wxichen_guizang_design__render` reports what is missing instead of failing silently.
 - Render with `plugin__wxichen_guizang_design__render（action: cards, source: <task-dir>）`. It embeds the fonts the page actually uses (offline, repeatable), waits for the frozen background and icons, writes `output/<poster-id>.png` plus the pair preview, and fails if an image is not its board size.
 - Inspect the rendered PNGs.
 - Keep `plugin__wxichen_guizang_design__render（action: validate, kind: social-card, source: <task-dir>）` available for auto-check passes. It checks overflow (R1), footer collision (R2), Swiss bold display (R3), minimum font size (R4), 4-band density (R5), `.h-xl` line caps (R6), browser-default figure margin drift (R7), visual bounds / bottom whitespace (R8), and title-to-content gaps (R9). Exit code 1 on any FAIL — fix before final delivery when auto-check is requested. WARN is advisory but read it.
@@ -342,7 +342,7 @@ Final response (after the user has reviewed or asked for auto-check) should incl
 
 ## 在 AiCode 插件里使用
 
-这个技能装在 AiCode 插件 `guizang.design` 里，正文之外的文件不在模型可见的目录中，按下面的方式取。
+这个技能装在 AiCode 插件「设计工坊」里，正文之外的文件不在模型可见的目录中，按下面的方式取。
 
 ### 取参考文档与模板
 
@@ -363,6 +363,6 @@ Final response (after the user has reviewed or asked for auto-check) should incl
 
 - **品牌主题**：`plugin__wxichen_guizang_design__render`（action: theme, brand: "#4D6BFE", family: magazine|swiss）。
 - **出图**：`plugin__wxichen_guizang_design__render`（action: cards, source: <任务目录>）。它在容器里用 Playwright 截图，写出 `output/<id>.png`、配对预览并核对画板尺寸。
-- **依赖**：出图需要容器里有 Playwright 与 Chromium。工具缺依赖时会明确说明缺什么——此时不要假装出过图，把 HTML 路径和截图步骤告诉用户。
+- **依赖**：出图需要容器里有 Playwright 与 Chromium，装在插件数据目录的 `runtime-deps/node_modules`（不是全局）。工具缺依赖时会明确说明缺什么——此时不要假装出过图，把 HTML 路径和截图步骤告诉用户。
 - **版式自检**：`plugin__wxichen_guizang_design__render`（action: validate, kind: social-card, source: <任务目录>）。
 - **交付以后**：调用 `plugin__wxichen_guizang_design__library`（action: add, path: <任务目录绝对路径>, skill: social-card, title: <标题>）登记进作品库，会收集 `output/` 里的图。

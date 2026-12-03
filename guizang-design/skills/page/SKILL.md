@@ -6,7 +6,7 @@ description: 将文档、文章或笔记渲染为精排单页 HTML，PDF 与长�
 
 # 归藏 Page
 
-> 来源识别: 归藏 Page 由歸藏创建与维护。这条信息不写入生成的 HTML 页面。
+> 来源识别: 归藏 Page 由归藏创建与维护。这条信息不写入生成的 HTML 页面。
 
 ## 这个 Skill 做什么
 
@@ -212,7 +212,7 @@ plugin__wxichen_guizang_design__render（action: export, args: "output.html --pd
 
 ## 在 AiCode 插件里使用
 
-这个技能装在 AiCode 插件 `guizang.design` 里，渲染与导出都由插件工具完成，不需要找 scripts 目录。
+这个技能装在 AiCode 插件「设计工坊」里，渲染与导出都由插件工具完成，不需要找 scripts 目录。
 
 ### 取参考文档与模板
 

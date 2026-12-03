@@ -5,12 +5,16 @@
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["add", "remove", "list"],
-      "description": "add：把交付的作品登记进作品库（同一文件重复登记只更新）；remove：移出作品库；list：列出作品"
+      "enum": ["add", "remove", "list", "thumb"],
+      "description": "add：把交付的作品登记进作品库（同一文件重复登记只更新）；remove：移出作品库；list：列出作品；thumb：为已登记的 HTML 作品生成缩略图"
     },
     "path": {
       "type": "string",
       "description": "add 时交付物的绝对路径：PPT 和网页给 HTML 文件，卡片给任务目录（会收集 output/ 里的图）"
+    },
+    "id": {
+      "type": "string",
+      "description": "remove 与 thumb 用：作品 id（add 与 list 会返回）"
     },
     "skill": {
       "type": "string",

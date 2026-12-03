@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { readDataJson, writeDataJson } from './store';
+import { readDataJson, listPath, statPath, writeDataJson, type HostEntry } from './store';
 
 export type WorkKind = 'html' | 'image' | 'pdf' | 'file';
 
@@ -39,28 +38,41 @@ export function kindOf(file: string): WorkKind {
   return 'file';
 }
 
+export function mimeOf(file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
 export async function readLibrary(): Promise<Work[]> {
   const data = await readDataJson<{ works?: Work[] }>('library.json', {});
   return Array.isArray(data.works) ? data.works : [];
 }
 
+/** 作品的路径都按当前执行环境解析，主机侧读目录统一走宿主文件接口。 */
 async function collect(target: string): Promise<{ root: string; entry: string; files: string[] }> {
   const abs = path.resolve(target);
-  const info = await stat(abs).catch(() => {
+  const info = await statPath(abs);
+  if (!info.exists) {
     throw new Error(`找不到 ${abs}：路径不存在，或者不在当前执行环境里`);
-  });
-  if (info.isFile()) {
+  }
+  if (!info.isDir) {
     return { root: path.dirname(abs), entry: path.basename(abs), files: [path.basename(abs)] };
   }
-  const outDir = path.join(abs, 'output');
-  let pngs: string[] = [];
+
+  let entries: HostEntry[] = [];
   try {
-    pngs = (await readdir(outDir))
-      .filter((file) => IMAGE_EXT.has(path.extname(file).toLowerCase()) && !/pair-preview/.test(file))
-      .sort();
+    entries = await listPath(path.join(abs, 'output'));
   } catch {
-    pngs = [];
+    entries = [];
   }
+  const pngs = entries
+    .filter((entry) => !entry.isDir)
+    .map((entry) => entry.name)
+    .filter((name) => IMAGE_EXT.has(path.extname(name).toLowerCase()) && !/pair-preview/.test(name))
+    .sort();
   if (pngs.length) {
     const cover =
       pngs.find((file) => /^xhs-0?1\b/.test(file)) || pngs.find((file) => /cover/.test(file)) || pngs[0];
@@ -70,8 +82,9 @@ async function collect(target: string): Promise<{ root: string; entry: string; f
       files: [cover, ...pngs.filter((file) => file !== cover)].map((file) => `output/${file}`)
     };
   }
-  const entries = await readdir(abs);
-  const html = entries.includes('index.html') ? 'index.html' : entries.find((file) => file.endsWith('.html'));
+
+  const names = (await listPath(abs)).filter((entry) => !entry.isDir).map((entry) => entry.name);
+  const html = names.includes('index.html') ? 'index.html' : names.find((file) => file.endsWith('.html'));
   if (html) return { root: abs, entry: html, files: [html] };
   throw new Error(`${abs} 里没有 HTML，也没有 output/ 下的图片；请指定具体文件再登记`);
 }
@@ -82,7 +95,7 @@ export async function addWork(
 ): Promise<Work> {
   const { root, entry, files } = await collect(target);
   const works = await readLibrary();
-  const isDir = (await stat(path.resolve(target)).catch(() => ({ isDirectory: () => false }))).isDirectory();
+  const isDir = (await statPath(path.resolve(target))).isDir;
   const previous = works.find(
     (work) => work.root === root && (work.entry === entry || (isDir && work.files.length > 1))
   );
@@ -117,10 +130,7 @@ export async function listWorks(): Promise<WorkView[]> {
   const works = await readLibrary();
   return Promise.all(
     works.map(async (work) => {
-      const missing = !(await stat(path.join(work.root, work.entry)).then(
-        () => true,
-        () => false
-      ));
+      const missing = !(await statPath(path.join(work.root, work.entry))).exists;
       return { ...work, missing };
     })
   );

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 歸藏设计系统 · 字体工具（guizang-design v0.1.0 生成，不要手改；内置字体时依赖 subset-font）
+// 归藏设计系统 · 字体工具（guizang-design v0.1.0 生成，不要手改；内置字体时依赖 subset-font）
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'

@@ -1,5 +1,5 @@
 import { type PluginHandler, hostCall } from '@jieapi/plugin-sdk';
-import { addNote, NO_PROFILE, readProfile, saveProfile, writeCorpus } from '../lib/voice';
+import { addNote, clearVoice, NO_PROFILE, readProfile, saveProfile, writeCorpus } from '../lib/voice';
 
 interface ChatSession {
   id: string;
@@ -16,8 +16,8 @@ interface ChatMessage {
 
 function requireAction(args: Record<string, unknown>): string {
   const action = typeof args.action === 'string' ? args.action : '';
-  if (!['show', 'note', 'save', 'collect'].includes(action)) {
-    throw new Error('action 只能是 show / note / save / collect');
+  if (!['show', 'note', 'save', 'collect', 'clear'].includes(action)) {
+    throw new Error('action 只能是 show / note / save / collect / clear');
   }
   return action;
 }
@@ -33,11 +33,7 @@ async function collectFromChat(): Promise<{
   const messages: { text: string; time: number; title: string }[] = [];
   let scanned = 0;
   for (const session of sessions) {
-    const page = await hostCall<{ messages: ChatMessage[]; hasMore: boolean }>('host.chat.listMessages', {
-      sessionId: session.id,
-      limit: 200
-    }).catch(() => ({ messages: [] as ChatMessage[], hasMore: false }));
-    for (const message of page.messages || []) {
+    for (const message of await sessionMessages(session.id)) {
       scanned += 1;
       if (message.role !== 'user' || message.isError) continue;
       // 去掉开头的 /skill 命令与注入的上下文块：那不算用户自己的文字
@@ -50,6 +46,28 @@ async function collectFromChat(): Promise<{
     }
   }
   return { messages, sessions: sessions.length, scanned };
+}
+
+/** 单次最多 200 条，历史长的会话要按时间戳往前翻；封顶 10 页避免拖太久。 */
+async function sessionMessages(sessionId: string): Promise<ChatMessage[]> {
+  const all: ChatMessage[] = [];
+  let before: number | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    const result = await hostCall<{ messages: ChatMessage[]; hasMore: boolean }>('host.chat.listMessages', {
+      sessionId,
+      limit: 200,
+      ...(before ? { before } : {})
+    }).catch(() => null);
+    if (!result) break;
+    const batch = result.messages || [];
+    if (!batch.length) break;
+    all.push(...batch);
+    if (!result.hasMore) break;
+    const oldest = batch.reduce((min, item) => Math.min(min, item.timestamp || 0), Infinity);
+    if (!Number.isFinite(oldest) || oldest <= 0 || oldest === before) break;
+    before = oldest;
+  }
+  return all;
 }
 
 export const voiceHandler: PluginHandler = async (args) => {
@@ -65,6 +83,16 @@ export const voiceHandler: PluginHandler = async (args) => {
     if (action === 'note') return { text: `已记下（${await addNote(text.trim())}）` };
     if (!/^# /.test(text.trimStart())) throw new Error('档案要以「# 语气档案」这样的一级标题开头');
     return { text: `已保存（${await saveProfile(text)}）。把档案内容给用户过目。` };
+  }
+
+  if (action === 'clear') {
+    const removed = await clearVoice();
+    return {
+      text: removed.profile
+        ? `已清空语气档案${removed.corpus ? '和收集的素材' : ''}。以后再学需要重新建档。`
+        : '还没有语气档案，不需要清空。',
+      ...removed
+    };
   }
 
   const { messages, sessions, scanned } = await collectFromChat();

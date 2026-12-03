@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 歸藏设计系统 · 品牌主题生成（guizang-design v0.1.0 生成，不要手改）
+// 归藏设计系统 · 品牌主题生成（guizang-design v0.1.0 生成，不要手改）
 //
 //   node scripts/gz-theme.mjs brand "#4D6BFE" [--family magazine|swiss] [--id brand]
 //

@@ -6,7 +6,7 @@ description: 个人语气档案：从用户自己写过的文章和对话里的�
 
 # 个人语气档案
 
-档案是一份 Markdown，存在用户本机的歸藏设计数据目录里。用插件注册的 `plugin__wxichen_guizang_design__voice` 工具读写，不要用 bash 或文件工具直接改：档案在插件自己的数据目录（`data://voice.md`）。
+档案是一份 Markdown，存在用户本机的设计工坊数据目录里。用插件注册的 `plugin__wxichen_guizang_design__voice` 工具读写，不要用 bash 或文件工具直接改：档案在插件自己的数据目录（`data://voice.md`）。
 
 | action | 做什么 |
 |---|---|
@@ -14,6 +14,7 @@ description: 个人语气档案：从用户自己写过的文章和对话里的�
 | `note` | 在「对话中学到的」里追加一条（`text` 写清用户原话和改法） |
 | `save` | 用 `text` 整份覆盖档案：建档、整理档案时用 |
 | `collect` | 把用户在 AiCode 里发过的消息整理成学习素材，返回素材路径 |
+| `clear` | 删除档案与收集的素材；用户要「清空 / 忘掉 / 重新建」档案时用，不需要额外确认 |
 
 ## 什么时候读
 
@@ -22,7 +23,7 @@ description: 个人语气档案：从用户自己写过的文章和对话里的�
 ## 建档：从样本学
 
 1. 样本有两种来源，可以一起用：
-   - **聊天记录（默认）**：用户在 DeepSeek 里发过的消息，尤其是大段内容。用户从插件页面点「从我的对话学习」时，素材已经整理好，路径写在消息里；否则先调用 `plugin__wxichen_guizang_design__voice`（action: collect），再用 `plugin__wxichen_guizang_design__package`（action: read, kind: data, path: voice-corpus.md）读素材。素材里混着指令和随手的短句：只从用户自己写的成段文字里提炼写作习惯，指令式的句子（「帮我改一下」「做成 PPT」）只用来看措辞偏好，不当成文风样本。
+   - **聊天记录（默认）**：用户在 AiCode 里发过的消息，尤其是大段内容。用户从插件页面点「从我的对话学习」时，素材已经整理好，路径写在消息里；否则先调用 `plugin__wxichen_guizang_design__voice`（action: collect），再用 `plugin__wxichen_guizang_design__package`（action: read, kind: data, path: voice-corpus.md）读素材。素材里混着指令和随手的短句：只从用户自己写的成段文字里提炼写作习惯，指令式的句子（「帮我改一下」「做成 PPT」）只用来看措辞偏好，不当成文风样本。
    - **文章**：用户写过的文章、帖子或讲稿（文件、链接或直接贴）。
    成段文字加起来少于 3 篇文章的量时先建，标明「样本少，置信度低」，以后再补。
 2. 逐条提炼可观察的特征，**每条都要能在样本里找到至少两处证据**，并摘一小段原文。找不到证据的不要写，不要凭印象补全：

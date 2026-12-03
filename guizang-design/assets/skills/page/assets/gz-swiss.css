@@ -347,7 +347,7 @@
 :lang(zh) .gz-prose em:not(:lang(en)){font-style:normal;text-emphasis:filled dot;text-emphasis-position:under right}
 .gz-tnum{font-variant-numeric:tabular-nums}
 
-/* 歸藏设计系统 · 共享组件
+/* 归藏设计系统 · 共享组件
  *
  * 一份结构，三种介质：根节点 <html data-family="magazine|swiss" data-medium="slide|card|page">。
  * 这里只管布局、颜色和间距；字号、字重、行高一律由 gz-t-<角色> 类提供，
@@ -489,7 +489,7 @@
 .gz-ledger__value { color: var(--text-helper); text-align: right; white-space: nowrap }
 [data-medium="card"] .gz-ledger__row { --nb-w: 72px; padding: var(--sp-7) 0 }
 
-/* 歸藏设计系统 · 纹理与特效图层（纯 CSS，颜色全部来自 token）
+/* 归藏设计系统 · 纹理与特效图层（纯 CSS，颜色全部来自 token）
  * 来源：PPT 瑞士风 .dots / .dot-mat / .ring-mat / .cross-mat / .hatch，卡片杂志风 .grain / .paper-wash。
  */
 

@@ -78,6 +78,9 @@
             </div>
             <div class="gz-card-foot">
               <small>{{ formatDate(work.updatedAt) }}</small>
+              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing === work.id" @click="makeThumb(work)">
+                {{ thumbing === work.id ? t('work.thumbing') : t('work.thumb') }}
+              </button>
               <button class="gz-btn" @click="nextOfWork(work)">{{ t('work.next') }}</button>
             </div>
           </article>
@@ -95,7 +98,19 @@
         </div>
 
         <div class="gz-section-head"><span class="gz-mono">04</span><h2>{{ t('sec.voice') }}</h2></div>
-        <voice-panel :voice="voice" :compact="true" @learn="learnFromChat" @articles="startDraft(voiceArticlesPrompt)" />
+        <div class="gz-voice">
+          <div class="gz-panel gz-profile">
+            <span class="gz-state" :class="{ ok: voice.exists }">{{ t(voice.exists ? 'voice.exists' : 'voice.none') }}</span>
+            <pre>{{ voicePreview || t('voice.howTitle') }}</pre>
+            <small v-if="voice.exists && voice.updated">{{ voice.updated }}</small>
+          </div>
+          <div class="gz-panel">
+            <span class="gz-mono">{{ t('voice.status') }}</span>
+            <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
+            <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
+          </div>
+        </div>
       </section>
 
       <section v-else-if="route === 'works'" class="gz-stack">
@@ -129,6 +144,9 @@
             </div>
             <div class="gz-card-foot">
               <small>{{ formatDate(work.updatedAt) }}</small>
+              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing === work.id" @click="makeThumb(work)">
+                {{ thumbing === work.id ? t('work.thumbing') : t('work.thumb') }}
+              </button>
               <button class="gz-btn" @click="nextOfWork(work)">{{ t('work.next') }}</button>
               <button class="gz-icon danger" :title="t('work.remove')" @click="remove(work)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
@@ -155,7 +173,19 @@
       </section>
 
       <section v-else-if="route === 'voice'" class="gz-stack">
-        <voice-panel :voice="voice" :compact="false" @learn="learnFromChat" @articles="startDraft(voiceArticlesPrompt)" />
+        <div class="gz-voice">
+          <div class="gz-panel gz-profile">
+            <span class="gz-state" :class="{ ok: voice.exists }">{{ t(voice.exists ? 'voice.exists' : 'voice.none') }}</span>
+            <pre>{{ voice.text || t('voice.howTitle') }}</pre>
+            <small v-if="voice.exists && voice.updated">{{ voice.updated }}</small>
+          </div>
+          <div class="gz-panel">
+            <span class="gz-mono">{{ t('voice.status') }}</span>
+            <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
+            <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
+          </div>
+        </div>
       </section>
 
       <section v-else-if="route === 'examples'" class="gz-stack">
@@ -215,7 +245,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import rawI18n from './i18n.json';
 import rawCatalog from './catalog.json';
@@ -275,6 +305,8 @@ interface ExampleItem {
   files: string[];
 }
 
+/** 截图脚本跑在插件进程所在的手机容器，只有本地模式读得到作品文件。 */
+
 const lang = ref<Lang>('zh');
 const t = (key: string, ...args: (string | number)[]): string => {
   const value = STR[lang.value]?.[key] ?? STR.zh[key] ?? key;
@@ -289,6 +321,8 @@ const query = ref('');
 const skillFilter = ref('all');
 const exampleFilter = ref('all');
 const checking = ref(false);
+const thumbing = ref('');
+const clearing = ref(false);
 const renderHint = ref(t('config.renderUnknown'));
 
 const works = ref<WorkItem[]>([]);
@@ -380,6 +414,8 @@ const filteredExamples = computed(() =>
   examples.value.filter((example) => exampleFilter.value === 'all' || example.skill === exampleFilter.value)
 );
 
+const voicePreview = computed(() => voice.value.text.split('\n').slice(0, 14).join('\n'));
+
 const voiceArticlesPrompt = computed(() => STR[lang.value]?.['voice.articles'] || STR.zh['voice.articles'] || '');
 
 function skillDot(name: string): string {
@@ -456,6 +492,23 @@ async function copyExample(example: ExampleItem): Promise<void> {
   }
 }
 
+function canThumb(work: WorkItem): boolean {
+  return work.kind === 'html' && !work.missing && !work.thumb;
+}
+
+async function makeThumb(work: WorkItem): Promise<void> {
+  thumbing.value = work.id;
+  try {
+    await aicode.invoke('tools.library', { action: 'thumb', id: work.id });
+    await aicode.toast(t('work.thumbDone'));
+    await loadWorks();
+  } catch (err) {
+    await aicode.toast(t('work.thumbFailed', String((err as Error).message || err)));
+  } finally {
+    thumbing.value = '';
+  }
+}
+
 async function remove(work: WorkItem): Promise<void> {
   if (!confirm(t('work.removeConfirm', work.title))) return;
   try {
@@ -483,6 +536,20 @@ async function learnFromChat(): Promise<void> {
     await startDraft(prompt);
   } catch (err) {
     error.value = String((err as Error).message || err);
+  }
+}
+
+async function clearVoice(): Promise<void> {
+  if (!confirm(t('voice.clearConfirm'))) return;
+  clearing.value = true;
+  try {
+    await aicode.invoke('tools.voice', { action: 'clear' });
+    await aicode.toast(t('voice.cleared'));
+    await loadVoice();
+  } catch (err) {
+    await aicode.toast(t('voice.clearFailed', String((err as Error).message || err)));
+  } finally {
+    clearing.value = false;
   }
 }
 
@@ -521,30 +588,6 @@ async function checkRender(): Promise<void> {
     checking.value = false;
   }
 }
-
-const VoicePanel = defineComponent({
-  props: { voice: { type: Object, required: true }, compact: { type: Boolean, default: false } },
-  emits: ['learn', 'articles'],
-  setup(props, { emit }) {
-    return () => {
-      const profile = props.voice as { exists: boolean; updated: string; text: string };
-      const lines = profile.text.split('\n');
-      const shown = props.compact ? lines.slice(0, 14).join('\n') : profile.text;
-      return h('div', { class: 'gz-voice' }, [
-        h('div', { class: 'gz-panel gz-profile' }, [
-          h('span', { class: ['gz-state', profile.exists ? 'ok' : ''] }, t(profile.exists ? 'voice.exists' : 'voice.none')),
-          h('pre', shown || t('voice.howTitle')),
-          profile.exists && profile.updated ? h('small', profile.updated) : null
-        ]),
-        h('div', { class: 'gz-panel' }, [
-          h('span', { class: 'gz-mono' }, t('voice.status')),
-          h('button', { class: 'gz-btn', onClick: () => emit('learn') }, t(profile.exists ? 'voice.relearn' : 'voice.learn')),
-          h('button', { class: 'gz-btn ghost', onClick: () => emit('articles') }, t('voice.articles'))
-        ])
-      ]);
-    };
-  }
-});
 
 onMounted(async () => {
   try {
@@ -642,6 +685,7 @@ onMounted(async () => {
   border-radius: 999px; padding: 6px 12px; font-size: 12px; cursor: pointer;
 }
 .gz-btn.ghost { background: transparent; color: inherit; border-color: var(--gz-line); }
+.gz-btn.ghost.danger { color: var(--aicode-error, #b3261e); border-color: color-mix(in srgb, var(--aicode-error, #b3261e) 40%, transparent); }
 .gz-btn:disabled { opacity: 0.5; cursor: default; }
 .gz-icon { border: 0; background: transparent; color: inherit; padding: 4px; cursor: pointer; width: 28px; height: 28px; }
 .gz-icon svg { width: 18px; height: 18px; }
@@ -661,9 +705,10 @@ onMounted(async () => {
 .gz-row strong { font-size: 14px; margin-right: 8px; }
 .gz-row p { margin: 4px 0 0; font-size: 12px; opacity: 0.7; }
 .gz-row-actions { display: flex; gap: 6px; }
-.gz-panel { border: 1px solid var(--gz-line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.gz-panel { border: 1px solid var(--gz-line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .gz-voice { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
-.gz-profile pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.7; max-height: 320px; overflow: auto; }
+.gz-voice > * { min-width: 0; }
+.gz-profile pre { margin: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-width: 100%; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.7; max-height: 320px; overflow: auto; }
 .gz-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: 0.75; }
 .gz-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0.4; }
 .gz-state.ok::before { background: var(--aicode-success, #2e7d32); opacity: 1; }
@@ -677,7 +722,7 @@ onMounted(async () => {
 .gz-empty { border: 1px dashed var(--gz-line); border-radius: 12px; padding: 24px; text-align: center; font-size: 13px; opacity: 0.7; }
 .gz-error { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--aicode-error, #b3261e) 12%, transparent); font-size: 12px; }
 @media (max-width: 640px) {
-  .gz-voice { grid-template-columns: 1fr; }
+  .gz-voice { grid-template-columns: minmax(0, 1fr); }
   .gz-title { font-size: 22px; }
 }
 </style>

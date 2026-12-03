@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { ASSET_DIR } from './paths';
+import { ASSET_DIR, DATA_DIR } from './paths';
 import { skillDir } from './assets';
 
 const exec = promisify(execFile);
@@ -23,6 +23,9 @@ function skillScripts(id: string): string {
   return path.join(ASSET_DIR, 'skills', id, 'scripts');
 }
 
+/** 插件自带的脚本（不属于任何技能）：assets/scripts。 */
+const pluginScripts = (): string => path.join(ASSET_DIR, 'scripts');
+
 /** 容器里的 node 位置与桌面环境不同：优先用 PATH 上的 node，再回退到当前解释器。 */
 function nodeBinary(): string {
   for (const candidate of ['/root/.aicode/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
@@ -41,13 +44,27 @@ function clip(text: string): string {
   return trimmed.length > MAX_OUTPUT ? `${trimmed.slice(0, MAX_OUTPUT)}\n…（输出已截断）` : trimmed;
 }
 
+/**
+ * 依赖装在哪里、脚本从哪里解析第三方包。
+ *
+ * ESM 的裸 import 不读 NODE_PATH，全局 `npm i -g` 也解析不到，所以依赖统一装进
+ * 插件数据目录的 node_modules，再把该目录的上一级挂进 NODE_PATH 交给子进程。
+ */
+export const DEPS_DIR = path.join(DATA_DIR, 'runtime-deps');
+
+function modulePath(): string | undefined {
+  const roots = [DEPS_DIR, ...(process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean)];
+  return roots.join(path.delimiter) || undefined;
+}
+
 /** 直接 execFile 运行包内脚本，不经 shell；参数逐个传递，避免拼接注入。 */
 async function runNode(script: string, args: string[], cwd: string): Promise<RunResult> {
   try {
     const { stdout, stderr } = await exec(nodeBinary(), [script, ...args], {
       cwd,
       timeout: TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, ...(modulePath() ? { NODE_PATH: modulePath() } : {}) }
     });
     return { script: path.basename(script), code: 0, output: clip(`${stdout}${stderr}`) };
   } catch (error) {
@@ -60,17 +77,24 @@ async function runNode(script: string, args: string[], cwd: string): Promise<Run
 
 /** Playwright 与浏览器的可用性：缺失时直接给出可操作的提示。 */
 export async function renderEnvironment(): Promise<{ playwright: boolean; hint: string }> {
-  const probe = await exec(nodeBinary(), ['-e', "import('playwright').then(()=>process.exit(0),()=>process.exit(1))"], {
-    timeout: 20_000
-  }).then(
+  const probe = await exec(
+    nodeBinary(),
+    ['-e', "require.resolve('playwright'); require.resolve('playwright-core');"],
+    {
+      timeout: 20_000,
+      env: { ...process.env, ...(modulePath() ? { NODE_PATH: modulePath() } : {}) }
+    }
+  ).then(
     () => true,
     () => false
   );
+  const installed = existsSync(path.join(DEPS_DIR, 'node_modules'));
   return {
     playwright: probe,
     hint: probe
       ? ''
-      : '容器里还没有 Playwright。出图与导出需要先准备：在终端执行「环境安装」，再运行 `npm i -g playwright` 与 `npx playwright install chromium`（约 150 MB），然后重试。'
+      : `容器里还没有 Playwright${installed ? '（依赖目录在，但包或缺浏览器）' : ''}。出图与导出需要先准备：` +
+        `在终端执行「环境安装」后，把 playwright 装到 ${DEPS_DIR}（\`cd ${DEPS_DIR} && npm i playwright && npx playwright install chromium\`，约 150 MB），然后重试。`
   };
 }
 
@@ -161,6 +185,24 @@ export async function validate(options: {
   }
   results.push(await runNode(path.join(dir, 'scripts/validate-swiss-deck.mjs'), [file], dir));
   return results;
+}
+
+/** 把交付的 HTML 截成缩略图；缺 Playwright 时返回 null，由调用方决定怎么降级。 */
+export async function snapshotPage(options: {
+  source: string;
+  output: string;
+  width?: number;
+  scale?: number;
+  clip?: string;
+}): Promise<RunResult | null> {
+  const { playwright, hint } = await renderEnvironment();
+  if (!playwright) return { script: 'snapshot.mjs', code: 2, output: hint };
+  const dir = pluginScripts();
+  const args = [path.resolve(options.source), path.resolve(options.output)];
+  if (options.width) args.push('--width', String(options.width));
+  if (options.scale) args.push('--scale', String(options.scale));
+  if (options.clip) args.push('--clip', options.clip);
+  return runNode(path.join(dir, 'snapshot.mjs'), args, dir);
 }
 
 /** 卡片任务目录里的产物清单，方便工具回话时告诉模型出了几张图。 */

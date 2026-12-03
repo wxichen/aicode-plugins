@@ -54,7 +54,7 @@
   </div>
   <div class="gz-cover__meta gz-chrome gz-t-meta">
     <div class="gz-chrome__group">
-      <span>歸藏</span>
+      <span>归藏</span>
       <span>2026.10.30</span>
       <span>内容生产 · 第 7 期</span>
     </div>
@@ -115,7 +115,7 @@
   <blockquote class="gz-quote__text gz-t-quote">
     <p>好的工具不替你做决定，<br>而是让你更快看清<br>该做什么决定。</p>
   </blockquote>
-  <figcaption class="gz-quote__source gz-t-meta">歸藏 · Next Token 第 31 期</figcaption>
+  <figcaption class="gz-quote__source gz-t-meta">归藏 · Next Token 第 31 期</figcaption>
 </figure>
 ```
 

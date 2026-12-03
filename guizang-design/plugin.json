@@ -2,10 +2,10 @@
   "manifestVersion": 1,
   "id": "wxichen.guizang-design",
   "name": {
-    "default": "Guizang Design",
-    "zh-CN": "歸藏设计"
+    "default": "Design Studio",
+    "zh-CN": "设计工坊"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -54,7 +54,7 @@
         },
         "description": {
           "default": "Register a delivered piece (deck, card set or page) in the Guizang Design work library so the user can find it and make a matching next one. Re-registering the same file only updates it.",
-          "zh-CN": "把交付的作品（PPT、卡片组或网页）登记进歸藏设计的作品库，用户就能在侧栏里看到它、一键做同风格的下一份。同一个文件重复登记只会更新。"
+          "zh-CN": "把交付的作品（PPT、卡片组或网页）登记进设计工坊的作品库，用户就能在侧栏里看到它、一键做同风格的下一份。同一个文件重复登记只会更新。"
         },
         "inputSchema": "schemas/library.json",
         "handler": "tools.library"
@@ -103,8 +103,8 @@
       {
         "id": "studio",
         "title": {
-          "default": "Guizang Design",
-          "zh-CN": "歸藏设计"
+          "default": "Design Studio",
+          "zh-CN": "设计工坊"
         },
         "slot": "drawer.footer",
         "page": "dist/pages/config.html",
