@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-guizang-design",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "AiCode New plugin port of the guizang-design skills",
   "scripts": {
     "port": "node tools/port-skills.mjs",

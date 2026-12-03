@@ -61,6 +61,10 @@ window.aicode = {
         { id: 's2', title: '插件发布记录', updatedAt: 1764700000000, messageCount: 30 },
         { id: 's3', title: '', updatedAt: 1764600000000, messageCount: 3 }
       ] };
+      if (payload && payload.action === 'clear') {
+        await new Promise((r) => setTimeout(r, 900));
+        return { profile: true, corpus: true, text: 'ok' };
+      }
       if (payload && payload.action === 'collect') {
       await new Promise((r) => setTimeout(r, 600));
       return { messages: 4, sessions: 1, scanned: 20, chars: 900, text: 'ok' };

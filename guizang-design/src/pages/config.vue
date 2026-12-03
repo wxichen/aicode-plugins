@@ -108,7 +108,9 @@
             <span class="gz-mono">{{ t('voice.status') }}</span>
             <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
             <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
-            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">
+              {{ clearing ? t('voice.clearing') : t('voice.clear') }}
+            </button>
           </div>
           <div v-if="showPicker" class="gz-panel gz-picker">
             <div class="gz-picker-head">
@@ -202,7 +204,9 @@
             <span class="gz-mono">{{ t('voice.status') }}</span>
             <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
             <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
-            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">{{ t('voice.clear') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">
+              {{ clearing ? t('voice.clearing') : t('voice.clear') }}
+            </button>
           </div>
           <div v-if="showPicker" class="gz-panel gz-picker">
             <div class="gz-picker-head">
@@ -283,7 +287,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import rawI18n from './i18n.json';
 import rawCatalog from './catalog.json';
@@ -634,9 +638,11 @@ function cancelCollect(): void {
 async function clearVoice(): Promise<void> {
   if (!confirm(t('voice.clearConfirm'))) return;
   clearing.value = true;
+  // 先让按钮变成「清空中」再发请求：大档案有可能要等一会儿
+  await nextTick();
   try {
-    await aicode.invoke('tools.voice', { action: 'clear' });
-    await aicode.toast(t('voice.cleared'));
+    const result = await aicode.invoke<{ profile?: boolean; corpus?: boolean }>('tools.voice', { action: 'clear' });
+    await aicode.toast(result?.profile ? t('voice.cleared') : t('voice.clearNothing'));
     await loadVoice();
   } catch (err) {
     await aicode.toast(t('voice.clearFailed', String((err as Error).message || err)));

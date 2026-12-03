@@ -119,7 +119,9 @@
     "voice.collectPicked": "学习选中的 {0} 个会话",
     "voice.collecting": "正在收集 {0} / {1}",
     "voice.cancel": "取消",
-    "voice.cancelled": "已取消，素材没有交给 AI"
+    "voice.cancelled": "已取消，素材没有交给 AI",
+    "voice.clearing": "清空中…",
+    "voice.clearNothing": "还没有语气档案，不需要清空"
   },
   "en": {
     "doc.title": "Design Studio",
@@ -241,6 +243,8 @@
     "voice.collectPicked": "Learn from {0} sessions",
     "voice.collecting": "Collecting {0} / {1}",
     "voice.cancel": "Cancel",
-    "voice.cancelled": "Cancelled; nothing was sent to the AI"
+    "voice.cancelled": "Cancelled; nothing was sent to the AI",
+    "voice.clearing": "Clearing…",
+    "voice.clearNothing": "No voice profile to clear"
   }
 }
