@@ -771,3 +771,115 @@ test('settings: 精细调整默认关闭，四边内缩有范围限制且缺省�
   const s2 = core.normalizeSettings({ pet: { areaInset: 'bad', snap: true } });
   assert.deepStrictEqual(s2.pet.areaInset, { top: 8, bottom: 8, left: 8, right: 8 });
 });
+
+// ------------------------------------------------- 回归：更新后窗口被裁剪
+
+test('regression: 同步几何时不得用宿主实际尺寸覆盖目标尺寸', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const fn = src.slice(src.indexOf('async function syncOverlayGeometry'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  // 插件更新后宿主返回的是旧窗口尺寸；若覆盖 windowWidth/Height，
+  // layout() 会认为「尺寸已经对了」而不再纠正，画面一直是裁的。
+  assert.ok(
+    !/windowWidth\.value\s*=/.test(body) && !/windowHeight\.value\s*=/.test(body),
+    'syncOverlayGeometry 不应覆盖窗口尺寸'
+  );
+});
+
+test('regression: 调整窗口后必须核对实际生效的尺寸', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  // overlay.resize() 会返回实际生效的尺寸；宿主可能不照办（更新后旧窗口常见），
+  // 必须用返回值核对，不能假定 resize 一定成功。
+  assert.ok(src.includes('applyWindowSize'), '应有尺寸核对逻辑');
+  assert.ok(src.includes('resizeTo'), '应有统一的 resize 封装');
+  const fn = src.slice(src.indexOf('async function applyWindowSize'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.ok(/applied\.width === targetW/.test(body), '应比对实际与目标');
+});
+
+test('regression: 角色尺寸必须收缩到画布内，窗口偏小时不被裁', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  // 插件更新后宿主可能沿用旧窗口（比所有动作的最大需求还小），
+  // 此时按 size 原样绘制必然越界被裁。
+  assert.ok(src.includes('fitBodyToCanvas'), '应有按画布收缩角色尺寸的实现');
+  const fn = src.slice(src.indexOf('function fitBodyToCanvas'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.ok(body.includes('paintRect'), '应用 paintRect 试算真实绘制范围');
+  assert.ok(body.includes('fits(want)'), '应先判断期望尺寸是否放得下');
+});
+
+test('regression: 启动时要主动拉设置，不依赖 overlay 推送', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  // 更新后 overlayId 可能失配，pet.ready 会被丢弃，推送永远到不了；
+  // 走 ui.settings.get 这条 RPC 才能拿到设置并校正窗口。
+  assert.ok(src.includes('ui.settings.get'), '应主动拉设置');
+  const boot = src.slice(src.indexOf('async function boot'));
+  const body = boot.slice(0, boot.indexOf('\n}\n'));
+  assert.ok(body.includes('pullSettings()'), 'boot 里应调用 pullSettings');
+});
+
+// ------------------------------------------------- 回归：浮层存活探活
+
+test('regression: 存活探活必须等页面回 pong，不能只看投递成功', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'host', 'overlay.ts'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function aliveOverlayId'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  // 宿主对已销毁的窗口仍可能接受投递、不抛错。只看投递成功会让进程
+  // 永远认为浮层还在、绝不重建——「关掉再开启，桌宠消失」即由此而来。
+  assert.ok(body.includes('pet.ping'), '应发送 pet.ping');
+  assert.ok(body.includes('setTimeout'), '应设置等待 pong 的超时');
+  assert.ok(body.includes('overlayId = null'), '未回应时应丢弃失效的 id');
+});
+
+test('regression: 页面必须回应 pet.ping', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  assert.ok(src.includes("case 'pet.ping'"), '页面应处理 pet.ping');
+  assert.ok(src.includes('pet.pong'), '页面应回复 pet.pong');
+});
+
+test('regression: 进程应把 pong 转给探活等待者', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
+  assert.ok(src.includes("case 'pet.pong'"), '进程应处理 pet.pong');
+  assert.ok(src.includes('notifyPong()'), '应通知探活成功');
+});
+
+// ------------------------------------------------- 回归：更新后读不到配置
+
+test('regression: 配置读取失败时不得标记为已加载', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'host', 'store.ts'), 'utf8');
+  const fn = src.slice(src.indexOf('export function load()'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  // 插件更新后进程可能早于文件系统就绪；一次读失败就置 loaded，
+  // 会让整个生命周期都用默认值（size=200），表现为尺寸不对。
+  assert.ok(body.includes('if (!result.ok)'), '应检查读取结果');
+  assert.ok(/if \(!result\.ok\) \{\s*\/\/[^\n]*\n\s*return;/.test(body) || body.includes('// 不置 loaded'),
+    '读取失败时应提前返回、不置 loaded');
+});
+
+test('regression: 页面拉设置要重试，不能只拉一次', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const fn = src.slice(src.indexOf('async function pullSettings'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  // 更新后首次拉到的可能是默认值，进程稍后才读到真实配置；
+  // 只拉一次就会一直用默认尺寸渲染。
+  assert.ok(body.includes('attempt'), '应有重试次数控制');
+  assert.ok(body.includes('setTimeout'), '重试之间应有间隔');
+});
+
+test('regression: 只有文件不存在才用默认值，读取异常要保留现值', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'host', 'store.ts'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function loadSettings'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.ok(body.includes('FILE_NOT_FOUND'), '应区分文件不存在');
+  assert.ok(body.includes('ok: false'), '读取异常应返回 ok:false 以便重试');
+});

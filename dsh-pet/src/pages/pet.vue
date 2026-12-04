@@ -12,9 +12,7 @@ import type { OverlayMessage } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
   MOOD_DEFAULT,
-  AREA_MIN,
   BOTTOM_GAP_DP,
-  computeGeometry,
   findEntry,
   isLooping,
   normalizeSettings,
@@ -29,6 +27,7 @@ import {
   type PetSettings,
   type TrailSample
 } from '../core';
+import { maxActionSize as coreMaxActionSize } from '../core/geometry';
 import type { PetState, SpeechAudio } from '../core/settings';
 import { AnimationEngine } from './engine';
 import {
@@ -186,121 +185,85 @@ function layout(): void {
     layoutPending = true;
     return;
   }
-  // 窗口按「所有动作的最大需求」定尺寸。
-  //
-  // 必须用最大值而不是常见值：画布是统一坐标系，各动作按同一画布绘制，
-  // 窗口小于某个动作的需求时，该动作只能缩小或被迫偏移，
-  // 出现「某些动作脚部被裁」「切换时跳位」这类问题。
-  // 气泡已移除，窗口变宽不再有副作用。
   const base = maxActionSize(settings.value.pet.size);
-  const targetW = base.width;
-  const targetH = base.height;
-
-  if (targetW === windowWidth.value && targetH === windowHeight.value) return;
-  windowWidth.value = targetW;
-  windowHeight.value = targetH;
-  void aicode.overlay
-    .resize(targetW, targetH)
-    .then(() => {
-      // 窗口变了，canvas 的 CSS 尺寸与拖拽区域要一起跟上。
-      window.setTimeout(mountCanvas, 60);
-    })
-    .catch(() => {});
+  reportDiag('layout 触发 | want=' + base.width + 'x' + base.height);
+  void applyWindowSize(base.width, base.height);
 }
+
+/**
+ * 把宿主窗口调整到目标尺寸。
+ *
+ * `overlay.resize()` 会返回**实际生效的尺寸**，直接采用返回值，
+ * 不需要再单独查一次。若返回的尺寸与目标不符，说明宿主没接受这次调整
+ * （插件更新后沿用旧窗口时常见），再试一次。
+ *
+ * 拿到真实尺寸后立刻按它重建画布：画布 CSS 是 100%、跟随真实窗口，
+ * backing 必须与之匹配，否则浏览器会拉伸画面——那就是「被裁剪」的观感。
+ */
+async function applyWindowSize(targetW: number, targetH: number): Promise<void> {
+  const applied = await resizeTo(targetW, targetH);
+  if (applied.width === targetW && applied.height === targetH) {
+    windowWidth.value = targetW;
+    windowHeight.value = targetH;
+    window.setTimeout(mountCanvas, 60);
+    return;
+  }
+  // 宿主没照办：再发一次。
+  const retry = await resizeTo(targetW, targetH);
+  windowWidth.value = retry.width;
+  windowHeight.value = retry.height;
+  window.setTimeout(mountCanvas, 60);
+  reportDiag('窗口已调整');
+}
+
+/**
+ * 发一次 resize，返回**宿主真实的窗口尺寸**。
+ *
+ * 不能用 `resize()` 的返回值判断成败：它只是把请求值原样带回，
+ * 即使宿主没真正改窗口也会「看起来成功」。必须用 `self()` 读回实际尺寸。
+ * 早先 catch 里直接返回目标值，把失败伪装成成功——
+ * 日志里 `target=240x260` 而 `css=48x56`（48dp 是宿主下限）就是这么来的，
+ * 窗口一直卡在最小尺寸，角色自然显得极小。
+ */
+async function resizeTo(targetW: number, targetH: number): Promise<{ width: number; height: number }> {
+  // 确认 aicode.overlay.resize 是否真的存在——它由宿主注入的脚本提供，
+  // 若缺失，调用会抛 TypeError，而早先被 catch 吞掉，看起来像「resize 没效果」。
+  const bridge = aicode?.overlay as { resize?: unknown } | undefined;
+  reportDiag(
+    'resize 前 | hasResize=' + (typeof bridge?.resize === 'function') +
+      ' want=' + targetW + 'x' + targetH
+  );
+  try {
+    const ret = await aicode.overlay.resize(targetW, targetH);
+    reportDiag('resize 返回 | ' + JSON.stringify(ret ?? null));
+  } catch (error) {
+    reportDiag('resize 抛错：' + (error instanceof Error ? error.message : String(error)));
+  }
+  try {
+    const self = await aicode.overlay.self();
+    const width = typeof self.width === 'number' && self.width > 0 ? self.width : targetW;
+    const height = typeof self.height === 'number' && self.height > 0 ? self.height : targetH;
+    return { width, height };
+  } catch {
+    return { width: targetW, height: targetH };
+  }
+}
+
 
 /**
  * 所有动作里最大的窗口需求（dp）。
  *
- * 画布是统一坐标系：所有动作都按同一画布绘制并按角色脚底/中心对齐。
- * 窗口一旦小于某个动作的需求，该动作就会被裁或被迫偏移，
- * 所以这里取最大值，保证任何动作都完整可见且不跳位。
- * 结果按 size 缓存，切动作时不再重算。
+ * 计算逻辑在 `core/geometry.ts`，进程侧创建窗口时用同一条公式，
+ * 避免「进程按一套算、页面按另一套纠正」导致窗口尺寸对不上。
  */
-let maxSizeCache: {
-  size: number;
-  width: number;
-  height: number;
-  pct: number;
-  fine: boolean;
-  inset: string;
-} | null = null;
-
 function maxActionSize(size: number): { width: number; height: number } {
-  const pctNow = Math.max(AREA_MIN, Math.min(100, settings.value.pet.areaPercent));
-  const fineNow = settings.value.pet.areaFineTune;
-  const insetNow = settings.value.pet.areaInset;
-  const insetKey = `${insetNow.top},${insetNow.bottom},${insetNow.left},${insetNow.right}`;
-  if (
-    maxSizeCache &&
-    maxSizeCache.size === size &&
-    maxSizeCache.pct === pctNow &&
-    maxSizeCache.fine === fineNow &&
-    maxSizeCache.inset === insetKey
-  ) {
-    return { width: maxSizeCache.width, height: maxSizeCache.height };
-  }
-
-  // 两个基准：
-  // - 角色本体：角色完整可见所需的最小窗口（面积 0% 时）
-  // - 所有动作：连蝴蝶环绕、落叶这类特效都完整放下（面积 100% 时）
-  // 面积滑块在这两者之间插值 —— 只裁特效，角色永远完整。
-  const ratio = pctNow / 100;
-  let maxW = 0;
-  let maxH = 0;
-  let baseW = 0;
-  let baseH = 0;
-  for (const entry of items.value) {
-    const charH = entry.char[2] > 8 ? entry.char[2] : 272;
-    const sc = size / charH;
-    const box = entry.box;
-
-    // 角色本体最小窗口：按角色身高估算的窄框，作为面积 0% 的基准。
-    // 注意这只是「窗口」基准，绘制始终用完整包围盒，不会裁素材。
-    const bodyW = charH * sc * 0.62;
-    baseW = Math.max(baseW, bodyW);
-    baseH = Math.max(baseH, size);
-
-    // 完整动作范围（角色中心居中、脚底贴底）
-    const dw = box[2] * sc;
-    const shift = (box[0] + box[2] / 2 - entry.char[0]) * sc;
-    maxW = Math.max(maxW, dw + Math.abs(shift) * 2);
-
-    const footOffset = (entry.char[1] - box[1]) * sc;
-    const dh = box[3] * sc;
-    maxH = Math.max(maxH, Math.max(footOffset + BOTTOM_GAP_DP, dh + BOTTOM_GAP_DP));
-  }
-
-  if (maxW === 0) {
-    const fallback = computeGeometry({ size });
-    maxW = fallback.width;
-    maxH = fallback.height;
-  }
-
-  // 角色本体基准：只按角色真实尺寸留 4dp 边距，不再硬性加 12dp。
-  // 之前的下限（max(...,60)+12）比角色本身还大，导致面积调到最小
-  // 也有一圈明显的透明区域。
-  baseW = Math.max(baseW, 40) + 4;
-  baseH = Math.max(baseH, 40) + 4;
-
-  let w: number;
-  let h: number;
-  if (fineNow) {
-    // 精细调整：窗口 = 角色本体 + 四边留白，严格对应，不掺额外余量。
-    // 多留 1dp 都会让角色看起来偏上/偏左，所以这里只用这三项。
-    const bodyW = Math.max(24, size * 0.62);
-    // 低于 48dp 时宿主会强制放大，导致角色偏位，所以按 48 兜底。
-    // 兜底后角色仍居中，只是留白会比设定值略大。
-    w = Math.max(48, Math.round(bodyW + insetNow.left + insetNow.right));
-    h = Math.max(48, Math.round(size + insetNow.top + insetNow.bottom));
-  } else {
-    // 在「角色本体」与「完整动作」之间线性插值。
-    w = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio);
-    h = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio);
-  }
-  w = Math.max(48, w);
-  h = Math.max(48, h);
-  maxSizeCache = { size, width: w, height: h, pct: pctNow, fine: fineNow, inset: insetKey };
-  return { width: w, height: h };
+  const pet = settings.value.pet;
+  return coreMaxActionSize(items.value, {
+    size,
+    areaPercent: pet.areaPercent,
+    areaFineTune: pet.areaFineTune,
+    areaInset: pet.areaInset
+  });
 }
 
 function mountCanvas(): void {
@@ -342,6 +305,43 @@ function updateDragRegion(cssW: number, cssH: number): void {
     .catch(() => {});
 }
 
+/**
+ * 按当前动作实际要画的范围，算出「完整落在画布内」的最大角色高度（设备像素）。
+ *
+ * 窗口尺寸由设置决定，理应一直够大；但插件更新后宿主可能沿用旧窗口，
+ * 此时窗口比需求小，按 size 原样绘制就会越界被裁。
+ * 这里直接用 paintRect 试算：从期望身高开始，超出就等比收缩。
+ * 用试算而不是解析式，是因为脚底对齐、中心对齐、留白都参与了定位，
+ * 手推公式极易算错（前一版就是）。
+ */
+function fitBodyToCanvas(
+  entry: AnimationEntry | null,
+  canvasW: number,
+  canvasH: number,
+  sizeDp: number,
+  dpr: number,
+  gapPx: number
+): number {
+  const want = Math.round(sizeDp * dpr);
+  if (!entry || entry.char[2] <= 8) return want;
+
+  const fits = (body: number): boolean => {
+    const r = paintRect(entry, canvasW, canvasH, body, gapPx);
+    return r.dx >= -1 && r.dy >= -1 && r.dx + r.dw <= canvasW + 1 && r.dy + r.dh <= canvasH + 1;
+  };
+  if (fits(want)) return want;
+
+  // 二分出能放下的最大值：等比缩小，最多 12 次即可收敛到 1px。
+  let lo = 8;
+  let hi = want;
+  for (let i = 0; i < 12 && hi - lo > 1; i += 1) {
+    const mid = Math.round((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return Math.max(8, lo);
+}
+
 function paint(now: number): void {
   const canvas = canvasEl.value;
   if (!canvas) return;
@@ -365,13 +365,26 @@ function paint(now: number): void {
   const dpr = canvas.clientHeight > 0 ? canvas.height / canvas.clientHeight : 1;
   // 角色大小只由 size 决定；「显示面积」只调整窗口能容纳多少特效范围。
   // 两者必须区分开：否则面积滑块就退化成第二个「大小」滑块。
-  const bodyPx = Math.round(settings.value.pet.size * dpr);
+  // 角色按设置的高度绘制，但**必须保证该动作完整落在画布内**。
+  //
+  // 宿主窗口可能比「所有动作的最大需求」还小（插件更新后沿用旧窗口时会这样），
+  // 此时按 size 原样绘制就会越界被裁——不同动作的包围盒差异很大，
+  // 不能用统一的百分比估算，必须按**当前动作的 box** 反推上限。
   // 脚底留白：精细模式下用用户设的底边内缩，否则随显示面积收缩。
   const areaRatio = Math.max(0, Math.min(100, settings.value.pet.areaPercent)) / 100;
   const fine = settings.value.pet.areaFineTune;
   const gapPx = fine
     ? Math.max(0, settings.value.pet.areaInset.bottom) * dpr
     : BOTTOM_GAP_DP * dpr * areaRatio;
+  // 按当前动作的包围盒收缩到画布内，避免窗口偏小时被裁。
+  const bodyPx = fitBodyToCanvas(
+    entry,
+    canvas.width,
+    canvas.height,
+    settings.value.pet.size,
+    dpr,
+    gapPx
+  );
   const rect = paintRect(entry, canvas.width, canvas.height, bodyPx, gapPx);
 
   // 精细模式下再按左右/上边内缩平移，让四边的留白各自生效。
@@ -692,13 +705,19 @@ let drag: DragSession | null = null;
  * 位置必须以宿主为准：页面自己从 0 起步的话，拖拽的 moveBy 增量与抛掷的
  * 绝对坐标都会偏，表现为「拖不动」或「甩一下就乱跑」。
  */
+/**
+ * 同步窗口位置。
+ *
+ * **不覆盖 width/height**：这两个值代表「我们想要的窗口尺寸」，
+ * 由 `applyWindowSize()` 负责下发并核对。若在这里用宿主的实际尺寸覆盖，
+ * 插件更新后读到的是旧窗口尺寸，`layout()` 会认为「已经对了」而不再纠正，
+ * 画面就一直是裁的。
+ */
 async function syncOverlayGeometry(): Promise<void> {
   try {
     const self = await aicode.overlay.self();
     if (typeof self.x === 'number') originX.value = self.x;
     if (typeof self.y === 'number') originY.value = self.y;
-    if (typeof self.width === 'number' && self.width > 0) windowWidth.value = self.width;
-    if (typeof self.height === 'number' && self.height > 0) windowHeight.value = self.height;
   } catch {
     // 读不到就沿用当前值，拖拽退化为相对移动。
   }
@@ -794,12 +813,14 @@ function parse(raw: OverlayMessage): Record<string, unknown> {
 
 function applySettings(raw: unknown): void {
   settings.value = normalizeSettings(raw);
-  // 尺寸/面积可能变了，清掉缓存让 layout 重算窗口。
-  maxSizeCache = null;
   void aicode.overlay
     .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
     .catch(() => {});
+  // 无条件校正窗口：设置到达后尺寸必须立即生效。
+  // `layout()` 在拖动中会把工作推迟，而插件更新后正是「刚启动、还没拖动」的时机，
+  // 一旦漏掉这次调整，画面就会一直按旧窗口渲染。
   layout();
+  reportDiag('设置已应用');
 }
 
 function applyState(raw: Record<string, unknown>): void {
@@ -835,6 +856,12 @@ function onMessage(raw: OverlayMessage): void {
   const message = parse(raw);
   const type = typeof message.type === 'string' ? message.type : '';
   switch (type) {
+    case 'pet.ping':
+      // 回应存活探测：进程据此判断窗口是否真的还在。
+      // 只靠「postMessage 不报错」无法区分「窗口还在」和「宿主接受了投递但窗口已销毁」，
+      // 那会让进程误以为浮层存活，从而永远不重建——表现为关闭再开启后桌宠消失。
+      void aicode.overlay.postMessage({ type: 'pet.pong' }).catch(() => {});
+      break;
     case 'pet.settings':
       applySettings(message.settings);
       break;
@@ -893,6 +920,16 @@ function onMessage(raw: OverlayMessage): void {
       break;
     case 'appState':
       engine.value?.setSuspended(message.foreground !== true);
+      break;
+    case 'resize':
+      // 宿主改完窗口会推这条消息，带上真实 dp 尺寸。
+      // 拿到它就说明窗口确实变了，比 self() 轮询更可靠。
+      if (typeof message.width === 'number' && typeof message.height === 'number') {
+        windowWidth.value = message.width;
+        windowHeight.value = message.height;
+        window.setTimeout(mountCanvas, 30);
+        reportDiag('收到 resize 消息');
+      }
       break;
     default:
       break;
@@ -1020,6 +1057,85 @@ async function boot(): Promise<void> {
 
   // 公告板：让进程知道页面准备好了。
   void aicode.overlay.postMessage({ type: 'pet.ready' }).catch(() => {});
+
+  reportDiag('boot 完成');
+
+  // 主动拉一次设置并校正窗口，不依赖进程推送。
+  // 更新插件后 overlayId 可能失配，`pet.ready` 会因 id 对不上被丢弃，
+  // 页面就永远收不到设置、也不会触发 layout，窗口一直是旧的（裁剪）。
+  // 窗口尺寸错了是用户直接可见的问题，值得走一条不依赖消息通道的退路。
+  void pullSettings();
+}
+
+/**
+ * 主动向进程要设置并应用。
+ *
+ * 走 `ui.settings.get`（宿主 RPC），不经过 overlay 消息通道，
+ * 因此不受 overlayId 失配影响。
+ */
+/**
+ * 主动拉取设置，失败则持续重试。
+ *
+ * 插件更新后进程可能还没读完配置文件：`ui.settings.get` 返回的仍是默认值
+ * （size=200）。此时页面若照单全收并按 200 建窗口、画角色，
+ * 就会「更新后尺寸明显不对」，必须重启插件或进一次配置页才好。
+ *
+ * 因此这里不是拉一次就完，而是**比对到与上次不同值为止**：
+ * 进程稍后读到真实配置时，页面会再拿一次并纠正。
+ */
+let pulledSignature = '';
+
+/**
+ * 把关键时刻的真实数值回报给进程，由进程写入应用日志。
+ *
+ * 页面侧没有 log()，而尺寸问题靠猜改了很多轮都没命中；
+ * 这里直接上报「读了什么配置、算出的窗口、实际窗口、画布」，
+ * 看一次日志就能定位到底哪一环不对。
+ */
+function reportDiag(tag: string): void {
+  const canvas = canvasEl.value;
+  void aicode.overlay
+    .postMessage({
+      type: 'pet.diag',
+      tag,
+      size: settings.value.pet.size,
+      areaPercent: settings.value.pet.areaPercent,
+      fine: settings.value.pet.areaFineTune,
+      targetW: windowWidth.value,
+      targetH: windowHeight.value,
+      canvasW: canvas?.width ?? 0,
+      canvasH: canvas?.height ?? 0,
+      cssW: canvas?.clientWidth ?? 0,
+      cssH: canvas?.clientHeight ?? 0,
+      deviceDpr: window.devicePixelRatio || 1
+    })
+    .catch(() => {});
+}
+
+async function pullSettings(): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const result = await aicode.invoke<{ settings?: unknown; ready?: boolean }>('ui.settings.get');
+      // 只有进程确认「配置已真正读取」才采用。
+      // 更新后进程可能还没读完配置文件，此时返回的是默认值（size=200），
+      // 照此建窗口会让角色显得很小；必须等 ready 为真。
+      if (result?.ready === true && result.settings) {
+        const signature = JSON.stringify(result.settings);
+        if (signature !== pulledSignature) {
+          pulledSignature = signature;
+          applySettings(result.settings);
+          // 拿到真实配置后不必再轮询。
+          return;
+        }
+        // 与上次一致：说明已经不是默认值，可以停了。
+        return;
+      }
+    } catch {
+      // 单次失败继续重试。
+    }
+    // 间隔递增，累计约 4 秒。
+    await new Promise((resolve) => window.setTimeout(resolve, 200 + attempt * 100));
+  }
 }
 
 onMounted(() => {

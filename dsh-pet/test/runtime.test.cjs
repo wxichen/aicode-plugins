@@ -93,6 +93,17 @@ hostHandlers.set('host.overlay.postMessage', async (params) => {
     throw error;
   }
   calls.push({ overlay: params.payload });
+  // 模拟真实页面：收到 pet.ping 立刻回 pet.pong。
+  // 进程靠这个回应判断窗口是否真的存活——只测「投递不报错」无法区分
+  // 「窗口还在」与「宿主接受了投递但窗口已销毁」。
+  if (params.payload && params.payload.type === 'pet.ping') {
+    setImmediate(() => {
+      void invokeHandler('overlay.message', {
+        overlayId: String(params.overlayId),
+        payload: { type: 'pet.pong' }
+      });
+    });
+  }
   return { ok: true };
 });
 hostHandlers.set('host.overlay.update', async () => ({ ok: true }));
@@ -273,7 +284,6 @@ async function run() {
   check(Boolean(stateResult && stateResult.settings), 'ui.pet.state 缺少 settings');
   const settings = stateResult.settings;
   check(settings.petName === '测试桌宠', '配置未读取');
-  check(settings.bubble.durationMs === 8000, '旧 bubbleDurationMs 未迁移');
   check(settings.behavior.idleWhisper === true, '旧 idleWhisper 未迁移');
   check(settings.behavior.whisperIntervalMinutes === 40, '旧碎碎念间隔未迁移');
   check(typeof settings.pet.size === 'number' && settings.pet.size > 0, 'size 无效');
@@ -361,11 +371,8 @@ async function run() {
   // 说话的台词由模型生成
   const said = await invokeHandler('tools.say', { text: '你好，AiCode' });
   check(said && said.ok === true, 'tools.say 失败');
-  const textPushed = await waitFor(() => {
-    const last = lastState();
-    return last && last.state && last.state.lastText === '你好，AiCode';
-  });
-  check(textPushed, 'tools.say 未把文字推给浮层');
+  // 气泡已移除，lastText 不再存在；台词由 say 的返回值体现。
+  check(typeof said.text === 'string' && said.text.length > 0, 'tools.say 未返回台词');
 
   // 动画清单
   const list = await invokeHandler('tools.listAnimations', { category: 'click' });
@@ -393,10 +400,10 @@ async function run() {
 
   // 设置保存：改名后应落盘并回推
   const saved = await invokeHandler('ui.settings.save', {
-    settings: { ...settings, petName: '保存后的桌宠', pet: { ...settings.pet, size: 260 } }
+    settings: { ...settings, petName: '保存后的桌宠', pet: { ...settings.pet, size: 96 } }
   });
   check(saved && saved.settings && saved.settings.petName === '保存后的桌宠', '配置保存失败');
-  check(saved.settings.pet.size === 260, '尺寸未保存');
+  check(saved.settings.pet.size === 96, '尺寸未保存');
   check(
     files.has('data://config.json') && String(files.get('data://config.json')).includes('保存后的桌宠'),
     '保存内容未写入 data://config.json'

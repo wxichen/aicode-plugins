@@ -18,6 +18,7 @@ import type { ClientRequest } from 'node:http';
 import { normalizeCatalog, type AnimationEntry } from './core';
 import { CATALOG_JSON } from './catalog-data';
 import { getSettings } from './host/store';
+import { buildCandidates, fetchWithFallback, loadMirrors } from './host/mirrors';
 import { postOverlay } from './host/overlay';
 
 const ASSET_DIR = 'data://assets';
@@ -27,6 +28,10 @@ const ASSET_TAG = 'pet-assets-v1';
 /** 一次并发下载数；移动端网络下过高会互相抢带宽。 */
 const CONCURRENCY = 3;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
+/** 原始源单文件超时。 */
+const FILE_TIMEOUT_MS = 60_000;
+/** 镜像请求的短超时：镜像只是加速手段，卡住就该立刻换源。 */
+const MIRROR_TIMEOUT_MS = 8000;
 
 let catalog: AnimationEntry[] = [];
 let installed = new Set<string>();
@@ -87,10 +92,16 @@ function baseUrlFor(file: string): string {
  * 经 JSON 编码后无法还原（实测 UTF-8 解码即报错）。插件进程与 Bash 同级，
  * 有完整网络能力，直接 https 请求最稳妥。
  */
-function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
+function fetchBytes(url: string, timeoutMs = 60_000, hops = 0): Promise<Buffer> {
   if (cancelled) return Promise.reject(new CancelledError());
+  // 重定向最多跟 5 跳：GitHub 正常只跳一次，无上限遇到环会打爆调用栈。
+  if (hops > 5) return Promise.reject(new Error('重定向次数过多'));
   return new Promise((resolve, reject) => {
-    const request = httpsGet(url, { timeout: timeoutMs }, (response) => {
+    const request = httpsGet(
+      url,
+      // 部分 CDN 对无 UA 的请求会挂起；带上 UA 与 GitHub 行为一致。
+      { timeout: timeoutMs, headers: { 'User-Agent': 'aicode-dsh-pet/1.1 (plugin)' } },
+      (response) => {
       // 重定向后要重新发请求，旧请求已结束，先从活动集合移除。
       activeRequests.delete(request);
       const status = response.statusCode ?? 0;
@@ -98,7 +109,7 @@ function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
       const location = response.headers.location;
       if (status >= 300 && status < 400 && location) {
         response.resume();
-        resolve(fetchBytes(new URL(location, url).toString(), timeoutMs));
+        resolve(fetchBytes(new URL(location, url).toString(), timeoutMs, hops + 1));
         return;
       }
       if (status !== 200) {
@@ -116,9 +127,10 @@ function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
         }
         chunks.push(chunk);
       });
-      response.on('end', () => resolve(Buffer.concat(chunks)));
-      response.on('error', reject);
-    });
+        response.on('end', () => resolve(Buffer.concat(chunks)));
+        response.on('error', reject);
+      }
+    );
     activeRequests.add(request);
     request.on('timeout', () => {
       activeRequests.delete(request);
@@ -133,13 +145,37 @@ function fetchBytes(url: string, timeoutMs = 60_000): Promise<Buffer> {
   });
 }
 
+/**
+ * 取一个素材：开启镜像时先试镜像，全部失败再回退原始源。
+ *
+ * 与角色包共用 `host/mirrors.ts`，但这里额外尊重「已取消」：
+ * 镜像逐个尝试会拉长单文件耗时，取消必须能立刻中断，不能等候选跑完。
+ */
+async function fetchAsset(url: string): Promise<Buffer> {
+  if (cancelled) throw new CancelledError();
+  const source = getSettings().assetSource;
+  if (source.provider === 'custom' || source.mirror === false) {
+    return fetchBytes(url);
+  }
+  const mirrors = await loadMirrors();
+  if (cancelled) throw new CancelledError();
+  const candidates = buildCandidates(url, mirrors);
+  candidates.push({ url, mirror: null });
+  const { bytes } = await fetchWithFallback(
+    candidates,
+    (target, mirrorTimeout) => fetchBytes(target, mirrorTimeout > 0 ? mirrorTimeout : FILE_TIMEOUT_MS),
+    { mirrorTimeoutMs: MIRROR_TIMEOUT_MS }
+  );
+  return bytes;
+}
+
 /** 逐个下载：每个素材一个请求，成功即落盘并更新状态。 */
 async function downloadOne(entry: AnimationEntry): Promise<boolean | 'cancelled'> {
   if (cancelled) return 'cancelled';
   // 用 catalog 里的 ASCII 资产名：Release 资产不能含中文。
   const url = baseUrlFor(entry.asset);
   try {
-    const bytes = await fetchBytes(url);
+    const bytes = await fetchAsset(url);
     if (bytes.length === 0) {
       log(`下载 ${entry.name} 失败：内容为空`);
       return false;

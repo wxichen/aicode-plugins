@@ -6,7 +6,7 @@
  * ——后者会让 200dp 的设置在真机上只有 86dp 的角色，看起来永远长不大。
  */
 
-import { BODY_RATIO, CATALOG_CANVAS, type AnimationEntry } from './catalog';
+import { BODY_RATIO, BOTTOM_GAP_DP, CATALOG_CANVAS, type AnimationEntry } from './catalog';
 
 /** 角色高度占 size 的比例：留出一点上下余量，避免顶到气泡。 */
 
@@ -98,4 +98,87 @@ export function drawParams(entry: AnimationEntry | null): {
     sw: Math.max(1, Math.min(CATALOG_CANVAS[0] - Math.max(0, x), w)),
     sh: Math.max(1, Math.min(CATALOG_CANVAS[1] - Math.max(0, y), h))
   };
+}
+
+/**
+ * 按当前设置与素材清单算出「所有动作都能完整放下」的窗口尺寸（dp）。
+ *
+ * 必须取所有动作的最大需求：画布是统一坐标系，窗口只要小于某个动作的需求，
+ * 那个动作就会被裁或被迫偏移，出现「某些动作脚部被裁」「切换时跳位」。
+ *
+ * 放在 core 是为了让**进程侧创建浮层时就能用正确尺寸**。
+ * 早先创建窗口用固定 240×300，再靠页面发 resize 纠正；
+ * 一旦 resize 没能及时生效（插件更新后尤其常见），画面就是被裁的。
+ */
+export function maxActionSize(
+  items: AnimationEntry[],
+  options: {
+    size: number;
+    areaPercent: number;
+    areaFineTune: boolean;
+    areaInset: { top: number; bottom: number; left: number; right: number };
+  }
+): { width: number; height: number } {
+  const size = Math.max(32, Math.round(options.size));
+  const pct = Math.max(0, Math.min(100, options.areaPercent));
+  const ratio = pct / 100;
+  const inset = options.areaInset;
+
+  let maxW = 0;
+  let maxH = 0;
+  let baseW = 0;
+  let baseH = 0;
+  for (const entry of items) {
+    const charH = entry.char[2] > 8 ? entry.char[2] : 272;
+    const sc = size / charH;
+    const box = entry.box;
+
+    // 角色本体最小窗口：按身高估算的窄框，作为面积 0% 的基准。
+    const bodyW = charH * sc * 0.62;
+    baseW = Math.max(baseW, bodyW);
+    baseH = Math.max(baseH, size);
+
+    // 完整动作范围（角色中心居中、脚底贴底）
+    const dw = box[2] * sc;
+    const shift = (box[0] + box[2] / 2 - entry.char[0]) * sc;
+    maxW = Math.max(maxW, dw + Math.abs(shift) * 2);
+
+    const footOffset = (entry.char[1] - box[1]) * sc;
+    const dh = box[3] * sc;
+    maxH = Math.max(maxH, Math.max(footOffset + BOTTOM_GAP_DP, dh + BOTTOM_GAP_DP));
+  }
+
+  if (maxW === 0) {
+    const fallback = computeGeometry({ size });
+    maxW = fallback.width;
+    maxH = fallback.height;
+  }
+
+  // 角色本体基准：只按真实尺寸留 4dp 边距。
+  baseW = Math.max(baseW, 40) + 4;
+  baseH = Math.max(baseH, 40) + 4;
+
+  let w: number;
+  let h: number;
+  if (options.areaFineTune) {
+    // 精细调整：窗口 = 角色本体 + 四边留白。
+    //
+    // 关键是**必须装得下本体**：早先按 size*0.62 算宽度，
+    // size=36、留白 10 时得到 48×56——比角色本体还小，
+    // 绘制时只能被迫缩小，表现就是「桌宠变得很小」。
+    // 角色本体的宽高比约 0.62，这里按「宁可略宽也不缩小」给足空间。
+    const bodyW = Math.max(32, size * 0.62);
+    const insetL = Math.max(0, inset.left);
+    const insetR = Math.max(0, inset.right);
+    const insetT = Math.max(0, inset.top);
+    const insetB = Math.max(0, inset.bottom);
+    // 留白是「角色到窗口边缘的距离」，窗口 = 本体 + 两侧留白。
+    // 但本体宽度不足以容纳挥手/道具，横向额外给 40% 余量。
+    w = Math.round(bodyW * 1.4 + insetL + insetR);
+    h = Math.round(size + insetT + insetB);
+  } else {
+    w = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio);
+    h = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio);
+  }
+  return { width: Math.max(48, w), height: Math.max(48, h) };
 }

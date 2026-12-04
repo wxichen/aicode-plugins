@@ -1,0 +1,429 @@
+/* ===========================================================================
+ * 设置页的设计语言，逐字对齐 magpie-gateway / newapi-gateway。
+ *
+ * 这三个插件在同一个宿主里，观感必须一致：同一个 header 结构、同一个状态徽章、
+ * 同一套指标卡与按钮层级。所以这里不引入 aicode-* 组件，而是自己写一套最小控件。
+ *
+ * 变量一律带回落值：宿主没定义时仍能看，不依赖某个版本的主题。
+ * ======================================================================== */
+
+/* 盒子模型必须是 border-box：.settings-page 同时有 width:100% 与左右 16px 内边距，
+   content-box 下实际宽度会多出 32px，整页被撑出屏幕、右侧被裁掉——
+   这正是 magpie-gateway / newapi-gateway 样式表里 `*{box-sizing:border-box}` 的作用。 */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+.settings-page {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 16px 16px 40px;
+  color: var(--aicode-on-surface, #1b1b1f);
+  font-size: calc(14px * var(--aicode-font-scale, 1));
+  line-height: 1.5;
+}
+
+/* ---------------------------------------------------------------- 头部 */
+
+.sp-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sp-header h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: 0.01em;
+}
+
+.sp-sub {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+
+.sp-badge {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: var(--aicode-surface, #fff);
+  border: 1px solid rgba(120, 120, 120, 0.25);
+  white-space: nowrap;
+}
+
+.sp-badge.ok {
+  color: var(--aicode-success, #2e7d32);
+  border-color: currentColor;
+}
+
+.sp-badge.busy {
+  color: var(--aicode-warning, #ef6c00);
+  border-color: currentColor;
+}
+
+.sp-badge.error {
+  color: var(--aicode-error, #c62828);
+  border-color: currentColor;
+}
+
+/* ------------------------------------------------------------ 标签切换 */
+
+.sp-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin-bottom: 16px;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.sp-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.sp-tab {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  font-size: 0.84rem;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 120, 120, 0.24);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sp-tab.active {
+  background: var(--aicode-primary, #4a5bd6);
+  border-color: transparent;
+  color: #fff;
+}
+
+/* ------------------------------------------------------------ 指标卡 */
+
+.sp-grid {
+  display: grid;
+  /* 窄屏（<360px）也能放下两列：150px 在小屏上会退化成单列，看起来像「只显示了一张卡」。 */
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sp-card {
+  background: var(--aicode-surface, #fff);
+  border-radius: var(--aicode-radius-md, 12px);
+  border: 1px solid rgba(120, 120, 120, 0.14);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-k {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.55;
+}
+
+.sp-v {
+  font-size: 1rem;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+/* ---------------------------------------------------------- 分组容器 */
+
+.sp-block {
+  background: var(--aicode-surface, #fff);
+  border-radius: var(--aicode-radius-md, 12px);
+  border: 1px solid rgba(120, 120, 120, 0.14);
+  padding: 16px 18px;
+  margin-bottom: 16px;
+}
+
+.sp-block > h2 {
+  margin: 0 0 14px;
+  font-size: 0.94rem;
+}
+
+/* -------------------------------------------------------------- 表单行 */
+
+.sp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 0;
+  font-size: 0.88rem;
+  border-top: 1px solid rgba(120, 120, 120, 0.12);
+  flex-wrap: wrap;
+}
+
+.sp-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.sp-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sp-row-title {
+  line-height: 1.4;
+}
+
+.sp-row-sub {
+  font-size: 0.78rem;
+  opacity: 0.6;
+  line-height: 1.45;
+}
+
+.sp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+}
+
+.sp-field > label {
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+
+.sp-input {
+  width: 100%;
+  padding: 9px 11px;
+  font-size: 0.84rem;
+  font-family: inherit;
+  color: inherit;
+  background: var(--aicode-bg, #fafafa);
+  border: 1px solid rgba(120, 120, 120, 0.28);
+  border-radius: 10px;
+}
+
+.sp-input.num {
+  width: 96px;
+}
+
+.sp-pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-dash {
+  opacity: 0.5;
+}
+
+/* 滑块：统一成宿主主色，避免不同 WebView 的默认蓝色。 */
+.sp-slider {
+  width: 100%;
+  accent-color: var(--aicode-primary, #4a5bd6);
+}
+
+.sp-slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  margin-bottom: 6px;
+}
+
+.sp-slider-head .sp-value {
+  color: var(--aicode-primary, #4a5bd6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 自绘开关：不依赖宿主组件。 */
+.sp-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 24px;
+  display: inline-block;
+}
+
+.sp-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.sp-switch .sp-slider-bar {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  background: rgba(120, 120, 120, 0.35);
+  transition: background 0.18s;
+}
+
+.sp-switch .sp-slider-bar::before {
+  content: '';
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s;
+}
+
+.sp-switch input:checked + .sp-slider-bar {
+  background: var(--aicode-primary, #4a5bd6);
+}
+
+.sp-switch input:checked + .sp-slider-bar::before {
+  transform: translateX(20px);
+}
+
+.sp-switch input:disabled + .sp-slider-bar {
+  opacity: 0.4;
+}
+
+/* -------------------------------------------------------------- 按钮 */
+
+.sp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.sp-actions:last-child {
+  margin-bottom: 0;
+}
+
+.sp-btn {
+  flex: 1 1 auto;
+  min-width: 104px;
+  padding: 10px 14px;
+  font-size: 0.86rem;
+  font-weight: 500;
+  font-family: inherit;
+  border-radius: var(--aicode-radius-md, 12px);
+  border: 1px solid rgba(120, 120, 120, 0.28);
+  background: var(--aicode-surface, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+
+.sp-btn.primary {
+  background: var(--aicode-primary, #4a5bd6);
+  border-color: transparent;
+  color: #fff;
+}
+
+.sp-btn.ghost {
+  background: transparent;
+}
+
+.sp-btn.danger {
+  color: var(--aicode-error, #c62828);
+  border-color: currentColor;
+  background: transparent;
+}
+
+.sp-btn[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sp-mini {
+  padding: 8px 12px;
+  font-size: 0.76rem;
+  font-family: inherit;
+  border-radius: 9px;
+  border: 1px solid rgba(120, 120, 120, 0.3);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sp-mini.primary {
+  background: var(--aicode-primary, #4a5bd6);
+  border-color: transparent;
+  color: #fff;
+}
+
+.sp-mini[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ------------------------------------------------------------ 其它 */
+
+.sp-hint {
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  opacity: 0.65;
+  line-height: 1.6;
+}
+
+.sp-error {
+  color: var(--aicode-error, #c62828);
+}
+
+.sp-code {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.78rem;
+  background: rgba(120, 120, 120, 0.1);
+  border-radius: 8px;
+  padding: 5px 8px;
+  word-break: break-all;
+  /* 路径很长：允许换行且不超出卡片。 */
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sp-progress {
+  margin: 0 0 14px;
+}
+
+.sp-progress-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  opacity: 0.7;
+  margin-bottom: 6px;
+}
+
+.sp-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(120, 120, 120, 0.2);
+  overflow: hidden;
+}
+
+.sp-bar > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--aicode-primary, #4a5bd6);
+  transition: width 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-switch .sp-slider-bar,
+  .sp-switch .sp-slider-bar::before,
+  .sp-bar > i {
+    transition: none;
+  }
+}

@@ -7,6 +7,8 @@
  */
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
+import { maxActionSize, normalizeCatalog, type AnimationEntry } from '../core';
+import { CATALOG_JSON } from '../catalog-data';
 import { PET_SURFACE, errorCode, getSettings, state, statePayload } from './store';
 
 export const CREATE_WIDTH = 240;
@@ -37,21 +39,78 @@ export function clearLaunchError(): void {
  * overlayId 还在。此时再发 postMessage 只是静默失败，表现为“开关是开的，
  * 桌宠却不显示”。这里用一个轻量请求探活，失败就丢掉旧 id 重建。
  */
-export async function aliveOverlayId(): Promise<string | null> {
+/** 等待页面回 pong 的唤醒器；收到即 resolve。 */
+let pongWaiter: (() => void) | null = null;
+
+/** 页面回 pong 时调用，通知探活成功。 */
+export function notifyPong(): void {
+  const waiter = pongWaiter;
+  pongWaiter = null;
+  waiter?.();
+}
+
+/**
+ * 确认缓存的 overlayId 仍对应一个真实存活的窗口。
+ *
+ * 只判断「postMessage 不报错」是不够的：宿主对已销毁的窗口仍可能接受投递、
+ * 不抛错，于是进程永远认为浮层还在，绝不重建——
+ * 表现就是「关掉悬浮窗再开启，桌宠不见了，必须重启网关或进一次配置页」。
+ *
+ * 因此必须等页面主动回 `pet.pong`。超时未回即视为失效并丢弃 id。
+ */
+export async function aliveOverlayId(timeoutMs = 600): Promise<string | null> {
   if (!overlayId) return null;
-  try {
-    await hostCall('host.overlay.postMessage', {
-      overlayId,
-      payload: { type: 'pet.ping' }
+  const id = overlayId;
+  const alive = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      if (pongWaiter === onPong) pongWaiter = null;
+      resolve(false);
+    }, timeoutMs);
+    const onPong = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    pongWaiter = onPong;
+    void hostCall('host.overlay.postMessage', { overlayId: id, payload: { type: 'pet.ping' } }).catch(() => {
+      clearTimeout(timer);
+      if (pongWaiter === onPong) pongWaiter = null;
+      resolve(false);
     });
-    return overlayId;
+  });
+  if (alive) return id;
+  if (overlayId === id) overlayId = null;
+  return null;
+}
+
+/**
+ * 按当前设置算出浮层初始尺寸。
+ *
+ * 早先固定用 240×300 创建，再靠页面发 resize 纠正；
+ * 一旦 resize 没能及时生效（插件更新后尤其常见），画面就是被裁的，
+ * 必须手动关掉重开。这里在创建时就给出正确尺寸，消除这个窗口期。
+ */
+function createSizeFor(): { width: number; height: number } {
+  try {
+    const settings = getSettings();
+    const items: AnimationEntry[] = normalizeCatalog(CATALOG_JSON);
+    return maxActionSize(items, {
+      size: settings.pet.size,
+      areaPercent: settings.pet.areaPercent,
+      areaFineTune: settings.pet.areaFineTune,
+      areaInset: settings.pet.areaInset
+    });
   } catch {
-    overlayId = null;
-    return null;
+    return { width: CREATE_WIDTH, height: CREATE_HEIGHT };
   }
 }
 
-export async function ensureOverlay(width = CREATE_WIDTH, height = CREATE_HEIGHT): Promise<string> {
+export async function ensureOverlay(
+  width?: number,
+  height?: number
+): Promise<string> {
+  const target = width && height ? { width, height } : createSizeFor();
+  width = target.width;
+  height = target.height;
   const alive = await aliveOverlayId();
   if (alive) return alive;
   if (!overlayPromise) {

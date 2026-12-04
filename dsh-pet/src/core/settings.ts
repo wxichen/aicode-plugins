@@ -85,6 +85,8 @@ export interface PetSettings {
   assetSource: {
     provider: 'auto' | 'custom';
     baseUrl: string;
+    /** 是否通过公共镜像加速 GitHub 下载；默认开启。 */
+    mirror: boolean;
   };
 }
 
@@ -156,7 +158,8 @@ export const DEFAULT_SETTINGS: PetSettings = {
   notifyOnToolError: true,
   assetSource: {
     provider: 'auto',
-    baseUrl: ''
+    baseUrl: '',
+    mirror: true
   }
 };
 
@@ -292,7 +295,9 @@ export function normalizeSettings(raw: unknown): PetSettings {
     notifyOnToolError: readBoolean(input.notifyOnToolError, DEFAULT_SETTINGS.notifyOnToolError),
     assetSource: {
       provider: assetRaw.provider === 'custom' ? 'custom' : 'auto',
-      baseUrl: typeof assetRaw.baseUrl === 'string' ? assetRaw.baseUrl.trim() : ''
+      baseUrl: typeof assetRaw.baseUrl === 'string' ? assetRaw.baseUrl.trim() : '',
+      // 缺省开启：这是体感差异最大的一项，用户可手动关掉。
+      mirror: readBoolean(assetRaw.mirror, true)
     }
   };
 }

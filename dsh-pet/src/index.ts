@@ -20,6 +20,7 @@ import {
 import {
   errorMessage,
   getSettings,
+  isLoaded,
   load,
   readNumber,
   readString,
@@ -30,6 +31,7 @@ import {
 import {
   aliveOverlayId,
   closeOverlay,
+  notifyPong,
   currentOverlayId,
   lastLaunchError,
   pushAsset,
@@ -241,6 +243,23 @@ const handlers: Record<string, PluginHandler> = {
     const type = typeof payload.type === 'string' ? payload.type : '';
 
     switch (type) {
+      case 'pet.pong': {
+        notifyPong();
+        return { ok: true };
+      }
+      case 'pet.diag': {
+        // 页面回报的现场数据：一次日志即可定位尺寸问题的环节。
+        log(
+          `[diag] ${readString(payload, 'tag')} | size=${readNumber(payload, 'size', -1)}` +
+            ` area=${readNumber(payload, 'areaPercent', -1)}` +
+            ` target=${readNumber(payload, 'targetW', -1)}x${readNumber(payload, 'targetH', -1)}` +
+            ` canvas=${readNumber(payload, 'canvasW', -1)}x${readNumber(payload, 'canvasH', -1)}` +
+            ` css=${readNumber(payload, 'cssW', -1)}x${readNumber(payload, 'cssH', -1)}` +
+            ` dpr=${readNumber(payload, 'deviceDpr', -1)}` +
+            ` loaded=${isLoaded()}`
+        );
+        return { ok: true };
+      }
       case 'pet.ready': {
         await publishSettings();
         await postOverlay({ type: 'pet.assets', names: installedAssets() });
@@ -317,7 +336,10 @@ const handlers: Record<string, PluginHandler> = {
 
   'ui.settings.get': async () => {
     await load();
-    return { settings: settingsPayload(), ...overlayState() };
+    // 带上 ready 标志：页面据此区分「真实配置」与「进程刚启动时的默认值」。
+    // 更新后进程可能还没读完配置文件，此时返回的是 DEFAULT_SETTINGS(size=200)，
+    // 页面若照此建窗口，尺寸就全错了。
+    return { settings: settingsPayload(), ready: isLoaded(), ...overlayState() };
   },
 
   'ui.settings.save': async (args: PluginArgs) => {
