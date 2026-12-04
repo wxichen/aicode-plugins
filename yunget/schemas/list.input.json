@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "quark",
+        "uc",
+        "xunlei",
+        "pan123",
+        "pan115",
+        "c139",
+        "guangya",
+        "lanzou",
+        "ilanzou",
+        "baidu"
+      ],
+      "description": "网盘平台：quark 夸克、uc UC、xunlei 迅雷、pan123 123 网盘、pan115 115 网盘、c139 139 网盘、guangya 光鸭云盘、lanzou 蓝奏云、ilanzou 蓝奏优享版、baidu 百度网盘。"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "目录 id。夸克/UC/123 根目录为 0，百度用绝对路径如 /；省略时为根目录。"
+    },
+    "keyword": {
+      "type": "string",
+      "description": "按文件名搜索的关键词；填写后忽略 parentId。"
+    }
+  },
+  "required": [
+    "platform"
+  ],
+  "additionalProperties": false
+}

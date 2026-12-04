@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "link": {
+      "type": "string",
+      "description": "网盘分享链接或含链接的整段文本，支持夸克、UC、迅雷、123、115、139、光鸭、蓝奏云、蓝奏优享版、百度网盘。链接后的「提取码: xxxx」会被自动识别。"
+    },
+    "password": {
+      "type": "string",
+      "description": "提取码；链接里已经包含时可不填。"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "分享内的目录 id，用于进入子文件夹。根目录省略（夸克/UC/123/迅雷 用 0，百度用 /，139 用 root）。从上次结果的 files[].id 里取。"
+    }
+  },
+  "required": [
+    "link"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "description": "下载任务 id；省略时列出全部任务。" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "quark",
+        "uc",
+        "xunlei",
+        "pan123",
+        "pan115",
+        "c139",
+        "guangya",
+        "lanzou",
+        "ilanzou",
+        "baidu"
+      ],
+      "description": "网盘平台：quark 夸克、uc UC、xunlei 迅雷、pan123 123 网盘、pan115 115 网盘、c139 139 网盘、guangya 光鸭云盘、lanzou 蓝奏云、ilanzou 蓝奏优享版、baidu 百度网盘。"
+    },
+    "path": {
+      "type": "string",
+      "description": "要上传的本地文件或服务器文件绝对路径。"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "目标目录 id 或路径：夸克/UC/123/115/光鸭用目录 id（根为 0），百度用绝对路径（根为 /），光鸭根为空串。"
+    },
+    "name": {
+      "type": "string",
+      "description": "上传后的文件名；省略时用源文件名。"
+    }
+  },
+  "required": [
+    "platform",
+    "path"
+  ],
+  "additionalProperties": false
+}

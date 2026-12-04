@@ -1,0 +1,140 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "wxichen.yunget",
+  "name": {
+    "default": "YunGet Netdisk",
+    "zh-CN": "云取网盘"
+  },
+  "version": "1.4.0",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "Give the AI netdisk hands: resolve share links from Quark, UC, Xunlei, 123pan, 115, 139, GuangYa, Lanzou and Baidu, download into the working environment, and upload local files back. SMS-code and password logins included. Protocol layer is an independent TypeScript implementation based on YunGet (AGPL-3.0); UI follows the AiCode plugin design system.",
+    "zh-CN": "让 AI 直接操作网盘：解析夸克、UC、迅雷、123、115、139、光鸭、蓝奏云与百度的分享链接，把文件高速下载到当前环境，也能把本地文件上传回网盘。支持短信验证码与账号密码登录。协议层参考 YunGet（AGPL-3.0）独立用 TypeScript 实现，界面遵循 AiCode 插件设计系统。"
+  },
+  "license": "AGPL-3.0-only",
+  "icon": "assets/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js",
+    "resident": true
+  },
+  "contributes": {
+    "configPage": "dist/pages/config.html",
+    "skills": [
+      {
+        "id": "usage",
+        "file": "skills/yunget/SKILL.md"
+      }
+    ],
+    "tools": [
+      {
+        "id": "status",
+        "title": {
+          "default": "Netdisk Status",
+          "zh-CN": "网盘状态"
+        },
+        "description": {
+          "default": "Show which netdisk accounts are logged in, the default download directory and the current download job counts. Call this first when you do not know what is available.",
+          "zh-CN": "查看已登录哪些网盘账号、默认下载目录与当前下载任务数。不确定有什么可用能力时先调用它。"
+        },
+        "inputSchema": "schemas/status.input.json",
+        "handler": "tools.status"
+      },
+      {
+        "id": "resolve",
+        "title": {
+          "default": "Resolve Share Link",
+          "zh-CN": "解析分享链接"
+        },
+        "description": {
+          "default": "Parse a share link from Quark, UC, Xunlei, 123pan, 115, 139, GuangYa, Lanzou or Baidu (with optional extraction code) and list the files inside. Returns ids and tokens needed by the download tool.",
+          "zh-CN": "解析夸克、UC、迅雷、123 网盘、115 网盘、139 网盘、光鸭云盘、蓝奏云、蓝奏优享版、百度网盘的分享链接（可带提取码）并列出其中的文件，返回下载工具需要的 id 与凭证。"
+        },
+        "inputSchema": "schemas/resolve.input.json",
+        "handler": "tools.resolve"
+      },
+      {
+        "id": "list",
+        "title": {
+          "default": "Browse Netdisk",
+          "zh-CN": "浏览网盘"
+        },
+        "description": {
+          "default": "List a directory of the user's own netdisk, or search by file name. Use parentId to walk into folders.",
+          "zh-CN": "列出用户自己网盘的某个目录，或按文件名搜索。用 parentId 进入子目录。"
+        },
+        "inputSchema": "schemas/list.input.json",
+        "handler": "tools.list"
+      },
+      {
+        "id": "download",
+        "title": {
+          "default": "Download from Netdisk",
+          "zh-CN": "从网盘下载"
+        },
+        "description": {
+          "default": "Fetch the direct link for a netdisk file and start a resumable download into the working environment. Share items are transferred to a temp folder first when the platform requires it.",
+          "zh-CN": "获取网盘文件直链并在当前执行环境里开始可断点续传的下载。分享文件在平台要求时会先静默转存到临时目录。"
+        },
+        "inputSchema": "schemas/download.input.json",
+        "handler": "tools.download"
+      },
+      {
+        "id": "upload",
+        "title": {
+          "default": "Upload to Netdisk",
+          "zh-CN": "上传到网盘"
+        },
+        "description": {
+          "default": "Upload a local or server file into the user's netdisk. Chunked upload with instant-upload detection; Baidu uses per-block digests.",
+          "zh-CN": "把本地或服务器上的文件上传到用户网盘，分片上传并自动尝试秒传；百度按 4 MiB 分块校验。"
+        },
+        "inputSchema": "schemas/upload.input.json",
+        "handler": "tools.upload"
+      },
+      {
+        "id": "login",
+        "title": {
+          "default": "Save Netdisk Account",
+          "zh-CN": "保存网盘账号"
+        },
+        "description": {
+          "default": "Validate and store a netdisk credential. Cloud drives that expose a plugin-friendly login flow (123pan password, Xunlei/GuangYa SMS code) can be signed in directly; others take a browser cookie or access token.",
+          "zh-CN": "校验并保存网盘凭据。支持插件内直接登录的平台（123 账号密码、迅雷/光鸭短信验证码）会走登录流程，其余平台填浏览器 Cookie 或访问令牌。"
+        },
+        "inputSchema": "schemas/login.input.json",
+        "handler": "tools.login"
+      },
+      {
+        "id": "jobs",
+        "title": {
+          "default": "Download Jobs",
+          "zh-CN": "下载任务"
+        },
+        "description": {
+          "default": "List download jobs with progress, or inspect one job by id.",
+          "zh-CN": "列出下载任务与进度，或按 id 查看单个任务。"
+        },
+        "inputSchema": "schemas/jobs.input.json",
+        "handler": "tools.jobs"
+      }
+    ],
+    "uiEntries": [
+      {
+        "id": "browse",
+        "title": {
+          "default": "Netdisk Files",
+          "zh-CN": "网盘文件"
+        },
+        "slot": "drawer.footer",
+        "page": "dist/pages/files.html",
+        "icon": "cloud"
+      }
+    ]
+  }
+}

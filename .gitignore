@@ -10,3 +10,8 @@ dsh-pet/dist-zip/
 dist-assets/
 dsh-pet/test/.core-bundle.cjs
 dsh-pet/test/.asset-bundle.cjs
+yunget/dist/
+yunget/pages/
+yunget/test/.test-bundle.cjs
+yunget/test/.proto-bundle.cjs
+yunget/dist-zip/

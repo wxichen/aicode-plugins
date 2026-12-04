@@ -6,6 +6,7 @@ AiCode 插件源码集合。每个插件一个子目录，通过本仓库的 Git
 | --- | --- | --- | --- |
 | AiCode 桌宠 | `dsh-pet/` | `wxichen.dsh-pet` | `wxichen.dsh-pet_<version>.zip` |
 | 设计工坊 | `guizang-design/` | `wxichen.guizang-design` | `wxichen.guizang-design_<version>.zip` |
+| 云取网盘 | `yunget/` | `wxichen.yunget` | `wxichen.yunget_<version>.zip` |
 
 ## 构建
 
@@ -15,7 +16,7 @@ AiCode 插件源码集合。每个插件一个子目录，通过本仓库的 Git
 cd dsh-pet
 npm install
 npm run typecheck   # vue-tsc，含 .vue 模板
-npm run build       # 产出 dist/main.js 与 pages/
+npm run build       # 产出 dist/main.js 与 dist/pages/
 npm test            # 核心纯逻辑单测 + 端到端测试
 ```
 
@@ -48,9 +49,18 @@ VP9 透明动画。全部打包会超出插件 32 MiB 的解压上限，因此�
 资产名必须是 `{插件ID}_{版本}.zip`，否则 AiCode 插件商店按索引查找时会报「未找到插件资产」。
 只推送代码而不发 Release，商店不会提示更新。
 
+## 云取网盘
+
+协议层参考 [jiayuxuan123/YunGet](https://github.com/jiayuxuan123/YunGet) 的 Go 实现，
+用 TypeScript 独立重写（未复制其源码），支持夸克、UC、迅雷、123、115、139、光鸭、蓝奏云、
+蓝奏优享版与百度共 10 家网盘的分享解析、个人网盘浏览、上传与下载。因此该插件自身沿用上游的 AGPL-3.0。
+
+登录方式按平台区分：123 支持账号密码，迅雷与光鸭支持短信验证码，其余粘贴 Cookie 或令牌
+（这些都基于「网页登录取 Cookie」的路径，插件内无法代理浏览器登录）。
+
 ## 许可
 
-MIT。
+MIT（`yunget/` 除外，见上）。
 
 - 桌宠美术与动画素材来自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)。
 - 桌宠插件内的音乐搜索与账号登录，接口约定参考自 [umr-xiaomai/kgka_Music_hl](https://github.com/umr-xiaomai/kgka_Music_hl)，
