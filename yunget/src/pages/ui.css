@@ -38,6 +38,50 @@ h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.01em; }
   border: 1px solid rgba(120, 120, 120, 0.14); padding: 16px 18px; margin-bottom: 16px;
 }
 .card-block h2 { margin: 0 0 14px; font-size: 0.94rem; }
+.clip-hint { border-color: var(--aicode-primary, #4a5bd6); border-style: dashed; }
+.hint.warn { opacity: 1; color: #a8761c; }
+
+/* 每平台线程覆盖：名字、建议上限、输入框排成一行，窄屏自动换行。 */
+.thread-list { margin: 12px 0 0; border-top: 1px solid rgba(120, 120, 120, 0.12); }
+.thread-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 0; border-bottom: 1px solid rgba(120, 120, 120, 0.08);
+}
+.thread-name { flex: 1 1 96px; font-size: 0.82rem; }
+.thread-input { flex: 0 0 76px; width: 76px; padding: 6px 8px; font-size: 0.8rem; }
+
+/* 引擎选择：卡片式，标题与说明分开——原生下拉放不下长说明。 */
+.engine-picker { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.engine-option {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 13px; border-radius: 10px; cursor: pointer;
+  border: 1px solid rgba(120, 120, 120, 0.22);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.engine-option.active {
+  border-color: var(--aicode-primary, #4a5bd6);
+  background: rgba(74, 91, 214, 0.06);
+}
+.engine-option.disabled { opacity: 0.45; cursor: default; }
+.engine-option input { margin: 3px 0 0; flex: 0 0 auto; accent-color: var(--aicode-primary, #4a5bd6); }
+.engine-option-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.engine-option-title { font-size: 0.86rem; display: flex; align-items: center; gap: 6px; }
+.engine-option-desc { font-size: 0.72rem; opacity: 0.6; line-height: 1.5; }
+.engine-tag {
+  font-size: 0.66rem; padding: 1px 6px; border-radius: 999px;
+  background: var(--aicode-primary, #4a5bd6); color: #fff;
+}
+.engine-missing { flex: 0 0 auto; font-size: 0.7rem; color: #c44a3e; align-self: center; }
+
+/* 安装引导：默认收起，避免设置页一眼全是命令。 */
+.install-guide { margin: 10px 0 0; }
+.install-guide summary {
+  font-size: 0.8rem; cursor: pointer; opacity: 0.75; padding: 6px 0;
+}
+.install-guide summary:hover { opacity: 1; }
+.guide-body { padding: 6px 0 0; }
+.guide-title { margin: 12px 0 4px; font-size: 0.8rem; font-weight: 600; }
+.guide-body code { font-size: 0.75rem; }
 .row { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
 .row .k { min-width: 76px; text-transform: none; letter-spacing: 0; font-size: 0.78rem; }
 code {
@@ -55,6 +99,12 @@ pre.log { white-space: pre-wrap; word-break: break-word; max-height: 260px; }
   padding: 8px 12px; font-size: 0.76rem; border-radius: 9px;
   border: 1px solid rgba(120, 120, 120, 0.3); background: transparent; color: inherit; cursor: pointer;
 }
+/* 删除类按钮用暖色描边，和普通操作区分开。 */
+.mini.danger {
+  border-color: rgba(196, 74, 62, 0.5);
+  color: #c44a3e;
+}
+.mini[disabled].danger { opacity: 0.4; }
 .hint { margin: 8px 0 0; font-size: 0.78rem; opacity: 0.65; line-height: 1.6; }
 .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
 .field label { font-size: 0.78rem; opacity: 0.7; }
@@ -98,9 +148,84 @@ pre.log { white-space: pre-wrap; word-break: break-word; max-height: 260px; }
   border-top: 1px solid rgba(120, 120, 120, 0.12);
 }
 .file-row:first-child { border-top: none; }
+
+/*
+ * 左滑显示删除。
+ *
+ * 行本身不裁切，删除按钮固定贴在行尾、默认被行主体盖住；
+ * 展开时只把主体往左推，按钮就露出来。
+ *
+ * 注意 `.file-row` 自带 display:flex，这里必须改回 block，
+ * 否则主体会成为 flex 项、按内容宽度收缩，右侧会一直露出删除按钮。
+ * padding 也要移到主体上，删除按钮才能盖满整个行高。
+ */
+.swipe-row {
+  display: block;
+  padding: 0;
+  position: relative;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.swipe-row .file-row-body {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%;
+  padding: 11px 0;
+  /* 只有主体参与横滑，删除按钮不能跟着跑 */
+  transition: transform 0.18s ease;
+  transform: translateX(0);
+  position: relative; z-index: 1;
+  /* 必须不透明，否则没左滑就能透过它看到下面的删除按钮。 */
+  background: var(--aicode-surface, #fff);
+}
+/*
+ * 滑出距离比按钮宽 6px，留一线空隙：
+ * 否则滑到底时「下载」按钮会紧贴着删除按钮，视觉上挤成一团。
+ */
+.swipe-row.swiped .file-row-body { transform: translateX(-70px); }
+
+/*
+ * 左滑露出的删除按钮。
+ *
+ * 不再用铺满整行高度的纯红方块：那样既没有圆角、与卡片的 12px 圆角不协调，
+ * 也缺少可点的反馈。改成内缩的圆角块：图标在上、文字在下，
+ * 与行之间留出空隙，看起来是一块独立可点的按钮而不是一块背景。
+ */
+.swipe-delete {
+  position: absolute; top: 8px; right: 8px; bottom: 8px; width: 56px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 0; font-size: 0.7rem; line-height: 1; letter-spacing: 0.02em;
+  color: #fff;
+  border: none; border-radius: 10px;
+  cursor: pointer;
+  background: var(--aicode-error, #c62828);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  transition: transform 0.08s ease, filter 0.15s ease;
+}
+.swipe-delete svg { width: 16px; height: 16px; display: block; }
+/* 按下去要看得出来，否则手机会让人觉得没反应。 */
+.swipe-delete:active { transform: scale(0.94); filter: brightness(0.92); }
+.swipe-delete[disabled] { opacity: 0.45; cursor: default; box-shadow: none; }
+.swipe-delete[disabled]:active { transform: none; }
+
+/* 文件名尾部的小改名按钮：默认淡化，不喧宾夺主。 */
+.rename-icon {
+  flex: 0 0 auto; margin-left: 4px; padding: 0 4px;
+  font-size: 0.8rem; line-height: 1.4; opacity: 0.35;
+  background: transparent; border: none; border-radius: 4px;
+  color: inherit; cursor: pointer;
+}
+.rename-icon:hover { opacity: 0.85; }
+.rename-icon[disabled] { opacity: 0.15; cursor: default; }
+
+/* 文件夹整行可点：给一点视觉暗示，但仍保持与文件行同高的紧凑度。 */
+.file-main.tappable { cursor: pointer; }
+.file-main.tappable .file-name { text-decoration: none; }
 .file-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .file-name { font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 文件名与改名图标同行：图标紧跟名字尾部，不靠行尾。 */
+.file-name-row { display: flex; align-items: center; min-width: 0; gap: 2px; }
 .file-meta { font-size: 0.72rem; opacity: 0.55; }
+.file-meta.warn-text { opacity: 1; color: #a8761c; }
 .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
 .tab {
   padding: 8px 14px; font-size: 0.82rem; border-radius: 999px; cursor: pointer;
@@ -143,8 +268,7 @@ pre.log { white-space: pre-wrap; word-break: break-word; max-height: 260px; }
 }
 
 /* 文件行的多选框：与「打开/下载」按钮左边缘对齐。 */
-.pick,
-.pick-placeholder {
+.pick {
   flex: 0 0 auto;
   width: 20px;
   display: inline-flex;

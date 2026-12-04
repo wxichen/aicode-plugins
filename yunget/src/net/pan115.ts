@@ -8,11 +8,11 @@
 
 import { request, parseJson, mergeCookies } from './http';
 import { UA_CHROME } from './user-agents';
-import { buildQuery } from '../core/format';
+import { buildQuery, sleep } from '../core/format';
 import { encode115, decode115 } from './crypto115';
 import { postFormFile } from './exec';
 import { PluginError } from '../core/errors';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const WEB_API = 'https://webapi.115.com';
 const PRO_API = 'https://proapi.115.com';
@@ -169,6 +169,138 @@ export class Pan115Client {
     if (json?.state === true) return;
     const errno = String(json?.errno ?? json?.error ?? '');
     throw new PluginError('PAN_ERROR', `115 ${action}失败${errno ? `（${errno} ${hint(errno)}）` : ''}`);
+  }
+
+  // ---------- 写操作 ----------
+
+  /** 新建文件夹：pid=父目录，cname=名字；返回新目录 cid。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const json = await this.postForm(
+      `${this.webBase}/files/add`,
+      { pid: parentId || '0', cname: name },
+      'https://115.com/'
+    );
+    this.checkState(json, '创建文件夹');
+    const cid = String(json?.cid ?? json?.data?.cid ?? '');
+    if (!cid) throw new PluginError('PAN_ERROR', '115 未返回新建目录的 id');
+    return cid;
+  }
+
+  /** 重命名：方括号里嵌真实 id 的重复字段也要发，平台按它匹配。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.ensureLogin();
+    const json = await this.postForm(
+      `${this.webBase}/files/batch_rename`,
+      { fid: itemId, file_name: newName, [`files_new_name[${itemId}]`]: newName },
+      'https://115.com/'
+    );
+    this.checkState(json, '重命名');
+  }
+
+  /** 移动：fid 用下标形式传；返回 move_proid 时要等进度到 100。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    const form: Record<string, string> = { pid: destParentId || '0' };
+    itemIds.forEach((id, index) => {
+      form[`fid[${index}]`] = id;
+    });
+    const json = await this.postForm(`${this.webBase}/files/move`, form, 'https://115.com/');
+    this.checkState(json, '移动');
+
+    const proid = String(json?.move_proid ?? json?.data?.move_proid ?? '');
+    // 没有 move_proid 说明已同步完成，不是失败。
+    if (!proid) return;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await sleep(400);
+      const progress = await this.getJson(
+        `${this.webBase}/files/move_progress?move_proid=${encodeURIComponent(proid)}`
+      );
+      if (progress?.state !== true || !progress?.data) return;
+      const percent = Number(progress.data.percent ?? 0);
+      const count = Number(progress.data.count ?? 0);
+      if (percent >= 100 || count <= 0) return;
+    }
+  }
+
+  /** 删除：进回收站。800007 是「需二次确认」，原样重发一次即可。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const form: Record<string, string> = { pid: items[0]?.parentId || '0', ignore_warn: '1' };
+    items.forEach((item, index) => {
+      form[`fid[${index}]`] = item.id;
+    });
+    const url = `${this.webBase}/rb/delete`;
+    const json = await this.postForm(url, form, 'https://115.com/');
+    if (String(json?.errno ?? '') === '800007') {
+      const retry = await this.postForm(url, form, 'https://115.com/');
+      this.checkState(retry, '删除');
+      return;
+    }
+    this.checkState(json, '删除');
+  }
+
+  /**
+   * 创建分享：先建分享拿 share_code，再单独设有效期。
+   * 有效期档位只有 -1/1/3/5/7/15，没有 30 天，所以要向最近的档位取整。
+   */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    const userId = this.uid.split('_')[0] ?? '';
+    const fileIds = items.map((item) => item.id).join(',');
+
+    // 建分享前先声明已阅协议；失败不阻断，平台对此宽容。
+    await this.postForm(
+      `${this.webBase}/user/allow_protocol`,
+      { action: 'pubshare' },
+      'https://115.com/'
+    ).catch(() => null);
+
+    const json = await this.postForm(
+      `${this.webBase}/share/send`,
+      { user_id: userId, file_ids: fileIds, ignore_warn: '1' },
+      'https://115.com/'
+    );
+    this.checkState(json, '创建分享');
+    const data = json?.data ?? json;
+    const shareCode = String(data?.share_code ?? '');
+    if (!shareCode) throw new PluginError('PAN_ERROR', '115 未返回分享编号');
+
+    const days = options.expireDays ?? 0;
+    const slot = days > 0 ? [1, 3, 5, 7, 15].find((value) => value >= days) ?? 15 : -1;
+    await this.postForm(
+      `${this.webBase}/share/updateshare`,
+      { share_code: shareCode, share_duration: String(slot) },
+      'https://115.com/'
+    ).catch(() => null);
+
+    return {
+      shareId: shareCode,
+      url: String(data?.share_url ?? `https://115.com/s/${shareCode}`),
+      passcode: String(data?.receive_code ?? data?.sys_receive_code ?? '')
+    };
+  }
+
+  /** 转存别人分享。不返回新文件 id，只能重新列目录确认。 */
+  async transfer(
+    shareId: string,
+    password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const json = await this.postForm(
+      `${this.webBase}/share/receive`,
+      {
+        share_code: shareId,
+        receive_code: password || '',
+        file_id: items[0].id,
+        cid: targetParentId || '0'
+      },
+      'https://115.com/'
+    );
+    this.checkState(json, '转存');
   }
 
   /** 校验登录态并取昵称：GET my.115.com/?ct=ajax&ac=nav。 */

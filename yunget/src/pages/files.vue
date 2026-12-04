@@ -36,6 +36,17 @@
 
     <p v-if="errorLine" class="hint err">{{ errorLine }}</p>
 
+    <section v-if="clipHint" class="card-block clip-hint">
+      <div class="row" style="margin: 0">
+        <div class="file-main">
+          <span class="file-name">剪贴板里有{{ clipHint.platformName }}分享链接</span>
+          <span class="file-meta">{{ clipHint.url }}</span>
+        </div>
+        <button class="mini" :disabled="busy" @click="useClipboardLink">用这个链接</button>
+        <button class="mini" :disabled="busy" @click="dismissClipHint">忽略</button>
+      </div>
+    </section>
+
     <section v-if="tab === 'share'" class="card-block">
       <h2>解析分享</h2>
       <div class="field">
@@ -48,6 +59,7 @@
       </div>
       <section class="actions" style="margin: 10px 0 0">
         <button class="btn primary" :disabled="busy" @click="resolveShare">解析并列文件</button>
+        <button class="mini" :disabled="busy" @click="readClipboard(false)">读剪贴板</button>
       </section>
     </section>
 
@@ -58,6 +70,20 @@
         <button class="mini" :disabled="busy" @click="load">搜索 / 刷新</button>
       </div>
 
+      <div v-if="ops.mkdir && !shareContext" class="row" style="margin: 0 0 10px">
+        <input
+          v-model="newFolderInput"
+          class="text-input"
+          style="flex: 1 1 140px"
+          type="text"
+          placeholder="新建文件夹名称"
+          @keyup.enter="createFolder"
+        />
+        <button class="mini" :disabled="busy || !newFolderInput.trim()" @click="createFolder">
+          新建文件夹
+        </button>
+      </div>
+
       <div v-if="downloadable.length > 0" class="row" style="margin: 0 0 10px">
         <button class="mini" :disabled="busy" @click="toggleSelectAll">
           {{ allSelected ? '取消全选' : '全选' }}
@@ -66,26 +92,97 @@
         <button class="mini" :disabled="busy || selectedCount === 0" @click="downloadSelected">
           下载选中
         </button>
+        <button
+          v-if="ops.delete && !shareContext"
+          class="mini danger"
+          :disabled="busy || selectedCount === 0"
+          @click="deleteSelected"
+        >
+          删除选中
+        </button>
       </div>
 
       <div v-if="files.length === 0" class="empty">{{ busy ? '加载中…' : '这里没有文件' }}</div>
       <div v-else class="file-list">
-        <div v-for="item in files" :key="item.id + item.name" class="file-row">
-          <label v-if="!item.isDir" class="pick">
-            <input
-              type="checkbox"
-              :checked="selected.has(item.id)"
+        <div
+          v-for="item in files"
+          :key="item.id + item.name"
+          class="file-row swipe-row"
+          :class="{ swiped: swipedKey === itemKey(item) }"
+          @touchstart.passive="onTouchStart"
+          @touchend="onTouchEnd(item, $event)"
+        >
+          <div class="file-row-body">
+            <label class="pick" @click.stop>
+              <input
+                type="checkbox"
+                :checked="selected.has(item.id)"
+                :disabled="busy"
+                @change="toggleSelect(item)"
+              />
+            </label>
+            <div
+              class="file-main"
+              :class="{ tappable: item.isDir && !renamingKey }"
+              @click="onRowClick(item)"
+            >
+              <template v-if="renamingKey === itemKey(item)">
+                <input
+                  v-model="renameInput"
+                  class="text-input"
+                  style="width: 100%"
+                  type="text"
+                  @click.stop
+                  @keyup.enter="commitRename(item)"
+                  @keyup.esc="cancelRename"
+                />
+              </template>
+              <template v-else>
+                <span class="file-name-row">
+                  <span class="file-name">{{ item.isDir ? '📁' : '📄' }} {{ item.name }}</span>
+                  <button
+                    v-if="ops.rename && !shareContext"
+                    class="rename-icon"
+                    :disabled="busy"
+                    title="改名"
+                    @click.stop="startRename(item)"
+                  >
+                    ✎
+                  </button>
+                </span>
+                <span class="file-meta">{{ item.isDir ? '文件夹' : item.sizeText }}</span>
+              </template>
+            </div>
+            <template v-if="renamingKey === itemKey(item)">
+              <button class="mini" :disabled="busy" @click.stop="commitRename(item)">确定</button>
+              <button class="mini" :disabled="busy" @click.stop="cancelRename">取消</button>
+            </template>
+            <button
+              v-else-if="!item.isDir"
+              class="mini"
               :disabled="busy"
-              @change="toggleSelect(item)"
-            />
-          </label>
-          <span v-else class="pick-placeholder"></span>
-          <div class="file-main">
-            <span class="file-name">{{ item.isDir ? '📁' : '📄' }} {{ item.name }}</span>
-            <span class="file-meta">{{ item.isDir ? '文件夹' : item.sizeText }}</span>
+              @click.stop="download(item)"
+            >
+              下载
+            </button>
           </div>
-          <button v-if="item.isDir" class="mini" :disabled="busy" @click="openFolder(item)">打开</button>
-          <button v-else class="mini" :disabled="busy" @click="download(item)">下载</button>
+
+          <button
+            v-if="ops.delete && !shareContext && renamingKey !== itemKey(item)"
+            class="swipe-delete"
+            :disabled="busy"
+            title="删除"
+            @click.stop="deleteOne(item)"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18" />
+              <path d="M8 6V4h8v2" />
+              <path d="M19 6l-1 14H6L5 6" />
+              <path d="M10 11v5M14 11v5" />
+            </svg>
+            <span>删除</span>
+          </button>
         </div>
       </div>
     </section>
@@ -96,6 +193,18 @@
         <button class="mini" :disabled="busy" @click="refreshJobs">刷新</button>
         <button class="mini" :disabled="busy" @click="clearJobs">清空已完成</button>
       </div>
+      <p v-if="engine" class="hint" :class="{ warn: engine.suggestAria2 }">
+        <template v-if="engine.error">
+          下载引擎：{{ engine.label }}。{{ engine.error }}，请先装好 curl 或 aria2c。
+        </template>
+        <template v-else-if="engine.suggestAria2">
+          下载引擎：{{ engine.label }}。执行环境里没有 aria2c，大文件会慢很多；
+          装上 aria2c 后重新打开本页即可自动启用多线程。
+        </template>
+        <template v-else>
+          下载引擎：{{ engine.label }}。
+        </template>
+      </p>
       <div v-if="jobs.length === 0" class="empty">还没有下载任务</div>
       <div v-else class="file-list">
         <div v-for="job in jobs" :key="job.id" class="file-row" style="flex-direction: column; align-items: stretch">
@@ -106,9 +215,21 @@
                 {{ stateText(job.state) }} · {{ formatSize(job.received) }}
                 <template v-if="job.total > 0"> / {{ formatSize(job.total) }}</template>
                 <template v-if="job.speed > 0"> · {{ formatSize(job.speed) }}/s</template>
+                <template v-if="job.engine"> · {{ job.engine }}</template>
+                <template v-if="job.connections"> · {{ job.connections }} 连接</template>
+              </span>
+              <span v-if="job.queuedReason" class="file-meta warn-text">
+                排队中：{{ job.queuedReason }}
               </span>
             </div>
-            <button v-if="job.state === 'downloading'" class="mini" :disabled="busy" @click="cancel(job.id)">取消</button>
+            <button
+              v-if="job.state === 'downloading' || job.state === 'queued'"
+              class="mini"
+              :disabled="busy"
+              @click="cancel(job.id)"
+            >
+              取消
+            </button>
           </div>
           <div v-if="job.state === 'downloading'" class="progress" style="margin-top: 8px">
             <div class="bar"><i :style="{ width: progressOf(job) + '%' }"></i></div>
@@ -125,6 +246,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { parentIdOf, parentPathOf } from './nav';
+import { applySwipe, swipeDirection } from './swipe';
 
 type Platform =
   | 'quark'
@@ -144,6 +267,13 @@ interface PlatformStatus {
   loggedIn: boolean;
   label: string;
   modes: { cookie: boolean; password: boolean; sms: boolean };
+}
+
+interface EngineStatus {
+  engine: 'aria2' | 'curl';
+  label: string;
+  suggestAria2: boolean;
+  error: string;
 }
 
 interface FileItem {
@@ -169,6 +299,10 @@ interface Job {
   speed: number;
   error: string;
   targetPath: string;
+  engine?: string;
+  connections?: number;
+  /** 排队原因：并发预算不足时为非空。 */
+  queuedReason?: string;
 }
 
 const api = (window as unknown as { aicode: any }).aicode;
@@ -192,6 +326,35 @@ const busy = ref(false);
 const errorLine = ref('');
 const toastText = ref('');
 const toastVisible = ref(false);
+/** 剪贴板里识别到的分享链接；用户点「用这个链接」才真正去解析。 */
+const clipHint = ref<{
+  platform: Platform;
+  platformName: string;
+  shareId: string;
+  password: string;
+  url: string;
+} | null>(null);
+/** 当前执行环境的下载引擎，显示在下载任务页。 */
+const engine = ref<EngineStatus | null>(null);
+/** 当前平台支持哪些写操作；不支持的不显示按钮，避免点了才报错。 */
+const ops = ref({
+  mkdir: false,
+  rename: false,
+  delete: false,
+  move: false,
+  share: false,
+  transfer: false
+});
+const newFolderInput = ref('');
+/** 正在改名的条目（`id` + 名称的复合键），null 表示没在改名。 */
+const renamingKey = ref<string | null>(null);
+const renameInput = ref('');
+/** 当前左滑露出删除按钮的条目；同一时刻只允许一个。 */
+const swipedKey = ref<string | null>(null);
+/** 一次触摸的起点，用来区分「点了一下」还是「左滑」。 */
+let touchStartX = 0;
+let touchStartY = 0;
+let touchMoved = false;
 
 const platformName = computed(
   () => platforms.value.find((item) => item.platform === platform.value)?.name ?? platform.value
@@ -202,9 +365,12 @@ const loggedIn = computed(
 const currentPath = computed(() => breadcrumb.value.map((item) => item.name).join(' / '));
 /** 当前列表里可下载的文件（文件夹不进多选）。 */
 const downloadable = computed(() => files.value.filter((item) => !item.isDir));
+/** 选中集合覆盖文件与文件夹：下载只用其中的文件，删除两者都能选。 */
+const selectedItems = computed(() => files.value.filter((item) => selected.value.has(item.id)));
+const selectedFiles = computed(() => selectedItems.value.filter((item) => !item.isDir));
 const selectedCount = computed(() => selected.value.size);
 const allSelected = computed(
-  () => downloadable.value.length > 0 && selected.value.size === downloadable.value.length
+  () => files.value.length > 0 && selected.value.size === files.value.length
 );
 const activeJobs = computed(() => jobs.value.filter((job) => job.state === 'downloading').length);
 const badgeText = computed(() => {
@@ -251,11 +417,26 @@ function stateText(state: Job['state']): string {
 }
 
 async function refreshStatus(): Promise<void> {
-  const status = (await api.invoke('ui.status', {})) as { platforms: PlatformStatus[] };
+  const status = (await api.invoke('ui.status', {})) as {
+    platforms: PlatformStatus[];
+    engine?: EngineStatus;
+  };
   platforms.value = status.platforms;
+  if (status.engine) engine.value = status.engine;
   const first = status.platforms.find((item) => item.loggedIn);
   if (first && !status.platforms.find((item) => item.platform === platform.value)?.loggedIn) {
     platform.value = first.platform;
+  }
+  await refreshOps();
+}
+
+/** 先问平台支持哪些写操作，再决定按钮显不显示。 */
+async function refreshOps(): Promise<void> {
+  try {
+    ops.value = (await api.invoke('ui.ops', { platform: platform.value })) as typeof ops.value;
+  } catch {
+    // 取不到就一律隐藏，宁少不错。
+    ops.value = { mkdir: false, rename: false, delete: false, move: false, share: false, transfer: false };
   }
 }
 
@@ -299,8 +480,197 @@ async function switchPlatform(next: Platform): Promise<void> {
   breadcrumb.value = [];
   keywordInput.value = '';
   files.value = [];
+  newFolderInput.value = '';
+  cancelRename();
   clearSelection();
+  await refreshOps();
   if (tab.value === 'drive') await load();
+}
+
+/** 列表项的复合键：不同层的条目可能同名，不能只用 name。 */
+function itemKey(item: FileItem): string {
+  return `${item.id}\u0000${item.name}`;
+}
+
+/**
+ * 点击行主体的行为。
+ *
+ * 文件夹点击即进入（不再单设「打开」按钮）；文件不下发操作，
+ * 因为下载要明确点按钮，避免浏览时误触。
+ * 有引左滑展开时，第一次点击只负责收起。
+ */
+function onRowClick(item: FileItem): void {
+  // 滑动不算点击，否则左滑会把目录打开。
+  if (touchMoved) {
+    touchMoved = false;
+    return;
+  }
+  if (swipedKey.value === itemKey(item)) {
+    swipedKey.value = null;
+    return;
+  }
+  if (swipedKey.value) {
+    swipedKey.value = null;
+    return;
+  }
+  if (item.isDir && !renamingKey.value) {
+    void openFolder(item);
+  }
+}
+
+/** 点左滑行以外的位置时收起展开态。 */
+function onDocumentClick(event: MouseEvent): void {
+  if (!swipedKey.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('.swipe-row')) return;
+  swipedKey.value = null;
+}
+
+/** 记录触摸起点，用于区分点击与滑动。 */
+function onTouchStart(event: TouchEvent): void {
+  const point = event.touches[0];
+  if (!point) return;
+  touchStartX = point.clientX;
+  touchStartY = point.clientY;
+  touchMoved = false;
+}
+
+/**
+ * 左滑展开删除按钮。
+ *
+ * 方向判定交给 swipe.ts 的纯函数，这里只负责同步状态。
+ */
+function onTouchEnd(item: FileItem, event: TouchEvent): void {
+  const point = event.changedTouches[0];
+  if (!point) return;
+  const dx = point.clientX - touchStartX;
+  const dy = point.clientY - touchStartY;
+  const direction = swipeDirection(dx, dy);
+  if (direction === 'none') return;
+
+  // 手势发生了，后续的 click 不能再当作点击。
+  touchMoved = true;
+  const next = applySwipe({ swiped: swipedKey.value }, itemKey(item), direction);
+  swipedKey.value = next.swiped;
+}
+
+/** 新建文件夹。成功后清空输入并刷新目录。 */
+async function createFolder(): Promise<void> {
+  const name = newFolderInput.value.trim();
+  if (!name) {
+    toast('先填写文件夹名');
+    return;
+  }
+  busy.value = true;
+  errorLine.value = '';
+  try {
+    await api.invoke('ui.mkdir', {
+      platform: platform.value,
+      parentId: parentId.value || undefined,
+      name
+    });
+    newFolderInput.value = '';
+    toast(`已新建「${name}」`);
+    await load();
+  } catch (error) {
+    errorLine.value = message(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function startRename(item: FileItem): void {
+  renamingKey.value = itemKey(item);
+  renameInput.value = item.name;
+  // 改名时收起左滑，避免两个状态叠在一起。
+  swipedKey.value = null;
+}
+
+function cancelRename(): void {
+  renamingKey.value = null;
+  renameInput.value = '';
+}
+
+async function commitRename(item: FileItem): Promise<void> {
+  const next = renameInput.value.trim();
+  if (!next) {
+    toast('名字不能为空');
+    return;
+  }
+  if (next === item.name) {
+    cancelRename();
+    return;
+  }
+  busy.value = true;
+  errorLine.value = '';
+  try {
+    await api.invoke('ui.rename', {
+      platform: platform.value,
+      id: item.id,
+      name: item.name,
+      isDir: item.isDir,
+      path: item.path || undefined,
+      newName: next
+    });
+    cancelRename();
+    toast(`已改名为「${next}」`);
+    await load();
+  } catch (error) {
+    errorLine.value = message(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/**
+ * 删除确认。
+ *
+ * 删除不可逆（多数平台只是进回收站，但不该依赖能恢复），
+ * 所以不论单个还是批量都先弹框，并复述条目名与数量。
+ */
+function confirmDelete(items: FileItem[]): boolean {
+  if (items.length === 0) return false;
+  const names = items.map((item) => `· ${item.name}${item.isDir ? '（文件夹）' : ''}`).join('\n');
+  const body =
+    items.length === 1
+      ? `确定删除这个条目吗？\n\n${names}`
+      : `确定删除这 ${items.length} 个条目吗？\n\n${names}`;
+  return window.confirm(body);
+}
+
+async function deleteItems(items: FileItem[]): Promise<void> {
+  if (!confirmDelete(items)) return;
+  busy.value = true;
+  errorLine.value = '';
+  try {
+    const result = (await api.invoke('ui.delete', {
+      platform: platform.value,
+      items: items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        size: item.size,
+        isDir: item.isDir,
+        path: item.path || undefined
+      }))
+    })) as { deleted: number };
+    toast(`已删除 ${result.deleted} 个条目`);
+    clearSelection();
+    await load();
+  } catch (error) {
+    errorLine.value = message(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function deleteOne(item: FileItem): void {
+  // 删除完把左滑状态收起，否则刷新后新条目会继承旧的展开态。
+  swipedKey.value = null;
+  void deleteItems([item]);
+}
+
+function deleteSelected(): void {
+  void deleteItems(selectedItems.value);
 }
 
 async function openFolder(item: FileItem): Promise<void> {
@@ -358,11 +728,9 @@ async function goUp(): Promise<void> {
     return;
   }
   if (platform.value === 'baidu') {
-    const path = parentId.value;
-    const cut = path.replace(/\/+$/, '').lastIndexOf('/');
-    parentId.value = cut <= 0 ? '/' : path.slice(0, cut);
+    parentId.value = parentPathOf(parentId.value);
   } else {
-    parentId.value = '0';
+    parentId.value = parentIdOf(breadcrumb.value);
   }
   breadcrumb.value = breadcrumb.value.slice(0, -1);
   clearSelection();
@@ -433,7 +801,8 @@ async function download(item: FileItem): Promise<void> {
  * 而且某个文件失败不应该中断其余文件。最后统一汇报成功与失败数量。
  */
 async function downloadSelected(): Promise<void> {
-  const targets = downloadable.value.filter((item) => selected.value.has(item.id));
+  // 只下载选中项里的文件；文件夹需要先打开。
+  const targets = selectedFiles.value;
   if (targets.length === 0) {
     toast('先勾选要下载的文件');
     return;
@@ -475,7 +844,8 @@ function toggleSelectAll(): void {
     clearSelection();
     return;
   }
-  selected.value = new Set(downloadable.value.map((item) => item.id));
+  // 全选覆盖文件与文件夹，下载时自动只取文件。
+  selected.value = new Set(files.value.map((item) => item.id));
 }
 
 async function refreshJobs(): Promise<void> {
@@ -512,15 +882,80 @@ async function clearJobs(): Promise<void> {
   }
 }
 
+/**
+ * 读剪贴板并识别分享链接。
+ * `silent` 为 true 时（页面打开自动读）读不到就静默，不弹提示；
+ * 用户主动点按钮时则要给一句反馈，否则看起来像没反应。
+ */
+async function readClipboard(silent: boolean): Promise<void> {
+  let raw = '';
+  try {
+    const result = (await api.clipboard.read()) as { text?: string };
+    raw = typeof result?.text === 'string' ? result.text : '';
+  } catch {
+    // 没有剪贴板权限或读不到内容：自动路径静默，手动路径告知。
+    if (!silent) toast('读不到剪贴板内容');
+    return;
+  }
+  if (!raw.trim()) {
+    if (!silent) toast('剪贴板是空的');
+    return;
+  }
+
+  try {
+    const detected = (await api.invoke('ui.detectLink', { text: raw })) as {
+      matched: boolean;
+      platform?: Platform;
+      platformName?: string;
+      shareId?: string;
+      password?: string;
+      url?: string;
+    };
+    if (!detected.matched) {
+      if (!silent) toast('剪贴板里没有支持的分享链接');
+      return;
+    }
+    clipHint.value = {
+      platform: detected.platform!,
+      platformName: detected.platformName ?? '',
+      shareId: detected.shareId ?? '',
+      password: detected.password ?? '',
+      url: detected.url ?? ''
+    };
+  } catch (error) {
+    if (!silent) toast('识别失败：' + message(error));
+  }
+}
+
+/** 把剪贴板识别到的链接填进输入框，留在「分享链接」页让用户确认后再解析。 */
+function useClipboardLink(): void {
+  const hint = clipHint.value;
+  if (!hint) return;
+  tab.value = 'share';
+  linkInput.value = hint.password ? `${hint.url}\n提取码: ${hint.password}` : hint.url;
+  passwordInput.value = hint.password;
+  dismissClipHint();
+  toast('已填入，确认后点解析');
+}
+
+function dismissClipHint(): void {
+  clipHint.value = null;
+}
+
 let timer = 0;
 onMounted(async () => {
   await refreshStatus();
   await refreshJobs();
+  // 打开页面时读一次剪贴板，只做本地链接识别，不自动发起解析。
+  void readClipboard(true);
+  // 点列表以外的区域收起左滑，否则删除按钮会一直露着。
+  document.addEventListener('click', onDocumentClick);
   timer = window.setInterval(() => {
     if (tab.value === 'jobs') void refreshJobs();
   }, 2000);
 });
 onUnmounted(() => {
   if (timer) window.clearInterval(timer);
+  document.removeEventListener('click', onDocumentClick);
 });
 </script>

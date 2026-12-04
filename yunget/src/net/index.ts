@@ -11,7 +11,8 @@ import { LanzouClient } from './lanzou';
 import { ILanzouClient } from './ilanzou';
 import { PluginError } from '../core/errors';
 import { PLATFORM_LABEL, type Platform } from '../core/link';
-import type { Account, DriveItem, DownloadTarget, SmsChallenge } from './types';
+import type { Account, DriveItem, DownloadTarget, DriveOp, ShareOptions, ShareResult, SmsChallenge } from './types';
+import { opSupport } from './capabilities';
 
 export interface UploadResult {
   fileId?: string;
@@ -38,6 +39,19 @@ export interface PlatformClient {
     onProgress?: (sent: number) => void,
     signal?: AbortSignal
   ): Promise<UploadResult>;
+
+  /** 以下为写操作，按 capabilities.ts 的支持矩阵实现；未实现的方法不会出现。 */
+  mkdir?(parentId: string, name: string): Promise<string>;
+  rename?(itemId: string, newName: string): Promise<void>;
+  move?(itemIds: string[], destParentId: string): Promise<void>;
+  remove?(items: DriveItem[]): Promise<void>;
+  createShare?(items: DriveItem[], options: ShareOptions): Promise<ShareResult>;
+  transfer?(
+    shareId: string,
+    password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void>;
 }
 
 export interface ResolvedAccount {
@@ -180,4 +194,28 @@ export function requireAccount(accounts: Account[], platform: Platform): Account
     throw new PluginError('NO_ACCOUNT', `还没有登录${displayName(platform)}账号，请先在网盘设置页添加`);
   }
   return account;
+}
+
+/**
+ * 写操作入口的能力检查。
+ *
+ * 能力表与客户端实际实现两道检查放在一处，工具层就不必逐家判断，
+ * 也不会出现「能力表说支持但客户端没写」这种静默失败。
+ */
+export function ensureOp(platform: Platform, op: DriveOp, client: PlatformClient): void {
+  const support = opSupport(platform, op);
+  if (!support.supported) {
+    throw new PluginError(
+      'UNSUPPORTED',
+      `${displayName(platform)}${support.reason ? `不支持该操作：${support.reason}` : '不支持该操作'}`
+    );
+  }
+  if (typeof (client as unknown as Record<string, unknown>)[opOf(op)] !== 'function') {
+    throw new PluginError('UNSUPPORTED', `${displayName(platform)}的${op}实现缺失`);
+  }
+}
+
+/** 写操作名与客户端方法名的对应关系。 */
+function opOf(op: DriveOp): string {
+  return op === 'delete' ? 'remove' : op === 'share' ? 'createShare' : op;
 }

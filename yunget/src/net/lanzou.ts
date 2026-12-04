@@ -10,11 +10,11 @@ import { request, type HttpResponse } from './http';
 import { UA_CHROME } from './user-agents';
 import { buildQuery, sleep } from '../core/format';
 import { PluginError } from '../core/errors';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const PC_HOST = 'https://pc.woozooo.com';
-const MYDISK_URL = `${PC_HOST}/mydisk.php`;
-const MYDISK_FILES_URL = `${PC_HOST}/mydisk.php?item=files&action=index`;
+const MYDISK_PATH = '/mydisk.php';
+const MYDISK_FILES_PATH = '/mydisk.php?item=files&action=index';
 const ROOT_FOLDER_ID = '-1';
 const MAX_REDIRECTS = 8;
 
@@ -204,9 +204,24 @@ export class LanzouClient {
   private readonly jar = new CookieJar();
   /** 每个 host 只允许过一�� acw_sc__v2 挑战。 */
   private readonly challenged = new Set<string>();
+  /** 仅测试用：把 PC 站点指向替身服务。 */
+  private pcHost = PC_HOST;
 
   constructor(credential: string) {
     this.cookie = credential;
+  }
+
+  /** @internal 仅测试使用。 */
+  __setHost(host: string): void {
+    this.pcHost = host;
+  }
+
+  private get mydiskUrl(): string {
+    return `${this.pcHost}${MYDISK_PATH}`;
+  }
+
+  private get mydiskFilesUrl(): string {
+    return `${this.pcHost}${MYDISK_FILES_PATH}`;
   }
 
   get updatedCredential(): string {
@@ -221,7 +236,7 @@ export class LanzouClient {
     if (!this.hasLogin()) {
       throw new PluginError('NO_ACCOUNT', '请先在设置页填写蓝奏云 Cookie（需含 ylogin 与 phpdisk_info）');
     }
-    // 把账号 Cookie 灌进 pc.woozooo.com 的 jar，后续请求统一从 jar 取。
+    // 把账号 Cookie 灌进单主机 jar，后续请求统一从 jar 取。
     for (const part of this.cookie.split(';')) {
       const trimmed = part.trim();
       const eq = trimmed.indexOf('=');
@@ -485,12 +500,12 @@ export class LanzouClient {
 
   /** uid / vei 每次现抓，它们与会话绑定。 */
   private async fetchUidVei(): Promise<{ uid: string; vei: string }> {
-    const response = await request(MYDISK_FILES_URL, {
+    const response = await request(this.mydiskFilesUrl, {
       headers: {
         Cookie: this.jar.header('pc.woozooo.com') || this.cookie,
         'User-Agent': UA_CHROME,
-        Referer: MYDISK_URL,
-        Origin: PC_HOST
+        Referer: this.mydiskUrl,
+        Origin: this.pcHost
       }
     });
     this.jar.absorb('pc.woozooo.com', response.setCookies);
@@ -509,14 +524,14 @@ export class LanzouClient {
     form: Record<string, string | number>,
     allowEnd = false
   ): Promise<any> {
-    const response = await request(`${PC_HOST}/doupload.php?${buildQuery({ uid, vei })}`, {
+    const response = await request(`${this.pcHost}/doupload.php?${buildQuery({ uid, vei })}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Cookie: this.jar.header('pc.woozooo.com') || this.cookie,
         'User-Agent': UA_CHROME,
-        Referer: MYDISK_URL,
-        Origin: PC_HOST,
+        Referer: this.mydiskUrl,
+        Origin: this.pcHost,
         'X-Requested-With': 'XMLHttpRequest'
       },
       body: buildQuery(form)
@@ -767,16 +782,109 @@ export class LanzouClient {
 
   /** 个人盘取链的前置：task=22 建一个带密码的分享。 */
   private async createShareLink(itemId: string): Promise<{ url: string; password: string }> {
+    const result = await this.createShare(
+      [{ id: itemId, name: '', size: 0, isDir: false }],
+      {}
+    );
+    return { url: result.url, password: result.passcode };
+  }
+
+  // ---------- 写操作 ----------
+
+  /** @internal 仅测试使用。 */
+  __shareFromInfo(info: any, pathKey: string): { url: string; passcode: string } {
+    return this.shareFromInfo(info, pathKey);
+  }
+
+  /** 从分享接口的 info 对象解出链接与提取码。onof 为 "0" 时提取码不可信。 */
+  private shareFromInfo(info: any, pathKey: string): { url: string; passcode: string } {
+    const path = String(info?.[pathKey] ?? '');
+    if (!path) throw new PluginError('PAN_ERROR', '蓝奏未返回分享链接');
+    const onof = String(info?.onof ?? '').trim();
+    const pwdEnabled = !('onof' in (info ?? {})) || (onof !== '0' && onof.toLowerCase() !== 'false');
+    const passcode = pwdEnabled ? String(info?.pwd ?? '') : '';
+    const host = String(info?.is_newd ?? '');
+    if (path.includes('://')) return { url: path, passcode };
+    const base = host.includes('://') ? host : `https://${host || 'pan.lanzoui.com'}`;
+    const url = path.startsWith('/')
+      ? `${base.replace(/\/+$/, '')}${path}`
+      : `${base.replace(/\/+$/, '')}/${path}`;
+    return { url, passcode };
+  }
+
+  /** 新建文件夹：task=2，新目录 id 在 text 字段且是纯数字。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
     const { uid, vei } = await this.fetchUidVei();
-    const json = await this.doupload(uid, vei, { task: 22, file_id: itemId.replace(/^f:/, '') });
-    const info = json?.info ?? {};
-    const raw = String(info.is_newd ?? '');
-    const path = String(info.f_id ?? '');
-    const password = String(info.pwd ?? '');
-    if (!path) throw new PluginError('PAN_ERROR', '蓝奏未能创建下载分享');
-    const base = raw.includes('://') ? raw : `https://${raw || 'www.lanzoux.com'}`;
-    const url = path.startsWith('/') ? `${base.replace(/\/+$/, '')}${path}` : `${base.replace(/\/+$/, '')}/${path}`;
-    return { url, password };
+    const json = await this.doupload(uid, vei, {
+      task: 2,
+      parent_id: parentId || '-1',
+      folder_name: name,
+      folder_description: ''
+    });
+    const id = String(json?.text ?? '').trim();
+    if (!/^\d+$/.test(id)) {
+      throw new PluginError('PAN_ERROR', '蓝奏未返回新文件夹信息');
+    }
+    return id;
+  }
+
+  /** 重命名：文件 task=46，文件夹 task=4。 */
+  async rename(itemId: string, newName: string, isDir = false): Promise<void> {
+    this.ensureLogin();
+    const { uid, vei } = await this.fetchUidVei();
+    if (isDir) {
+      await this.doupload(uid, vei, {
+        task: 4,
+        folder_id: itemId,
+        folder_name: newName,
+        folder_description: ''
+      });
+      return;
+    }
+    await this.doupload(uid, vei, { task: 46, file_id: itemId, file_name: newName, type: 2 });
+  }
+
+  /** 移动：只有文件版本（task=20），文件夹平台不支持。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    const { uid, vei } = await this.fetchUidVei();
+    for (const itemId of itemIds) {
+      await this.doupload(uid, vei, { task: 20, folder_id: destParentId || '-1', file_id: itemId });
+    }
+  }
+
+  /** 删除：文件 task=6，文件夹 task=3，都只能逐个删。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const { uid, vei } = await this.fetchUidVei();
+    for (const item of items) {
+      if (item.isDir) {
+        await this.doupload(uid, vei, { task: 3, folder_id: item.id });
+      } else {
+        await this.doupload(uid, vei, { task: 6, file_id: item.id });
+      }
+    }
+  }
+
+  /**
+   * 创建分享：文件 task=22，文件夹 task=18（字段名仍叫 file_id）。
+   * 蓝奏的提取码与有效期全由服务端决定，传入的参数不生效。
+   */
+  async createShare(items: DriveItem[], _options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要分享的条目');
+    const { uid, vei } = await this.fetchUidVei();
+    const item = items[0];
+    const isFolder = item.isDir || items.length > 1;
+    const json = await this.doupload(uid, vei, {
+      task: isFolder ? 18 : 22,
+      file_id: item.id.replace(/^f:/, '')
+    });
+    const info = json?.info;
+    if (!info) throw new PluginError('PAN_ERROR', '蓝奏未返回分享信息');
+    const parsed = this.shareFromInfo(info, isFolder ? 'new_url' : 'f_id');
+    return { shareId: parsed.url, url: parsed.url, passcode: parsed.passcode };
   }
 
   async upload(
@@ -794,7 +902,7 @@ export class LanzouClient {
     const { postFormFile } = await import('./exec');
     const response = await postFormFile(
       source,
-      `${PC_HOST}/html5up.php?${buildQuery({ uid, vei })}`,
+      `${this.pcHost}/html5up.php?${buildQuery({ uid, vei })}`,
       [
         ['task', '1'],
         ['vie', '2'],

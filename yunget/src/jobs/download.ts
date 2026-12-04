@@ -11,7 +11,9 @@ import { PluginError } from '../core/errors';
 import { sleep } from '../core/format';
 import type { DownloadTarget } from '../net/types';
 import { PLATFORM_LABEL, type Platform } from '../core/link';
-import { engineLabel, probeEngine } from './engine';
+import { engineLabel, resolveEngine, type EngineChoice } from './engine';
+import { ARIA2_MAX_PER_SERVER, DEFAULT_THREADS, resolveThreads, safeCapOf, type ThreadSettings } from './threads';
+import { admit, canAddTask, groupBudget, type RunningTask } from './backpressure';
 
 export type JobState = 'queued' | 'downloading' | 'done' | 'failed' | 'cancelled';
 
@@ -35,11 +37,36 @@ export interface DownloadJob {
   headers: Record<string, string>;
   /** 本次任务实际使用的引擎，展示用。 */
   engine?: string;
+  /** 本次任务实际使用的连接数，展示用。 */
+  connections?: number;
+  /** 连接数是怎么定下来的，便于解释「为什么是这个数」。 */
+  connectionSource?: string;
   /** 是否为 HLS 任务。 */
   hls?: boolean;
+  /** 背压分组：同一账号归一组，用于共享并发预算。 */
+  group?: string;
+  /** 排队原因，仅在 state=queued 时有意义。 */
+  queuedReason?: string;
 }
 
 const jobs = new Map<string, DownloadJob>();
+
+/**
+ * 排队任务的启动参数。
+ *
+ * 排队的任务并没有真正开始，需要把参数存下来，等预算释放后再启动。
+ * 存内存而不落盘：进程重启后排队任务本来就不应该自动续跑（用户没看到它开始过）。
+ */
+interface PendingStart {
+  platform: string;
+  name: string;
+  size: number;
+  target: DownloadTarget;
+  dir: string;
+  threads: ThreadSettings;
+  engineChoice: EngineChoice;
+}
+const pending = new Map<string, PendingStart>();
 
 /**
  * 没设置下载目录时的兜底。
@@ -102,6 +129,17 @@ export function listJobs(): DownloadJob[] {
   return [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).map(publicJob);
 }
 
+/** 正在占用并发预算的任务。 */
+function runningTasks(): RunningTask[] {
+  return [...jobs.values()]
+    .filter((job) => job.state === 'downloading' && job.group)
+    .map((job) => ({
+      jobId: job.id,
+      group: job.group!,
+      connections: job.connections ?? 1
+    }));
+}
+
 function prune(): void {
   const finished = [...jobs.values()]
     .filter((job) => job.state === 'done' || job.state === 'failed' || job.state === 'cancelled')
@@ -124,19 +162,28 @@ async function ensureDir(path: string): Promise<void> {
  *
  * @param target 取链结果；`headers` 会逐条变成 curl 的 `-H`。
  * @param dir 目标目录；文件最终落到 `<dir>/<name>`。
+ * @param threads 并发设置；省略时用默认值。
+ * @param engineChoice 引擎选择；省略时自动挑。
+ * @param reuseJobId 复用已有任务（排队任务被拉起时用），保证用户看到的 id 不变。
  */
 export async function startDownload(
   platform: string,
   name: string,
   size: number,
   target: DownloadTarget,
-  dir: string
+  dir: string,
+  threads: ThreadSettings = { globalThreads: DEFAULT_THREADS },
+  engineChoice: EngineChoice = 'auto',
+  reuseJobId?: string
 ): Promise<DownloadJob> {
   const targetDir = await resolveDownloadDir(dir);
-  const id = jobId();
+  const id = reuseJobId ?? jobId();
   const safeName = name.replace(/[/\\]/g, '_') || `download_${Date.now()}`;
   const targetPath = `${targetDir.replace(/\/+$/, '')}/${safeName}`;
   const tempPath = `${targetPath}.part`;
+
+  // 复用时沿用原任务的时间与名字，不要让它看起来像一个新任务。
+  const existing = reuseJobId ? jobs.get(reuseJobId) : undefined;
 
   const job: DownloadJob = {
     id,
@@ -150,13 +197,54 @@ export async function startDownload(
     received: 0,
     speed: 0,
     error: '',
-    createdAt: Date.now(),
+    // 复用排队任务时保留原创建时间，否则排序会把它当成新任务插到最前。
+    createdAt: existing?.createdAt ?? Date.now(),
     finishedAt: 0,
     tabId: '',
-    headers: target.headers
+    headers: target.headers,
+    // 同平台的下载共享一个并发预算，避免多任务叠加触发风控。
+    group: platform
   };
   jobs.set(id, job);
   emit('jobs.changed', { id, state: job.state });
+
+  // 选引擎：用户指定优先，但 gopeed 不支持请求头，需要头的单会让给 aria2/curl。
+  const resolved = await resolveEngine({ choice: engineChoice, headers: target.headers }).catch(
+    () => null
+  );
+  if (!resolved) {
+    throw new PluginError('NO_ENGINE', '执行环境里没有可用的下载工具（aria2c / gopeed / curl）');
+  }
+  if (resolved.skipped) log(resolved.skipped);
+
+  const plan = resolveThreads({
+    platform: platform as Platform,
+    settings: threads,
+    url: target.url,
+    engine: resolved.engine
+  });
+
+  // 背压：同一平台的所有活动任务共享一份并发预算。
+  const running = runningTasks().filter((task) => task.jobId !== id);
+  if (!canAddTask(running, job.group!)) {
+    // 不要把任务丢掉：排队等前面的完成，而非直接报错。
+    job.state = 'queued';
+    job.queuedReason = `${platform} 同时下载的任务已达上限，排队等待`;
+    pending.set(id, { platform, name, size, target, dir, threads, engineChoice });
+    log(`任务 ${id} 排队：${job.queuedReason}`);
+    return publicJob(job);
+  }
+  const budget = groupBudget(safeCapOf(platform as Platform), ARIA2_MAX_PER_SERVER);
+  const admission = admit({ desired: plan.connections, budget, running, group: job.group! });
+  if (admission.granted === 0) {
+    // 预算不足时排队，而不是降低并发硬跑。
+    job.state = 'queued';
+    job.queuedReason = admission.reason;
+    pending.set(id, { platform, name, size, target, dir, threads, engineChoice });
+    log(`任务 ${id} 排队：${admission.reason}`);
+    return publicJob(job);
+  }
+  const connections = admission.granted;
 
   await ensureDir(targetPath);
 
@@ -177,66 +265,168 @@ export async function startDownload(
   const configArg = shellPath(configPath);
   const urlArg = shellQuote(target.url);
 
-  // aria2c 能一条命令完成分片并发与断点续传；失败或不可用时回退 curl。
-  const probe = await probeEngine().catch(() => null);
-  if (probe?.engine === 'aria2') {
+  // 命令要交给宿主执行，而宿主对单条命令有长度上限。
+  // 中文文件名每个字符 3 字节，一条 curl 命令里同一个长路径要出现四次，
+  // 再加上带签名的直链，很容易超限（实测报 `command too long`）。
+  // 所以把实际逻辑写进脚本文件，命令行只留 `sh <脚本路径>`。
+  const scriptPath = `${targetDir.replace(/\/+$/, '')}/.yunget-${id}.sh`;
+
+  if (resolved.engine === 'aria2') {
     job.engine = engineLabel('aria2');
+    // 并发已经由背压准入算好，这里直接用。
+    job.connections = connections;
+    job.connectionSource = plan.source;
     // aria2 的 `--header` 每项一个请求头（curl 的 -K 格式它读不懂）。
     const ariaHeaders = Object.entries(target.headers)
       .filter(([key]) => !/^content-length$/i.test(key))
       .map(([key, value]) => `--header ${shellQuote(`${key}: ${value}`)}`)
       .join(' ');
-    const ariaCommand =
-      `set -e; ` +
-      // 单任务 16 连接、分片 16 路；--continue=true 复用已有 .part。
+    // 脚本里用变量代替重复的长路径，脚本自身也可能很长，但不走命令行。
+    const script =
+      `set -e\n` +
+      `T=${tempArg}\n` +
+      `Y=${targetArg}\n` +
+      `C=${configArg}\n` +
+      `U=${urlArg}\n` +
+      `# 单任务 X 连接、分片 X 路；--continue=true 复用已有 .part。\n` +
       `aria2c -q --allow-overwrite=true --auto-file-renaming=false --continue=true ` +
-      `--max-connection-per-server=16 --split=16 --min-split-size=1M ` +
+      `--max-connection-per-server=${connections} --split=${connections} --min-split-size=1M ` +
       `${ariaHeaders} ` +
-      `--dir=${shellQuote(targetDir)} --out=${shellQuote(safeName)} ${urlArg} || { ` +
-      // aria2 失败时退回 curl；它写到 .part，回退分支要自己 mv 到目标名，
-      // 否则后面的检查会找不到目标文件、把成功的下载判成失败。
-      `code=$?; rm -f ${tempArg}; ` +
-      `curl -L --fail --retry 2 --retry-delay 1 -K ${configArg} -o ${tempArg} ${urlArg}; ` +
-      `[ -s ${tempArg} ] || { rm -f ${tempArg} ${configArg}; exit 1; }; ` +
-      `mv -f ${tempArg} ${targetArg}; ` +
-      `}; ` +
-      `[ -s ${targetArg} ] || { rm -f ${configArg}; echo "下载结果为空"; exit 1; }; rm -f ${configArg}`;
+      `--dir=${shellQuote(targetDir)} --out=${shellQuote(safeName)} "$U" || {\n` +
+      `  # aria2 失败时退回 curl；它写到 .part，回退分支要自己 mv 到目标名，\n` +
+      `  # 否则后面的检查会找不到目标文件、把成功的下载判成失败。\n` +
+      `  rm -f "$T"\n` +
+      `  curl -L --fail --retry 2 --retry-delay 1 -K "$C" -o "$T" "$U"\n` +
+      `  [ -s "$T" ] || { rm -f "$T" "$C"; exit 1; }\n` +
+      `  mv -f "$T" "$Y"\n` +
+      `}\n` +
+      `[ -s "$Y" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
+      `rm -f "$C" "$0"\n`;
 
-    const started = await hostCall<{ tabId: string }>('host.terminal.run', {
-      command: ariaCommand,
-      title: `下载 ${safeName}`
-    });
-    job.tabId = started.tabId;
-    job.state = 'downloading';
+    await runScript(job, scriptPath, script);
     void monitor(job);
     prune();
     return publicJob(job);
   }
-  job.engine = engineLabel(probe?.engine ?? 'curl');
-  const command =
-    `set -e; ` +
-    `curl -L --fail --retry 2 --retry-delay 1 -C - -K ${configArg} -o ${tempArg} ${urlArg} || { ` +
-    `code=$?; ` +
-    `if [ "$code" -eq 33 ] || [ "$code" -eq 36 ]; then ` +
-    `rm -f ${tempArg}; ` +
-    `curl -L --fail --retry 2 --retry-delay 1 -K ${configArg} -o ${tempArg} ${urlArg}; ` +
-    `else ` +
-    `rm -f ${tempArg} ${configArg}; exit "$code"; ` +
-    `fi; }; ` +
-    `[ -s ${tempArg} ] || { rm -f ${tempArg} ${configArg}; echo "下载结果为空"; exit 1; }; ` +
-    `mv -f ${tempArg} ${targetArg}; ` +
-    `rm -f ${configArg}`;
 
-  const started = await hostCall<{ tabId: string }>('host.terminal.run', {
-    command,
-    title: `下载 ${safeName}`
-  });
-  job.tabId = started.tabId;
-  job.state = 'downloading';
+  if (resolved.engine === 'gopeed') {
+    job.engine = engineLabel('gopeed');
+    // gopeed 分支的并发也用准入结果，它已受平台安全上限与背压约束。
+    job.connections = connections;
+    job.connectionSource = plan.source;
+    // gopeed 自己决定输出文件名（取 URL 最后一段），所以先下到临时目录再改名。
+    // 它没有 -o 参数，也没法指定请求头——能走到这里说明这单不需要头。
+    const stageDir = `${targetDir.replace(/\/+$/, '')}/.yunget-gopeed-${id}`;
+    const script =
+      `set -e\n` +
+      `T=${tempArg}\n` +
+      `Y=${targetArg}\n` +
+      `S=${shellPath(stageDir)}\n` +
+      `U=${urlArg}\n` +
+      `mkdir -p "$S"\n` +
+      `# 重要：gopeed 即使在 404/连接拒绝/500 时退出码也是 0，\n` +
+      `# 只看退出码会把失败当成功。必须以下完的文件为准。\n` +
+      `gopeed -C ${connections} -D "$S" "$U" >/dev/null 2>&1 || true\n` +
+      `F=$(find "$S" -type f -size +0c | head -n 1)\n` +
+      `if [ -n "$F" ]; then\n` +
+      `  mv -f "$F" "$Y"\n` +
+      `else\n` +
+      `  # 没拿到任何字节：换 curl 再试一次（仅当这单不需要请求头）。\n` +
+      `  rm -rf "$S"\n` +
+      `  curl -L --fail --retry 2 --retry-delay 1 -o "$T" "$U"\n` +
+      `  [ -s "$T" ] || { rm -rf "$T" "$C"; echo "下载结果为空"; exit 1; }\n` +
+      `  mv -f "$T" "$Y"\n` +
+      `fi\n` +
+      `rm -rf "$S"\n` +
+      `[ -s "$Y" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
+      `rm -f "$C" "$0"\n`;
 
+    await runScript(job, scriptPath, script);
+    void monitor(job);
+    prune();
+    return publicJob(job);
+  }
+
+  job.engine = engineLabel('curl');
+  // curl 分支不并发，明确记下 1 条，避免界面把「设置值」误当生效值。
+  job.connections = 1;
+  job.connectionSource = 'curl-single';
+  const script =
+    `set -e\n` +
+    `T=${tempArg}\n` +
+    `Y=${targetArg}\n` +
+    `C=${configArg}\n` +
+    `U=${urlArg}\n` +
+    `curl -L --fail --retry 2 --retry-delay 1 -C - -K "$C" -o "$T" "$U" || {\n` +
+    `  code=$?\n` +
+    `  if [ "$code" -eq 33 ] || [ "$code" -eq 36 ]; then\n` +
+    `    rm -f "$T"\n` +
+    `    curl -L --fail --retry 2 --retry-delay 1 -K "$C" -o "$T" "$U"\n` +
+    `  else\n` +
+    `    rm -f "$T" "$C"; exit "$code"\n` +
+    `  fi\n` +
+    `}\n` +
+    `[ -s "$T" ] || { rm -f "$T" "$C"; echo "下载结果为空"; exit 1; }\n` +
+    `mv -f "$T" "$Y"\n` +
+    `rm -f "$C" "$0"\n`;
+
+  await runScript(job, scriptPath, script);
   void monitor(job);
   prune();
   return publicJob(job);
+}
+
+/**
+ * 把脚本写到执行环境再执行。
+ *
+ * 命令行只保留 `sh <脚本路径>`，长度与文件名、直链长度无关。
+ * 脚本自己负责清理（末尾 `rm -f "$0"`）。
+ */
+async function runScript(job: DownloadJob, scriptPath: string, script: string): Promise<void> {
+  await hostCall('host.fs.write', { path: scriptPath, content: script });
+  const started = await hostCall<{ tabId: string }>('host.terminal.run', {
+    command: `sh ${shellPath(scriptPath)}`,
+    title: `下载 ${job.name}`
+  });
+  job.tabId = started.tabId;
+  job.state = 'downloading';
+}
+
+/**
+ * 有任务结束时，把腾出的并发预算让给同组排队的任务。
+ *
+ * 按创建时间先到先得，一次只试一个：启动会重新走一遍准入，
+ * 若预算仍不够，后面更小的任务也不应该插队（那会让行为不可预测）。
+ */
+async function pumpQueue(group: string | undefined): Promise<void> {
+  if (!group) return;
+  const waiting = [...jobs.values()]
+    .filter((job) => job.state === 'queued' && job.group === group && pending.has(job.id))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  if (waiting.length === 0) return;
+
+  const next = waiting[0];
+  const saved = pending.get(next.id);
+  if (!saved) return;
+
+  pending.delete(next.id);
+  try {
+    // 复用同一个 jobId：用户在列表里看到的是同一个任务从「排队」变成「下载中」，
+    // 而不是旧任务消失、多出一个新任务。
+    await startDownload(
+      saved.platform,
+      saved.name,
+      saved.size,
+      saved.target,
+      saved.dir,
+      saved.threads,
+      saved.engineChoice,
+      next.id
+    );
+  } catch (error) {
+    // 重试失败不要静默把任务弄丢，留一条记录让用户知道。
+    log(`排队任务重新启动失败：${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** 按 `.part` 体积推进度，按终端状态判定结束。 */
@@ -289,6 +479,7 @@ async function monitor(job: DownloadJob): Promise<void> {
       job.finishedAt = Date.now();
       job.speed = 0;
       emit('jobs.changed', { id: job.id, state: job.state });
+      void pumpQueue(job.group);
       return;
     }
 
@@ -316,6 +507,8 @@ async function monitor(job: DownloadJob): Promise<void> {
       job.finishedAt = Date.now();
     }
     emit('jobs.changed', { id: job.id, state: job.state });
+    // 任务结束，把腾出的并发预算让给排队的同组任务。
+    void pumpQueue(job.group);
     return;
   }
 }
@@ -332,6 +525,7 @@ export async function cancelJob(id: string): Promise<DownloadJob> {
     // 进程可能已经自行结束。
   }
   emit('jobs.changed', { id, state: job.state });
+  void pumpQueue(job.group);
   return publicJob(job);
 }
 
@@ -348,12 +542,27 @@ export async function clearFinished(): Promise<number> {
 }
 
 export function jobSummary(): Record<string, number> {
-  const summary = { total: 0, downloading: 0, done: 0, failed: 0 };
+  const summary = { total: 0, downloading: 0, queued: 0, done: 0, failed: 0 };
   for (const job of jobs.values()) {
     summary.total += 1;
-    if (job.state === 'downloading' || job.state === 'queued') summary.downloading += 1;
+    // 排队与实际下载分开统计：背压下排队是正常态，不该当成在跑。
+    if (job.state === 'downloading') summary.downloading += 1;
+    else if (job.state === 'queued') summary.queued += 1;
     else if (job.state === 'done') summary.done += 1;
     else if (job.state === 'failed' || job.state === 'cancelled') summary.failed += 1;
   }
   return summary;
+}
+
+/** 当前正在占用并发预算的分组，供页面与 AI 解释为什么排队。 */
+export function groupUsage(): Array<{ group: string; connections: number; tasks: number }> {
+  const map = new Map<string, { connections: number; tasks: number }>();
+  for (const job of jobs.values()) {
+    if (job.state !== 'downloading' || !job.group) continue;
+    const entry = map.get(job.group) ?? { connections: 0, tasks: 0 };
+    entry.connections += job.connections ?? 1;
+    entry.tasks += 1;
+    map.set(job.group, entry);
+  }
+  return [...map.entries()].map(([group, value]) => ({ group, ...value }));
 }

@@ -1,13 +1,13 @@
 {
   "name": "aicode-plugin-yunget",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.6.0",
   "description": "AiCode 网盘插件 wxichen.yunget",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
-    "test": "node test/build-bundle.mjs && node test/build-proto.mjs && node test/run.cjs && node test/e2e.cjs && node test/crypto115.mjs"
+    "test": "node test/build-bundle.mjs && node test/build-proto.mjs && node test/run.cjs && node test/e2e.cjs && node test/crypto115.mjs && node test/env.cjs"
   },
   "devDependencies": {
     "@jieapi/plugin-sdk": "^0.1.0",

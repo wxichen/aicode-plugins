@@ -48,3 +48,30 @@ export interface SmsChallenge {
   message: string;
   createdAt: number;
 }
+
+/** 网盘写操作。页面与 AI 工具共用同一套名字。 */
+export type DriveOp = 'mkdir' | 'rename' | 'move' | 'delete' | 'share' | 'transfer' | 'copy';
+
+/** 创建分享的参数。各平台取值域不同，由客户端自己映射。 */
+export interface ShareOptions {
+  /** 分享标题，留空由平台决定。 */
+  title?: string;
+  /** 提取码；留空表示不要提取码。 */
+  passcode?: string;
+  /** 有效期天数：1 / 7 / 30，0 表示永久。 */
+  expireDays?: number;
+}
+
+export interface ShareResult {
+  shareId: string;
+  /** 可直接发给别人的链接。 */
+  url: string;
+  passcode: string;
+}
+
+/** 转存别人分享时需要的上下文。 */
+export interface ShareRef {
+  shareId: string;
+  password: string;
+}
+

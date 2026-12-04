@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "quark",
+        "uc",
+        "xunlei",
+        "pan123",
+        "pan115",
+        "c139",
+        "guangya",
+        "lanzou",
+        "ilanzou",
+        "baidu"
+      ],
+      "description": "网盘平台：quark 夸克、uc UC、xunlei 迅雷、pan123 123 网盘、pan115 115 网盘、c139 139 网盘、guangya 光鸭云盘、lanzou 蓝奏云、ilanzou 蓝奏优享版、baidu 百度网盘。"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "父目录 id；百度用绝对路径。省略时创建在根目录。"
+    },
+    "name": {
+      "type": "string",
+      "description": "新文件夹名称。"
+    }
+  },
+  "required": [
+    "platform",
+    "name"
+  ],
+  "additionalProperties": false
+}

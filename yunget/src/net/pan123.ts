@@ -12,7 +12,7 @@ import { hashFile } from '../core/files';
 import { sendRange } from './exec';
 import { s3Multipart } from './s3';
 import { PluginError } from '../core/errors';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const HOST = 'https://yun.123pan.cn';
 const SIGN_TABLE = 'adefghlmyijnopkqrstubcvwsz';
@@ -495,6 +495,264 @@ export class Pan123Client {
       return '';
     }
   }
+
+  // ---------- 写操作 ----------
+
+  private requireLogin(): void {
+    if (!this.token) throw new PluginError('NO_ACCOUNT', '请先在设置页填写 123 网盘令牌');
+  }
+
+  private async post(apiPath: string, body: Record<string, unknown>, action: string): Promise<any> {
+    const response = await request(`${this.host}${apiPath}`, {
+      method: 'POST',
+      headers: { ...this.headers(apiPath), 'Content-Type': 'application/json;charset=UTF-8' },
+      body: JSON.stringify(body)
+    });
+    return this.ensureOk(parseJson(response, '123 网盘'), action);
+  }
+
+  /** 新建文件夹：123 没有独立建目录端点，复用上传预创建的 `type=1`。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.requireLogin();
+    const data = await this.post(
+      '/b/api/file/upload_request',
+      {
+        driveId: 0,
+        parentFileId: Number.parseInt(parentId || '0', 10) || 0,
+        fileName: name,
+        size: 0,
+        type: 1,
+        etag: '',
+        duplicate: 1,
+        NotReuse: true,
+        RequestSource: null
+      },
+      '创建文件夹'
+    );
+    return String(data?.Info?.FileId ?? data?.FileId ?? data?.fileId ?? '');
+  }
+
+  /** 重命名。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.requireLogin();
+    await this.post(
+      '/b/api/file/rename',
+      {
+        driveId: 0,
+        fileId: Number.parseInt(itemId, 10) || 0,
+        fileName: newName,
+        duplicate: 1,
+        event: 'fileRename',
+        operatePlace: 'right',
+        RequestSource: null
+      },
+      '重命名'
+    );
+  }
+
+  /** 移动。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.requireLogin();
+    await this.post(
+      '/b/api/file/mod_pid',
+      {
+        fileIdList: itemIds.map((id) => ({ FileId: Number.parseInt(id, 10) || 0 })),
+        parentFileId: Number.parseInt(destParentId || '0', 10) || 0,
+        event: 'fileMove',
+        operatePlace: 1,
+        RequestSource: null
+      },
+      '移动'
+    );
+  }
+
+  /**
+   * 删除：进回收站而不是直接抹除。
+   * `fileTrashInfoList` 每项要求完整的文件元数据，缺 S3KeyFlag/Etag 会被拒。
+   */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.requireLogin();
+    await this.post(
+      '/b/api/file/trash',
+      {
+        driveId: 0,
+        fileTrashInfoList: items.map((item) => {
+          const [s3KeyFlag, etag] = (item.token ?? '').split('|');
+          return {
+            FileId: Number.parseInt(item.id, 10) || 0,
+            FileName: item.name,
+            Type: item.isDir ? 1 : 0,
+            Size: item.size,
+            S3KeyFlag: s3KeyFlag ?? '',
+            Etag: etag ?? ''
+          };
+        }),
+        operation: true,
+        event: 'intoRecycle',
+        operatePlace: 1,
+        safeBox: false
+      },
+      '删除'
+    );
+  }
+
+  /**
+   * 创建分享。`expiration` 是 ISO 绝对时间，不是天数。
+   * 单个文件时 `fileIdList` 是标量，多个时才是数组——平台两种形态都见过，按数量区分。
+   */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.requireLogin();
+    const days = options.expireDays ?? 0;
+    const expiration = days > 0 ? isoAt(days) : '2099-12-12T08:00:00+08:00';
+    const passcode = options.passcode ?? '';
+    const itemIds = items.map((item) => item.id);
+    const numeric = itemIds.map((id) => Number.parseInt(id, 10) || 0);
+    const data = await this.post(
+      '/b/api/share/create',
+      {
+        driveId: 0,
+        expiration,
+        fileIdList: numeric.length === 1 ? numeric[0] : numeric,
+        shareName: options.title || '分享文件',
+        event: 'shareCreate',
+        fileNum: itemIds.length,
+        shareModality: 4,
+        trafficLimitSwitch: 1,
+        trafficLimit: 0,
+        trafficSwitch: 1,
+        fillPwdSwitch: 0,
+        ...(passcode ? { sharePwd: passcode } : {})
+      },
+      '创建分享'
+    );
+    const shareKey = String(data?.ShareKey ?? '');
+    if (!shareKey) throw new PluginError('PAN_ERROR', '123 网盘未返回 ShareKey');
+    const list = data?.shareLinkList?.list?.[0] ?? data?.shareLinkList?.standBy ?? '';
+    return {
+      shareId: shareKey,
+      url: String(list) || `https://www.123pan.com/s/${shareKey}`,
+      passcode
+    };
+  }
+
+  /**
+   * 转存分享到自己网盘。
+   *
+   * 走的是 mshare 子域的 copy/save：子域数字取自条目 S3KeyFlag 的 `-` 前缀，
+   * 不是分享码，也不走本客户端的 auth-key 签名体系。语义是分享转存，不是网盘内复制。
+   */
+  async transfer(
+    shareId: string,
+    password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.requireLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const hostOf = (id: string) => {
+      const s3KeyFlag = id.split('|')[0] ?? '';
+      const sub = s3KeyFlag.split('-')[0] ?? '';
+      if (!sub) {
+        throw new PluginError('PAN_ERROR', '无法识别分享 ID（条目缺少 S3KeyFlag）');
+      }
+      return `https://${sub}.mshare.123pan.cn`;
+    };
+    const host = hostOf(items[0].token ?? '');
+    const toParent = Number.parseInt(targetParentId || '0', 10) || 0;
+    const fileList = items.map((item) => {
+      const [s3KeyFlag, etag, storageNode] = (item.token ?? '').split('|');
+      const fileId = Number.parseInt(item.id, 10) || 0;
+      // 平台同时接受两种大小写，参考实现两套都发，这里保持一致。
+      return {
+        fileID: fileId,
+        fileId,
+        size: item.size,
+        etag: etag ?? '',
+        type: item.isDir ? 1 : 0,
+        parentFileID: toParent,
+        parentFileId: toParent,
+        fileName: item.name,
+        driveID: 0,
+        driveId: 0,
+        s3keyFlag: s3KeyFlag ?? '',
+        S3KeyFlag: s3KeyFlag ?? '',
+        StorageNode: storageNode ?? ''
+      };
+    });
+    const auth = this.token.startsWith('Bearer ') ? this.token : `Bearer ${this.token}`;
+    const savePath = '/b/api/restful/goapi/v1/file/copy/save';
+    const response = await request(`${host}${savePath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: auth,
+        loginuuid: this.deviceUuid,
+        platform: 'web',
+        'Content-Type': 'application/json;charset=UTF-8',
+        'User-Agent': UA_123_DART
+      },
+      body: JSON.stringify({
+        fileList,
+        shareKey: shareId,
+        // 无提取码也必须发空串，不能省略也不能用 null。
+        sharePwd: password || '',
+        currentLevel: 1,
+        superAdmin: null
+      })
+    });
+    const data = this.ensureOk(parseJson(response, '123 网盘'), '转存');
+    const taskId = String(data?.taskID ?? data?.taskId ?? '');
+    if (!taskId) return;
+
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const poll = await request(
+        `${host}/b/api/restful/goapi/v1/file/copy/save/get?taskID=${encodeURIComponent(taskId)}`,
+        {
+          headers: {
+            Authorization: auth,
+            loginuuid: this.deviceUuid,
+            platform: 'web',
+            'User-Agent': UA_123_DART
+          }
+        }
+      );
+      const json = parseJson<any>(poll, '123 网盘');
+      const code = Number(json?.code ?? -1);
+      if (code !== 0) {
+        const message = String(json?.message ?? '');
+        if (message) throw new PluginError('PAN_ERROR', `123 网盘转存失败：${message}`);
+        continue;
+      }
+      const result = json?.data;
+      if (!result) continue;
+      const status = Number(result.status ?? -1);
+      const state = String(result.state ?? '').toLowerCase();
+      const done =
+        result.finished === true ||
+        status === 2 ||
+        status === 3 ||
+        ['success', 'done', '2'].includes(state) ||
+        result.fileId !== undefined ||
+        result.FileId !== undefined ||
+        result.newFileId !== undefined;
+      if (done) return;
+    }
+    throw new PluginError('PAN_ERROR', '123 网盘等待转存完成超时');
+  }
+}
+
+/** 把「从现在起 N 天」写成 123 要求的形式：ISO 绝对时间带 +08:00。 */
+function isoAt(days: number): string {
+  const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const offsetMinutes = -target.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}` +
+    `T${pad(target.getHours())}:${pad(target.getMinutes())}:${pad(target.getSeconds())}` +
+    `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  );
 }
 
 /** 把登录失败翻译成一句可读提示；不透传服务端原文，避免回显账号。 */

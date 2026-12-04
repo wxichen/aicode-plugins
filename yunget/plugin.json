@@ -6,12 +6,12 @@
     "default": "YunGet Netdisk",
     "zh-CN": "云取网盘"
   },
-  "version": "1.4.0",
+  "version": "1.6.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
-    "default": "Give the AI netdisk hands: resolve share links from Quark, UC, Xunlei, 123pan, 115, 139, GuangYa, Lanzou and Baidu, download into the working environment, and upload local files back. SMS-code and password logins included. Protocol layer is an independent TypeScript implementation based on YunGet (AGPL-3.0); UI follows the AiCode plugin design system.",
-    "zh-CN": "让 AI 直接操作网盘：解析夸克、UC、迅雷、123、115、139、光鸭、蓝奏云与百度的分享链接，把文件高速下载到当前环境，也能把本地文件上传回网盘。支持短信验证码与账号密码登录。协议层参考 YunGet（AGPL-3.0）独立用 TypeScript 实现，界面遵循 AiCode 插件设计系统。"
+    "default": "Give the AI netdisk hands: resolve share links from Quark, UC, Xunlei, 123pan, 115, 139, GuangYa, Lanzou and Baidu, download into the working environment, upload local files back, and manage the drive itself - create folders, rename, move, delete, create share links and save other people's shares. SMS-code and password logins included. Protocol layer is an independent TypeScript implementation based on YunGet (AGPL-3.0); UI follows the AiCode plugin design system.",
+    "zh-CN": "让 AI 直接操作网盘：解析夸克、UC、迅雷、123、115、139、光鸭、蓝奏云与百度的分享链接，把文件高速下载到当前环境，把本地文件上传回网盘，还能建文件夹、改名、移动、删除、建分享与转存别人的分享。支持短信验证码与账号密码登录。协议层参考 YunGet（AGPL-3.0）独立用 TypeScript 实现，界面遵循 AiCode 插件设计系统。"
   },
   "license": "AGPL-3.0-only",
   "icon": "assets/icon.png",
@@ -122,6 +122,110 @@
         },
         "inputSchema": "schemas/jobs.input.json",
         "handler": "tools.jobs"
+      },
+      {
+        "id": "mkdir",
+        "title": {
+          "default": "New Folder",
+          "zh-CN": "新建文件夹"
+        },
+        "description": {
+          "default": "Create a folder in the netdisk. Omit parentId to create it at the root. Baidu operates on absolute paths.",
+          "zh-CN": "在网盘里新建一个文件夹。parentId 省略时建在根目录；百度按绝对路径操作。"
+        },
+        "inputSchema": "schemas/mkdir.input.json",
+        "handler": "tools.mkdir"
+      },
+      {
+        "id": "rename",
+        "title": {
+          "default": "Rename",
+          "zh-CN": "重命名"
+        },
+        "description": {
+          "default": "Rename one file or folder. Only one item per call. For Lanzou and Lanzou Pro set isDir correctly, since files and folders use different endpoints.",
+          "zh-CN": "重命名一个文件或文件夹。一次只能改一个；蓝奏云与蓝奏优享要如实填写 isDir，因为文件和文件夹走不同接口。"
+        },
+        "inputSchema": "schemas/rename.input.json",
+        "handler": "tools.rename"
+      },
+      {
+        "id": "move",
+        "title": {
+          "default": "Move Files",
+          "zh-CN": "移动文件"
+        },
+        "description": {
+          "default": "Move files or folders to another directory. Lanzou only supports moving files, not folders.",
+          "zh-CN": "把文件或文件夹移动到另一个目录。蓝奏云只支持移动文件，不支持移动文件夹。"
+        },
+        "inputSchema": "schemas/move.input.json",
+        "handler": "tools.move"
+      },
+      {
+        "id": "delete",
+        "title": {
+          "default": "Delete Files",
+          "zh-CN": "删除文件"
+        },
+        "description": {
+          "default": "Delete files or folders (most platforms move them to the recycle bin). This is destructive: before calling, repeat the item names and count back to the user and get confirmation. Never delete on a guess.",
+          "zh-CN": "删除文件或文件夹（多数平台是移入回收站）。这是破坏性操作：调用前必须先向用户复述要删的条目名称与数量并取得确认，不要凭推测直接删。"
+        },
+        "inputSchema": "schemas/delete.input.json",
+        "handler": "tools.delete"
+      },
+      {
+        "id": "share",
+        "title": {
+          "default": "Create Share Link",
+          "zh-CN": "创建分享"
+        },
+        "description": {
+          "default": "Create a share link for files or folders, optionally with a passcode and expiry. Lanzou Pro has no share creation endpoint.",
+          "zh-CN": "为网盘里的文件或文件夹创建分享链接，可指定提取码与有效期。蓝奏优享没有创建分享的接口。"
+        },
+        "inputSchema": "schemas/share.input.json",
+        "handler": "tools.share"
+      },
+      {
+        "id": "transfer",
+        "title": {
+          "default": "Save Shared Files",
+          "zh-CN": "转存分享"
+        },
+        "description": {
+          "default": "Save files from someone else's share into your own netdisk. Call resolve first to get item ids and tokens, then pass them together with shareId. Lanzou has no transfer endpoint.",
+          "zh-CN": "把别人分享里的文件保存到自己的网盘。先用 resolve 拿到条目的 id 与 token，再连同 shareId 一起传进来。蓝奏云没有转存接口。"
+        },
+        "inputSchema": "schemas/transfer.input.json",
+        "handler": "tools.transfer"
+      },
+      {
+        "id": "copy",
+        "title": {
+          "default": "Copy Files",
+          "zh-CN": "复制文件"
+        },
+        "description": {
+          "default": "Copy files inside the netdisk. Note: none of the 10 supported platforms expose an in-drive copy endpoint, so this returns an unsupported message. Use share plus transfer to make a copy.",
+          "zh-CN": "在网盘内复制文件。注意：当前支持的 10 家平台都没有网盘内复制的接口，调用会返回不支持说明；如需副本可用 share + transfer 组合。"
+        },
+        "inputSchema": "schemas/copy.input.json",
+        "handler": "tools.copy"
+      },
+      {
+        "id": "configure",
+        "title": {
+          "default": "Configure Downloads",
+          "zh-CN": "下载设置"
+        },
+        "description": {
+          "default": "Change the download engine (auto / aria2 / gopeed / curl) and the global concurrency. Note that the gopeed CLI cannot send custom request headers, so netdisk direct links that need Referer/Cookie will skip it automatically. Specifying an engine that is not installed returns an error instead of silently falling back.",
+          "zh-CN": "修改下载引擎（auto / aria2 / gopeed / curl）与全局并发数。注意 gopeed 命令行版不支持自定义请求头，需要 Referer/Cookie 的网盘直链会自动绕开它；指定未安装的引擎会直接报错，不会静默降级。"
+        },
+        "inputSchema": "schemas/configure.input.json",
+        "handler": "tools.configure"
       }
     ],
     "uiEntries": [

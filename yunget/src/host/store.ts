@@ -17,11 +17,20 @@ export interface Settings {
   downloadDir: string;
   /** 上传完成后是否通知。 */
   notifyOnFinish: boolean;
+  /** 全局下载并发，作为各平台的基准值。 */
+  globalThreads: number;
+  /** 按平台覆盖并发；键不存在表示跟随全局值。 */
+  threadsByPlatform: Partial<Record<Platform, number>>;
+  /** 下载引擎选择：auto / aria2 / gopeed / curl。 */
+  downloadEngine: 'auto' | 'aria2' | 'gopeed' | 'curl';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   downloadDir: '',
-  notifyOnFinish: true
+  notifyOnFinish: true,
+  globalThreads: 16,
+  threadsByPlatform: {},
+  downloadEngine: 'auto'
 };
 
 interface StoredAccount extends Omit<Account, 'credential'> {}
@@ -43,6 +52,10 @@ export async function loadConfig(): Promise<ConfigFile> {
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
       accounts: Array.isArray(parsed.accounts) ? parsed.accounts : []
     };
+    // 老配置文件里没有这两个字段；上面已用默认值补齐，但嵌套对象要防 undefined。
+    if (!config.settings.threadsByPlatform || typeof config.settings.threadsByPlatform !== 'object') {
+      config.settings.threadsByPlatform = {};
+    }
   } catch {
     // 首次运行还没有配置文件，用默认值即可。
     config = { settings: { ...DEFAULT_SETTINGS }, accounts: [] };

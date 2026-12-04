@@ -1,0 +1,91 @@
+{
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "quark",
+        "uc",
+        "xunlei",
+        "pan123",
+        "pan115",
+        "c139",
+        "guangya",
+        "lanzou",
+        "ilanzou",
+        "baidu"
+      ],
+      "description": "网盘平台：quark 夸克、uc UC、xunlei 迅雷、pan123 123 网盘、pan115 115 网盘、c139 139 网盘、guangya 光鸭云盘、lanzou 蓝奏云、ilanzou 蓝奏优享版、baidu 百度网盘。"
+    },
+    "items": {
+      "type": "array",
+      "description": "要分享的条目。蓝奏优享不支持创建分享。",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "条目 id，来自 resolve 或 list 的结果。"
+          },
+          "name": {
+            "type": "string",
+            "description": "条目名称，用于展示与提示。"
+          },
+          "isDir": {
+            "type": "boolean",
+            "description": "该条目是否为文件夹。"
+          },
+          "path": {
+            "type": "string",
+            "description": "百度等按路径操作的平台需要绝对路径。"
+          },
+          "token": {
+            "type": "string",
+            "description": "平台返回的附加凭证，原样回传即可。"
+          },
+          "shareId": {
+            "type": "string",
+            "description": "分享场景的分享 id。"
+          },
+          "shareToken": {
+            "type": "string",
+            "description": "分享场景的分享令牌。"
+          },
+          "userId": {
+            "type": "string",
+            "description": "百度分享需要分享者的 uk。"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "id": {
+      "type": "string",
+      "description": "单个条目的 id，可直接代替 items。"
+    },
+    "path": {
+      "type": "string",
+      "description": "百度需要条目的绝对路径。"
+    },
+    "title": {
+      "type": "string",
+      "description": "分享标题，省略时由平台决定。"
+    },
+    "passcode": {
+      "type": "string",
+      "description": "提取码；省略表示不要提取码（百度会自动生成一个 4 位码）。"
+    },
+    "expireDays": {
+      "type": "integer",
+      "description": "有效期天数：0 表示永久，常用 1、7、30。超出平台支持的档位时会就近取整。",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "platform"
+  ],
+  "additionalProperties": false
+}

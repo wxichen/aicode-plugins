@@ -13,7 +13,7 @@ import { guessMime, sleep } from '../core/format';
 import { hashFile } from '../core/files';
 import { s3Multipart } from './s3';
 import { PluginError } from '../core/errors';
-import type { DriveItem, DownloadTarget, SmsChallenge } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult, SmsChallenge } from './types';
 
 const API = 'https://api.guangyapan.com';
 const ACCOUNT = 'https://account.guangyapan.com';
@@ -345,6 +345,141 @@ export class GuangYaClient {
     const url = readUrl(data);
     if (!url) throw new PluginError('PAN_ERROR', '光鸭未返回下载地址');
     return { url, headers, refreshedCredential: this.updatedCredential || undefined };
+  }
+
+  // ---------- 写操作 ----------
+
+  /**
+   * 等待异步任务。
+   * 完成是 status=2 且内部 code=0；status=3 或 status=2 但 code 非 0 都是失败。
+   */
+  private async waitTask(taskId: string, action: string): Promise<void> {
+    if (!taskId) return;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      await sleep(750);
+      const json = await this.call(
+        '/userres/v1/get_task_status',
+        { taskId },
+        this.credential.accessToken
+      );
+      const data = this.checkBusiness(json, `查询${action}进度`);
+      if (!data) continue;
+      const status = Number(data.status ?? 0);
+      const detailCode = Number(data.detail?.code ?? 0);
+      if (status === 2 && detailCode === 0) return;
+      if (status === 3 || (status === 2 && detailCode !== 0)) {
+        throw new PluginError(
+          'PAN_ERROR',
+          `光鸭${action}失败${data.detail?.msg ? `：${data.detail.msg}` : ''}`
+        );
+      }
+    }
+    throw new PluginError('PAN_ERROR', `光鸭等待${action}完成超时`);
+  }
+
+  /** 新建文件夹。根目录 parentId 是空串。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const json = await this.call(
+      '/userres/v1/file/create_dir',
+      { parentId: parentId || '', dirName: name, failIfNameExist: true },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '新建文件夹');
+    const id = String(data?.fileId ?? data?.id ?? '');
+    // resType "1" 表示平台返回的是同名文件，等于没建成目录。
+    if (!id || String(data?.resType ?? '') === '1') {
+      throw new PluginError('PAN_ERROR', '光鸭未创建文件夹，请检查是否存在同名文件');
+    }
+    return id;
+  }
+
+  /** 重命名。文件与文件夹同一个端点。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.ensureLogin();
+    const json = await this.call(
+      '/userres/v1/file/rename',
+      { fileId: itemId, newName },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '重命名');
+    await this.waitTask(String(data?.taskId ?? ''), '重命名');
+  }
+
+  /** 移动。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    const json = await this.call(
+      '/userres/v1/file/move_file',
+      { fileIds: itemIds, parentId: destParentId || '' },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '移动');
+    await this.waitTask(String(data?.taskId ?? ''), '移动');
+  }
+
+  /** 删除。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const json = await this.call(
+      '/userres/v1/file/delete_file',
+      { fileIds: items.map((item) => item.id) },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '删除');
+    await this.waitTask(String(data?.taskId ?? ''), '删除');
+  }
+
+  /** 创建分享。`validateDuration` 0 表示永久；有无提取码靠 `shareType` 区分。 */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    const code = options.passcode ?? '';
+    const json = await this.call(
+      '/userres/v1/share_file',
+      {
+        fileIds: items.map((item) => item.id),
+        title: options.title || '分享文件',
+        validateDuration: Math.min(options.expireDays ?? 0, 30),
+        shareType: code ? 1 : 0,
+        code,
+        autoFillCode: false,
+        trafficLimit: '0',
+        maxRestoreCount: 0,
+        downloadType: 1
+      },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '创建分享');
+    const shareId = String(data?.shareId ?? data?.id ?? '');
+    const url = String(data?.shareUrl ?? '') || (shareId ? `${WEB}/s/${shareId}` : '');
+    if (!url) throw new PluginError('PAN_ERROR', '光鸭未返回分享链接');
+    return { shareId, url, passcode: String(data?.code ?? code) };
+  }
+
+  /**
+   * 转存别人分享。
+   * body 里的 `accessToken` 是分享访问令牌，与 Authorization 的账号令牌不是一回事。
+   */
+  async transfer(
+    _shareId: string,
+    password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const shareToken = String(items[0].shareToken ?? items[0].token ?? password ?? '');
+    const json = await this.call(
+      '/userres/v1/restore_share',
+      {
+        accessToken: shareToken,
+        fileIds: items.map((item) => item.id),
+        parentId: targetParentId || ''
+      },
+      this.credential.accessToken
+    );
+    const data = this.checkBusiness(json, '转存');
+    await this.waitTask(String(data?.taskId ?? ''), '转存');
   }
 
   /**

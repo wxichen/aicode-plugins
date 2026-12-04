@@ -13,7 +13,7 @@ import { hashFile } from '../core/files';
 import { sendRange } from './exec';
 import { PluginError } from '../core/errors';
 import { log } from '@jieapi/plugin-sdk';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const OSS_AGENT = 'aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit';
 const DEFAULT_PART_SIZE = 8 * 1024 * 1024;
@@ -83,6 +83,20 @@ export class QuarkClient {
     return `${this.config.apiBase}/1/clouddrive/${path}?pr=${this.config.product}&fr=pc`;
   }
 
+  /**
+   * 写操作的 URL。
+   *
+   * 两家的尾巴不一样：夸克的 rename/move/delete/share 要多带一个空的 `uc_param_str=`，
+   * UC 不带；建目录与转存两家都不带。这些空参数属于抓包还原的请求特征，不能省。
+   */
+  private writeUrl(path: string): string {
+    const base = `${this.config.apiBase}/1/clouddrive/${path}?pr=${this.config.product}&fr=pc`;
+    if (this.platform !== 'uc' && /^(file\/(rename|move|delete)|share)$/.test(path)) {
+      return `${base}&uc_param_str=`;
+    }
+    return base;
+  }
+
   private absorb(setCookies: string[]): void {
     if (setCookies.length === 0) return;
     if (this.cookie) {
@@ -99,7 +113,7 @@ export class QuarkClient {
   private async call(
     path: string,
     body: unknown,
-    options: { ua?: string; origin?: boolean; method?: string } = {}
+    options: { ua?: string; origin?: boolean; method?: string; write?: boolean } = {}
   ): Promise<any> {
     const headers: Headers = {
       'User-Agent': options.ua ?? (options.method ? UA_CHROME : UA_CHROME),
@@ -111,7 +125,7 @@ export class QuarkClient {
       headers.Origin = this.config.origin;
       headers.Referer = this.config.referer;
     }
-    const response = await request(this.url(path), {
+    const response = await request(options.write ? this.writeUrl(path) : this.url(path), {
       method: options.method ?? 'POST',
       headers,
       body: body === undefined ? undefined : JSON.stringify(body)
@@ -654,5 +668,212 @@ export class QuarkClient {
     });
     onProgress?.(size);
     return { instant: false };
+  }
+
+  // ---------- 写操作 ----------
+
+  private requireLogin(): void {
+    if (!this.cookie) {
+      throw new PluginError('NO_ACCOUNT', `请先在设置页登录${this.config.label}账号`);
+    }
+  }
+
+  /** 新建文件夹。夸克与 UC 都是同一个 `file` 端点建目录。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.requireLogin();
+    const data = await this.call(
+      'file',
+      {
+        pdir_fid: parentId || '0',
+        file_name: name,
+        dir_path: '',
+        dir_init_lock: false
+      },
+      { ua: this.config.downloadUA, write: true }
+    );
+    const fid = String(data?.fid ?? '');
+    if (!fid) throw new PluginError('PAN_ERROR', `${this.config.label}未返回新建目录的 id`);
+    return fid;
+  }
+
+  /** 重命名。只看 status，不要求响应里有 data。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.requireLogin();
+    const response = await request(this.writeUrl('file/rename'), {
+      method: 'POST',
+      headers: {
+        Cookie: this.cookie,
+        'User-Agent': this.config.downloadUA,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ fid: itemId, file_name: newName })
+    });
+    this.absorb(response.setCookies);
+    const json = parseJson<any>(response, this.config.label);
+    if (json?.status !== 200) {
+      throw new PluginError(
+        'PAN_ERROR',
+        `${this.config.label}重命名失败（${json?.message ?? json?.status ?? response.status}）`
+      );
+    }
+  }
+
+  /** 移动：action_type=1 表示移动，返回异步任务 id。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.requireLogin();
+    const data = await this.call(
+      'file/move',
+      {
+        action_type: 1,
+        to_pdir_fid: destParentId || '0',
+        filelist: itemIds,
+        exclude_fids: []
+      },
+      { ua: this.config.downloadUA, write: true }
+    );
+    await this.waitTask(String(data?.task_id ?? ''), '移动');
+  }
+
+  /** 删除：action_type=2 是删除，不可恢复。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.requireLogin();
+    const data = await this.call(
+      'file/delete',
+      { action_type: 2, filelist: items.map((item) => item.id), exclude_fids: [] },
+      { ua: this.config.downloadUA, write: true }
+    );
+    await this.waitTask(String(data?.task_id ?? ''), '删除');
+  }
+
+  /**
+   * 创建分享链接。
+   *
+   * 该接口是异步任务：先拿到 task_id，再轮询 task 直到出现 share_id，
+   * 最后还要用 share/password 换出真正的分享链接。
+   * `url_type` 1 表示无提取码、2 表示带提取码；
+   * `expired_type` 1 永久 / 2 一天 / 3 七天 / 4 三十天，与平台 UI 的中性码一致。
+   */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.requireLogin();
+    const expireDays = options.expireDays ?? 0;
+    const expiredType = expireDays >= 30 ? 4 : expireDays >= 7 ? 3 : expireDays >= 1 ? 2 : 1;
+    const passcode = options.passcode ?? '';
+    const body: Record<string, unknown> = {
+      fid_list: items.map((item) => item.id),
+      title: options.title || '分享文件',
+      url_type: passcode ? 2 : 1,
+      expired_type: expiredType
+    };
+    if (this.platform === 'uc') {
+      // UC 必带且与提取码强耦合：0 = 带提取码，1 = 不带。
+      body.public_search = passcode ? 0 : 1;
+    } else {
+      body.support_error_code = ['41060'];
+    }
+    if (passcode) body.passcode = passcode;
+
+    const created = await this.call('share', body, { ua: this.config.downloadUA, write: true });
+    const taskId = String(created?.task_id ?? '');
+    if (!taskId) {
+      throw new PluginError('PAN_ERROR', `${this.config.label}未返回创建分享任务`);
+    }
+    const shareId = await this.pollShareId(taskId);
+    if (!shareId) {
+      throw new PluginError('PAN_ERROR', `${this.config.label}等待分享创建完成超时`);
+    }
+
+    // share_id 不等于分享链接，要用 share/password 换出 share_url。
+    let shareUrl = '';
+    let realPasscode = passcode;
+    try {
+      const info = await this.call('share/password', { share_id: shareId }, { ua: this.config.downloadUA, write: true });
+      shareUrl = String(info?.share_url ?? '');
+      realPasscode = String(info?.passcode ?? passcode);
+    } catch {
+      // 换链失败不掩盖创建成功：用可拼的链接与用户设定的提取码兜底。
+    }
+    if (!shareUrl) {
+      const base = this.platform === 'uc' ? 'https://drive.uc.cn/s/' : 'https://pan.quark.cn/s/';
+      shareUrl = `${base}${shareId}${realPasscode ? `?pwd=${encodeURIComponent(realPasscode)}` : ''}`;
+    }
+    return { shareId, url: shareUrl, passcode: realPasscode };
+  }
+
+  private async pollShareId(taskId: string): Promise<string> {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await sleep(attempt === 0 ? 300 : 1000);
+      const url =
+        `${this.config.apiBase}/1/clouddrive/task?` +
+        buildQuery({ pr: this.config.product, fr: 'pc', task_id: taskId, retry_index: 0 });
+      const response = await request(url, {
+        headers: {
+          Cookie: this.cookie,
+          'User-Agent': this.config.downloadUA,
+          Referer: this.config.referer
+        }
+      });
+      const data = this.ensureOk(parseJson(response, this.config.label), '查询分享进度');
+      const finished = Number(data?.finished_at ?? 0) > 0 || data?.status === 2;
+      const shareId = String(data?.share_id ?? '');
+      if (finished && shareId) return shareId;
+    }
+    return '';
+  }
+
+  /**
+   * 把分享里的条目转存到指定目录。
+   *
+   * 与取链时的静默转存不同，这里保留转存出来的文件、不排清理任务。
+   * 每条都要带自己的 `fid_token`，顺序必须与 `fid_list` 一一对应；
+   * `pdir_fid` 是分享侧父目录，子目录里的文件要传它自己的 pdir_fid。
+   */
+  async transfer(
+    shareId: string,
+    stoken: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.requireLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const saved = await this.call(
+      'share/sharepage/save',
+      {
+        pwd_id: shareId,
+        stoken,
+        pdir_fid: items[0].parentId || '0',
+        to_pdir_fid: targetParentId || '0',
+        fid_list: items.map((item) => item.id),
+        fid_token_list: items.map((item) => item.token ?? ''),
+        scene: 'link'
+      },
+      { ua: this.config.downloadUA, write: true }
+    );
+    await this.waitTask(String(saved?.task_id ?? ''), '转存');
+  }
+
+  /** 轮询通用任务直到完成；失败与超时要能区分。 */
+  private async waitTask(taskId: string, action: string): Promise<void> {
+    if (!taskId) return;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await sleep(attempt === 0 ? 300 : 800);
+      const url =
+        `${this.config.apiBase}/1/clouddrive/task?` +
+        buildQuery({ pr: this.config.product, fr: 'pc', task_id: taskId, retry_index: 0 });
+      const response = await request(url, {
+        headers: {
+          Cookie: this.cookie,
+          'User-Agent': this.config.downloadUA,
+          Referer: this.config.referer
+        }
+      });
+      const data = this.ensureOk(parseJson(response, this.config.label), `查询${action}进度`);
+      const status = data?.status ?? data?.task_status;
+      if (status === 3) {
+        throw new PluginError('PAN_ERROR', `${this.config.label}${action}失败，平台返回异常状态`);
+      }
+      const finished = Number(data?.finished_at ?? 0) > 0 || status === 2;
+      if (finished) return;
+    }
+    throw new PluginError('PAN_ERROR', `${this.config.label}等待${action}完成超时`);
   }
 }

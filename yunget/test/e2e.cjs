@@ -81,10 +81,15 @@ function router(url, req, res, body) {
     });
   }
   if (p === '/1/clouddrive/task') {
+    // 建分享的任务返回 share_id；转存任务用 save_as。
+    const taskId = url.searchParams.get('task_id');
+    const shareTask = taskId === 'ST1';
     return json(res, {
       status: 200,
       code: 0,
-      data: { finished_at: 1, status: 2, save_as: { save_as_top_fids: ['saved1'] } }
+      data: shareTask
+        ? { finished_at: 1, status: 2, share_id: 'qshare' }
+        : { finished_at: 1, status: 2, save_as: { save_as_top_fids: ['saved1'] } }
     });
   }
   if (p === '/1/clouddrive/file/download') {
@@ -209,6 +214,11 @@ function router(url, req, res, body) {
     return json(res, { captcha_token: 'CAPTCHA' });
   }
   if (p === '/drive/v1/share') {
+    if (req.method === 'POST') {
+      return json(res, {
+        data: { share_url: 'https://pan.xunlei.com/s/xshare', share_id: 'XS', pass_code: 'ab12' }
+      });
+    }
     return json(res, {
       title: '迅雷分享',
       share_status: 'PASS_CODE_OK',
@@ -313,6 +323,145 @@ function router(url, req, res, body) {
   }
   if (p === '/hcy/file/getDownloadUrl') {
     return json(res, { success: true, code: '0000', data: { url: 'https://obs.139.example/p.bin' } });
+  }
+
+  // ---------- 写操作替身 ----------
+  // 夸克 / UC
+  if (p === '/1/clouddrive/file/rename') {
+    return json(res, { status: 200 });
+  }
+  if (p === '/1/clouddrive/file/move' || p === '/1/clouddrive/file/delete') {
+    return json(res, { status: 200, code: 0, data: { task_id: 'T1' } });
+  }
+  if (p === '/1/clouddrive/share') {
+    return json(res, { status: 200, code: 0, data: { task_id: 'ST1' } });
+  }
+  if (p === '/1/clouddrive/share/password') {
+    return json(res, {
+      status: 200,
+      code: 0,
+      data: { share_url: 'https://pan.quark.cn/s/qshare', passcode: 'ab12' }
+    });
+  }
+  // 123
+  if (p === '/b/api/file/rename' || p === '/b/api/file/mod_pid' || p === '/b/api/file/trash') {
+    return json(res, { code: 0, data: {} });
+  }
+  if (p === '/b/api/share/create') {
+    return json(res, {
+      code: 0,
+      data: { ShareKey: 'SK1', shareLinkList: { list: ['https://www.123pan.com/s/SK1'] } }
+    });
+  }
+  // 迅雷
+  if (p === '/drive/v1/files:batchMove' || p === '/drive/v1/files:batchTrash') {
+    return json(res, { data: { task_id: 'XT' } });
+  }
+  // 115
+  if (p === '/files/add') {
+    return json(res, { state: true, cid: 'CID1' });
+  }
+  if (p === '/files/batch_rename' || p === '/files/move' || p === '/rb/delete') {
+    return json(res, { state: true });
+  }
+  if (p === '/share/send') {
+    return json(res, {
+      state: true,
+      data: { share_code: 'S115', share_url: 'https://115.com/s/S115', receive_code: 'rc01' }
+    });
+  }
+  // 139
+  if (p === '/hcy/file/create') {
+    return json(res, { success: true, code: '0000', data: { fileId: 'NEWF' } });
+  }
+  if (p === '/hcy/file/update') {
+    return json(res, { success: true, code: '0000' });
+  }
+  if (p === '/hcy/file/batchMove' || p === '/hcy/recyclebin/batchTrash') {
+    return json(res, { success: true, code: '0000', data: { taskId: 'CT1' } });
+  }
+  if (p === '/hcy/task/get') {
+    return json(res, {
+      success: true,
+      code: '0000',
+      data: { taskInfo: { status: 'Succeed', progress: 100 }, batchFileResults: [] }
+    });
+  }
+  if (p === '/orchestration/personalCloud-rebuild/outlink/v1.0/getOutLink') {
+    return json(res, {
+      success: true,
+      code: '0',
+      data: {
+        getOutLinkRes: {
+          getOutLinkResSet: [
+            { linkUrl: 'https://yun.139.com/shareweb/#/w/i/CS1', passwd: 'pw01', linkID: 'CS1' }
+          ]
+        }
+      }
+    });
+  }
+  // 光鸭
+  if (p === '/userres/v1/file/create_dir') {
+    return json(res, { success: true, code: '0', data: { fileId: 'GD1', resType: '0' } });
+  }
+  if (p === '/userres/v1/file/rename' || p === '/userres/v1/file/move_file' || p === '/userres/v1/file/delete_file') {
+    return json(res, { success: true, code: '0', data: { taskId: 'GT1' } });
+  }
+  if (p === '/userres/v1/get_task_status') {
+    return json(res, { success: true, code: '0', data: { status: 2, detail: { code: 0 } } });
+  }
+  if (p === '/userres/v1/share_file') {
+    return json(res, {
+      success: true,
+      code: '0',
+      data: { shareId: 'GS1', shareUrl: 'https://www.guangyapan.com/s/GS1', code: 'ab12' }
+    });
+  }
+  // 百度
+  if (p === '/api/create') {
+    return json(res, { errno: 0 });
+  }
+  if (p === '/api/filemanager') {
+    return json(res, { errno: 0 });
+  }
+  if (p === '/share/set') {
+    return json(res, { errno: 0, shorturl: '1baidu', shareid: 88 });
+  }
+  if (p === '/share/transfer') {
+    return json(res, { errno: 0, extra: { list: [{ to: '/x.iso', to_fs_id: 123 }] } });
+  }
+
+  // ---------- 蓝奏云 ----------
+  // 个人盘页面：uid/vei 从这里抠，格式与真实页面一致。
+  if (p === '/mydisk.php') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(
+      `<html><script>url:'/doupload.php?uid=4133097', data:{ 'vei':'B1UHVFBWVQgFB1JWAFo=' }</script></html>`
+    );
+  }
+  if (p === '/doupload.php') {
+    const form = Object.fromEntries(new URLSearchParams(body.toString()));
+    const task = String(form.task ?? '');
+    // task=2 建目录：新 id 在 text 且必须是纯数字
+    if (task === '2') return json(res, { zt: 1, text: '88011' });
+    // task=4 文件夹改名 / task=46 文件改名 / task=20 移动 / task=3、6 删除：只看 zt
+    if (['3', '4', '6', '20', '46'].includes(task)) return json(res, { zt: 1 });
+    // task=22 文件分享：路径在 f_id，域名在 is_newd，提取码在 pwd
+    if (task === '22') {
+      return json(res, {
+        zt: 1,
+        info: { f_id: 'iAbCd12', is_newd: 'https://pan.lanzoui.com', pwd: 'p123' }
+      });
+    }
+    // task=18 文件夹分享：路径在 new_url
+    if (task === '18') {
+      return json(res, {
+        zt: 1,
+        info: { new_url: 'b0abc', is_newd: 'https://pan.lanzoui.com', pwd: 'p456' }
+      });
+    }
+    // task=47 / 5 是列表，这里给空列表就行
+    return json(res, { zt: 1, text: [], list: [] });
   }
 
   // ---------- 百度 ----------
@@ -654,6 +803,346 @@ async function main() {
     assert.match(String(call.headers.did), /^[0-9a-f]{32}$/);
     assert.match(String(call.headers.traceparent), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     assert.equal(call.headers.dt, '4');
+  });
+
+  console.log('写操作：夸克');
+  await test('createShare 先建任务再轮询再换链接', async () => {
+    const client = new QuarkClient('quark', '__puus=c; __pus=p');
+    client.__setBase(`http://127.0.0.1:${port}`);
+    const result = await client.createShare(
+      [{ id: 'f1', name: 'a.mp4', size: 1, isDir: false }],
+      { passcode: 'ab12', expireDays: 7 }
+    );
+    // 拿到的是 share/password 换回来的真链接，不是拼出来的
+    assert.equal(result.url, 'https://pan.quark.cn/s/qshare');
+    assert.equal(result.passcode, 'ab12');
+
+    const create = calls.filter((c) => c.path === '/1/clouddrive/share').pop();
+    const payload = JSON.parse(create.body.toString());
+    // 有提取码时 url_type=2；七天对应 expired_type=3
+    assert.equal(payload.url_type, 2);
+    assert.equal(payload.expired_type, 3);
+    assert.deepEqual(payload.support_error_code, ['41060']);
+    // 夸克的写操作用 writeUrl，要带空的 uc_param_str
+    assert.match(create.query, /uc_param_str=/);
+  });
+
+  await test('move 与 delete 用 action_type 区分', async () => {
+    const client = new QuarkClient('quark', '__puus=c; __pus=p');
+    client.__setBase(`http://127.0.0.1:${port}`);
+    await client.move(['f1'], 'dir9');
+    let call = calls.filter((c) => c.path === '/1/clouddrive/file/move').pop();
+    let payload = JSON.parse(call.body.toString());
+    assert.equal(payload.action_type, 1);
+    assert.equal(payload.to_pdir_fid, 'dir9');
+
+    await client.remove([{ id: 'f1', name: 'a', size: 0, isDir: false }]);
+    call = calls.filter((c) => c.path === '/1/clouddrive/file/delete').pop();
+    payload = JSON.parse(call.body.toString());
+    assert.equal(payload.action_type, 2);
+    assert.deepEqual(payload.filelist, ['f1']);
+  });
+
+  await test('UC 建分享带 public_search 且不带 uc_param_str', async () => {
+    const client = new QuarkClient('uc', '__puus=c; __pus=p');
+    client.__setBase(`http://127.0.0.1:${port}`);
+    await client.createShare([{ id: 'f1', name: 'a', size: 0, isDir: false }], { passcode: 'ab12' });
+    const create = calls.filter((c) => c.path === '/1/clouddrive/share').pop();
+    const payload = JSON.parse(create.body.toString());
+    // UC 有提取码时 public_search=0，且没有夸克的 support_error_code
+    assert.equal(payload.public_search, 0);
+    assert.equal(payload.support_error_code, undefined);
+    assert.doesNotMatch(create.query, /uc_param_str/);
+  });
+
+  console.log('写操作：123');
+  await test('createShare 单文件发标量、多文件发数组', async () => {
+    const client = new Pan123Client('TOKEN');
+    client.__setHost(`http://127.0.0.1:${port}`);
+    await client.createShare([{ id: '11', name: 'a', size: 0, isDir: false }], { passcode: 'ab12' });
+    let call = calls.filter((c) => c.path === '/b/api/share/create').pop();
+    let payload = JSON.parse(call.body.toString());
+    assert.equal(payload.fileIdList, 11, '单文件时 fileIdList 是标量');
+    assert.equal(payload.sharePwd, 'ab12');
+    // 永久分享用平台约定的到期常量
+    assert.equal(payload.expiration, '2099-12-12T08:00:00+08:00');
+
+    await client.createShare([
+      { id: '11', name: 'a', size: 0, isDir: false },
+      { id: '12', name: 'b', size: 0, isDir: false }
+    ]);
+    call = calls.filter((c) => c.path === '/b/api/share/create').pop();
+    payload = JSON.parse(call.body.toString());
+    assert.deepEqual(payload.fileIdList, [11, 12]);
+    // 无提取码时字段要整个省略
+    assert.equal('sharePwd' in payload, false);
+  });
+
+  await test('rename 的 operatePlace 是字符串，move 的 operatePlace 是数字', async () => {
+    const client = new Pan123Client('TOKEN');
+    client.__setHost(`http://127.0.0.1:${port}`);
+    await client.rename('11', 'new.txt');
+    let call = calls.filter((c) => c.path === '/b/api/file/rename').pop();
+    let payload = JSON.parse(call.body.toString());
+    assert.equal(payload.operatePlace, 'right');
+
+    await client.move(['11'], '0');
+    call = calls.filter((c) => c.path === '/b/api/file/mod_pid').pop();
+    payload = JSON.parse(call.body.toString());
+    assert.equal(payload.operatePlace, 1);
+    assert.deepEqual(payload.fileIdList, [{ FileId: 11 }]);
+  });
+
+  await test('delete 的 fileTrashInfoList 带 S3KeyFlag 与 Etag', async () => {
+    const client = new Pan123Client('TOKEN');
+    client.__setHost(`http://127.0.0.1:${port}`);
+    await client.remove([
+      { id: '11', name: 'a.txt', size: 5, isDir: false, token: 's3k|etagX|node' }
+    ]);
+    const call = calls.filter((c) => c.path === '/b/api/file/trash').pop();
+    const payload = JSON.parse(call.body.toString());
+    const entry = payload.fileTrashInfoList[0];
+    assert.equal(entry.S3KeyFlag, 's3k');
+    assert.equal(entry.Etag, 'etagX');
+    assert.equal(payload.operation, true);
+  });
+
+  console.log('写操作：迅雷');
+  await test('分享字段全是字符串且 pass_code 只在有码时出现', async () => {
+    const client = new XunleiClient('TOK');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const result = await client.createShare(
+      [{ id: 'F1', name: 'a', size: 0, isDir: false }],
+      { passcode: 'ab12', expireDays: 7 }
+    );
+    assert.equal(result.url, 'https://pan.xunlei.com/s/xshare');
+    const call = calls.filter((c) => c.path === '/drive/v1/share').pop();
+    const payload = JSON.parse(call.body.toString());
+    assert.equal(payload.expiration_days, '7');
+    assert.equal(payload.restore_limit, '-1');
+    assert.equal(payload.share_to, 'copy');
+    // 大小写两版都要发
+    assert.equal(payload.params.with_pass_code_in_link, 'true');
+    assert.equal(payload.params.WithPassCodeInLink, 'true');
+    assert.equal(payload.params.pass_code, 'ab12');
+
+    await client.createShare([{ id: 'F1', name: 'a', size: 0, isDir: false }]);
+    const noCode = JSON.parse(calls.filter((c) => c.path === '/drive/v1/share').pop().body.toString());
+    assert.equal('pass_code' in noCode.params, false);
+    assert.equal(noCode.expiration_days, '-1');
+  });
+
+  await test('mkdir 的 space 必须是空字符串', async () => {
+    const client = new XunleiClient('TOK');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.mkdir('P1', '新建文件夹');
+    const call = calls.filter((c) => c.path === '/drive/v1/files' && c.method === 'POST').pop();
+    const payload = JSON.parse(call.body.toString());
+    assert.equal(payload.kind, 'drive#folder');
+    assert.equal(payload.space, '');
+    assert.equal(payload.parent_id, 'P1');
+  });
+
+  console.log('写操作：115');
+  await test('重命名同时发 fid 与 files_new_name[方括号 id]', async () => {
+    const client = new Pan115Client('UID=1_A1_1; CID=c; SEID=s; KID=k');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.rename('F9', 'new.bin');
+    const call = calls.filter((c) => c.path === '/files/batch_rename').pop();
+    const body = call.body.toString();
+    assert.match(body, /fid=F9/);
+    assert.match(body, /file_name=new\.bin/);
+    assert.match(body, /files_new_name(%5B|\[)F9(%5D|\])/);
+  });
+
+  await test('建分享后用 updateshare 单独设有效期', async () => {
+    const client = new Pan115Client('UID=103616022_A1_1; CID=c; SEID=s; KID=k');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const result = await client.createShare(
+      [{ id: 'F9', name: 'a', size: 0, isDir: false }],
+      { expireDays: 4 }
+    );
+    assert.equal(result.shareId, 'S115');
+    assert.equal(result.passcode, 'rc01');
+
+    const send = calls.filter((c) => c.path === '/share/send').pop();
+    // user_id 是 UID 里第一个下划线前的数字部分
+    assert.match(send.body.toString(), /user_id=103616022/);
+  });
+
+  console.log('写操作：139');
+  await test('创建分享的 body 包在 getOutLinkReq 下且永久时不发 period', async () => {
+    const client = new C139Client('authorization=Basic%20YWJj');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const result = await client.createShare(
+      [{ id: 'CO1', name: 'c.bin', size: 0, isDir: false }],
+      { expireDays: 0 }
+    );
+    assert.equal(result.url, 'https://yun.139.com/shareweb/#/w/i/CS1');
+    assert.equal(result.passcode, 'pw01');
+
+    const call = calls.filter((c) => c.path.endsWith('/getOutLink')).pop();
+    const payload = JSON.parse(call.body.toString());
+    assert.ok(payload.getOutLinkReq, '业务字段必须包一层 getOutLinkReq');
+    assert.equal('period' in payload.getOutLinkReq, false, '永久分享不能带 period');
+    assert.deepEqual(payload.getOutLinkReq.coIDLst, ['CO1']);
+    assert.deepEqual(payload.getOutLinkReq.caIDLst, []);
+    assert.ok(call.headers['mcloud-sign'], '创建分享必须带签名');
+  });
+
+  await test('批处理任务轮询到 Succeed', async () => {
+    const client = new C139Client('authorization=Basic%20YWJj');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.move(['F1'], '/target');
+    const call = calls.filter((c) => c.path === '/hcy/file/batchMove').pop();
+    const payload = JSON.parse(call.body.toString());
+    assert.deepEqual(payload.fileIds, ['F1']);
+    assert.equal(payload.toParentFileId, '/target');
+    // 应真的去查了任务
+    assert.ok(calls.some((c) => c.path === '/hcy/task/get'));
+  });
+
+  console.log('写操作：光鸭');
+  await test('建目录时会检查 resType 排除同名文件', async () => {
+    const client = new GuangYaClient('ACCESS_TOKEN_1234567890');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const id = await client.mkdir('', 'dir1');
+    assert.equal(id, 'GD1');
+    const call = calls.filter((c) => c.path === '/userres/v1/file/create_dir').pop();
+    const payload = JSON.parse(call.body.toString());
+    assert.equal(payload.failIfNameExist, true);
+    assert.equal(payload.parentId, '');
+  });
+
+  await test('改名后等任务状态到 status=2 且 code=0', async () => {
+    const client = new GuangYaClient('ACCESS_TOKEN_1234567890');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.rename('G1', 'n.bin');
+    assert.ok(calls.some((c) => c.path === '/userres/v1/get_task_status'));
+  });
+
+  console.log('写操作：百度');
+  await test('建目录走 api/create 而不是 filemanager', async () => {
+    const client = new BaiduClient('BDUSS=bd');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const path = await client.mkdir('/', '新建文件夹');
+    assert.equal(path, '/新建文件夹');
+    const call = calls.filter((c) => c.path === '/api/create').pop();
+    assert.match(call.body.toString(), /isdir=1/);
+    // size 是无值裸键
+    assert.match(call.body.toString(), /&size&/);
+  });
+
+  await test('移动时 newname 必须是原名，否则会变成重命名', async () => {
+    const client = new BaiduClient('BDUSS=bd');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.move(['/a/x.txt'], '/b');
+    const call = calls.filter((c) => c.path === '/api/filemanager').pop();
+    assert.match(call.query, /opera=move/);
+    const filelist = JSON.parse(decodeURIComponent(/filelist=([^&]*)/.exec(call.body.toString())[1]));
+    assert.deepEqual(filelist, [{ path: '/a/x.txt', dest: '/b', newname: 'x.txt' }]);
+  });
+
+  await test('删除用字符串数组并带 newVerify', async () => {
+    const client = new BaiduClient('BDUSS=bd');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    await client.remove([{ id: '/x.iso', name: 'x.iso', size: 1, isDir: false, path: '/x.iso' }]);
+    const call = calls.filter((c) => c.path === '/api/filemanager').pop();
+    assert.match(call.query, /opera=delete/);
+    assert.match(call.query, /newVerify=1/);
+    const filelist = JSON.parse(decodeURIComponent(/filelist=([^&]*)/.exec(call.body.toString())[1]));
+    assert.deepEqual(filelist, ['/x.iso']);
+  });
+
+  await test('创建分享用 fs_id 列表且提取码必填', async () => {
+    const client = new BaiduClient('BDUSS=bd');
+    client.__setHost(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const result = await client.createShare([
+      { id: '9001', name: 'x.iso', size: 1, isDir: false, token: '9001' }
+    ]);
+    assert.equal(result.url, 'https://pan.baidu.com/s/1baidu');
+    assert.match(result.passcode, /^[a-z0-9]{4}$/, '未指定提取码时应自动生成 4 位');
+
+    const call = calls.filter((c) => c.path === '/share/set').pop();
+    const body = call.body.toString();
+    assert.match(body, /fid_list=%5B%229001%22%5D/);
+    assert.match(body, /period=0/);
+  });
+
+  console.log('写操作：蓝奏云');
+  await test('建目录从页面抠 uid/vei，新 id 取 text 字段', async () => {
+    const client = new LanzouClient('ylogin=1; phpdisk_info=abcdefghijklmnop');
+    client.__setHost(`http://127.0.0.1:${port}`);
+    const id = await client.mkdir('-1', '新建文件夹');
+    assert.equal(id, '88011');
+
+    // uid 与 vei 必须从页面抠出来再带进 doupload 的 query
+    const page = calls.filter((c) => c.path === '/mydisk.php').pop();
+    assert.ok(page, '应先请求 mydisk.php 取 uid/vei');
+    const upload = calls.filter((c) => c.path === '/doupload.php').pop();
+    assert.match(upload.query, /uid=4133097/);
+    assert.match(upload.query, /vei=B1UHVFBWVQgFB1JWAFo/);
+    const form = Object.fromEntries(new URLSearchParams(upload.body.toString()));
+    assert.equal(form.task, '2');
+    assert.equal(form.parent_id, '-1');
+  });
+
+  await test('文件与文件夹走不同 task：改名 46/4，删 6/3', async () => {
+    const client = new LanzouClient('ylogin=1; phpdisk_info=abcdefghijklmnop');
+    client.__setHost(`http://127.0.0.1:${port}`);
+
+    await client.rename('F1', 'n.txt', false);
+    let form = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(form.task, '46');
+    assert.equal(form.type, '2');
+
+    await client.rename('D1', 'n2', true);
+    form = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(form.task, '4');
+    assert.equal(form.folder_id, 'D1');
+
+    await client.remove([{ id: 'F1', name: 'a', size: 0, isDir: false }]);
+    form = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(form.task, '6');
+
+    await client.remove([{ id: 'D1', name: 'd', size: 0, isDir: true }]);
+    form = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(form.task, '3');
+  });
+
+  await test('文件分享取 f_id，文件夹分享取 new_url', async () => {
+    const client = new LanzouClient('ylogin=1; phpdisk_info=abcdefghijklmnop');
+    client.__setHost(`http://127.0.0.1:${port}`);
+
+    const fileShare = await client.createShare([
+      { id: 'f:F1', name: 'a.bin', size: 0, isDir: false }
+    ]);
+    assert.equal(fileShare.url, 'https://pan.lanzoui.com/iAbCd12');
+    assert.equal(fileShare.passcode, 'p123');
+    const fileForm = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(fileForm.task, '22');
+    // 个人盘列表的 id 带 `f:` 前缀，传给接口前要去掉
+    assert.equal(fileForm.file_id, 'F1');
+
+    const folderShare = await client.createShare([
+      { id: 'D1', name: 'dir', size: 0, isDir: true }
+    ]);
+    assert.equal(folderShare.url, 'https://pan.lanzoui.com/b0abc');
+    assert.equal(folderShare.passcode, 'p456');
+    const folderForm = Object.fromEntries(new URLSearchParams(calls.filter((c) => c.path === '/doupload.php').pop().body.toString()));
+    assert.equal(folderForm.task, '18');
+  });
+
+  await test('onof 为 0 时不回传提取码', async () => {
+    const client = new LanzouClient('ylogin=1; phpdisk_info=abcdefghijklmnop');
+    client.__setHost(`http://127.0.0.1:${port}`);
+    // 直接验证解析逻辑：接口说无提取码时，残留的 pwd 字段不能当提取码用
+    const parsed = client.__shareFromInfo(
+      { f_id: 'iAbCd12', is_newd: 'pan.lanzoui.com', pwd: 'stale', onof: '0' },
+      'f_id'
+    );
+    assert.equal(parsed.passcode, '');
+    assert.equal(parsed.url, 'https://pan.lanzoui.com/iAbCd12');
   });
 
   fs.rmSync(tmp, { recursive: true, force: true });

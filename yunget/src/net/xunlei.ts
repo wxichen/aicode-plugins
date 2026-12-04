@@ -12,7 +12,7 @@ import { UA_CHROME } from './user-agents';
 import { buildQuery, guessMime, sleep } from '../core/format';
 import { PluginError } from '../core/errors';
 import { s3Multipart } from './s3';
-import type { DriveItem, DownloadTarget, SmsChallenge } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult, SmsChallenge } from './types';
 
 const API = 'https://api-pan.xunlei.com';
 const CAPTCHA_API = 'https://xluser-ssl.xunlei.com';
@@ -350,6 +350,122 @@ export class XunleiClient {
     }
     onProgress?.(size);
     return { fileId, instant: !params };
+  }
+
+  // ---------- 写操作 ----------
+
+  /** 响应可能是 `{data:{...}}` 或直接把业务字段放顶层，两种都认。 */
+  private unwrap(json: any): any {
+    return json?.data && typeof json.data === 'object' ? json.data : json;
+  }
+
+  /** 新建文件夹。`space` 必须是空字符串，传数字会被 400 拒绕。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const json = await this.call('/drive/v1/files', {
+      method: 'POST',
+      action: 'POST:/drive/v1/files',
+      body: { kind: 'drive#folder', name, parent_id: parentId || '', space: '' }
+    });
+    const data = this.unwrap(json);
+    const id = String(data?.file?.id ?? data?.id ?? '');
+    if (!id) throw new PluginError('PAN_ERROR', '迅雷未返回新建目录的 id');
+    return id;
+  }
+
+  /** 重命名。迅雷是全库唯一用 PATCH 的写操作，action 里要带真实文件 id。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.ensureLogin();
+    const path = `/drive/v1/files/${encodeURIComponent(itemId)}`;
+    const json = await this.call(path, {
+      method: 'PATCH',
+      action: `PATCH:/drive/v1/files/${itemId}`,
+      body: { name: newName }
+    });
+    if (!this.unwrap(json)?.id) {
+      throw new PluginError('PAN_ERROR', '迅雷重命名未确认');
+    }
+  }
+
+  /** 移动：返回 task_id，参考实现不轮询，这里也不阻塞。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    await this.call('/drive/v1/files:batchMove', {
+      method: 'POST',
+      action: 'POST:/drive/v1/files:batchMove',
+      body: { ids: itemIds, to: { parent_id: destParentId || '', space: '' }, space: '' }
+    });
+  }
+
+  /** 删除：进回收站。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    await this.call('/drive/v1/files:batchTrash', {
+      method: 'POST',
+      action: 'POST:/drive/v1/files:batchTrash',
+      body: { ids: items.map((item) => item.id), space: '' }
+    });
+  }
+
+  /**
+   * 创建分享。字段类型全部是字符串，布尔也发 "true"/"false"。
+   * `params` 里两个键大小写两版都要发，是抓包还原的请求特征。
+   */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    const days = options.expireDays ?? 0;
+    const passcode = options.passcode ?? '';
+    const params: Record<string, string> = { subscribe_push: 'false' };
+    if (passcode) {
+      params.WithPassCodeInLink = 'true';
+      params.with_pass_code_in_link = 'true';
+      params.pass_code = passcode;
+    }
+    const json = await this.call('/drive/v1/share', {
+      method: 'POST',
+      action: 'POST:/drive/v1/share',
+      body: {
+        file_ids: items.map((item) => item.id),
+        share_to: 'copy',
+        params,
+        title: options.title || '分享文件',
+        restore_limit: '-1',
+        expiration_days: days > 0 ? String(Math.min(days, 30)) : '-1'
+      }
+    });
+    const data = this.unwrap(json);
+    const url = String(data?.share_url ?? '');
+    const shareId = String(data?.share_id ?? '');
+    if (!url) throw new PluginError('PAN_ERROR', '迅雷未返回分享链接');
+    return { shareId, url, passcode: String(data?.pass_code ?? passcode) };
+  }
+
+  /**
+   * 转存别人分享到自己盘。
+   * `pass_code_token` 不是提取码，而是分享列表响应里的令牌；
+   * `trace_file_ids` 是一个 JSON 字符串，需要再解析一次。
+   */
+  async transfer(
+    shareId: string,
+    password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const passCodeToken = String(items[0].token ?? password ?? '');
+    await this.call('/drive/v1/share/restore', {
+      method: 'POST',
+      action: 'POST:/drive/v1/share/restore',
+      body: {
+        share_id: shareId,
+        pass_code_token: passCodeToken,
+        parent_id: targetParentId || '',
+        ancestor_ids: [],
+        file_ids: items.map((item) => item.id),
+        specify_parent_id: true
+      }
+    });
   }
 
   /** 发送短信验证码：先拿 captcha，再请求 sendsms。 */

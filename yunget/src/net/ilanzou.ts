@@ -8,7 +8,7 @@
 import { createCipheriv, createHash } from 'node:crypto';
 import { request, parseJson } from './http';
 import { UA_CHROME } from './user-agents';
-import { buildQuery } from '../core/format';
+import { buildQuery, sleep } from '../core/format';
 import { hashFile } from '../core/files';
 import { PluginError } from '../core/errors';
 import type { DriveItem, DownloadTarget } from './types';
@@ -319,5 +319,130 @@ export class ILanzouClient {
     }
     onProgress?.(size);
     return { fileId: key || undefined, instant: false };
+  }
+
+  // ---------- 写操作 ----------
+
+  /** 统一发一个带签名的 JSON 请求。 */
+  private async post(path: string, body: Record<string, unknown>, action: string): Promise<any> {
+    const query = this.commonQuery('chrome', { appToken: this.credential.appToken });
+    const response = await request(`${this.apis}${path}?${query}`, {
+      method: 'POST',
+      headers: {
+        ...commonHeaders(),
+        'Content-Type': 'application/json; charset=utf-8'
+      },
+      body: JSON.stringify(body)
+    });
+    if (response.status === 401) {
+      throw new PluginError('NEED_LOGIN', '蓝奏优享登录态已失效，请重新获取 appToken');
+    }
+    return this.checkCode(parseJson(response, '蓝奏优享'), action);
+  }
+
+  /** 新建文件夹。新目录 id 在顶层 list 数组里，不在 data 下。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const json = await this.post(
+      '/proved/file/folder/save',
+      { folderDesc: '', folderId: parentId || '0', folderName: name },
+      '创建文件夹'
+    );
+    const entry = json?.list?.[0];
+    const id = String(entry?.id ?? '');
+    if (!id || id === '0') {
+      throw new PluginError('PAN_ERROR', '蓝奏优享未返回新文件夹信息，请刷新确认');
+    }
+    return id;
+  }
+
+  /** 重命名：文件夹与文件是两个端点。 */
+  async rename(itemId: string, newName: string, isDir = false): Promise<void> {
+    this.ensureLogin();
+    if (isDir) {
+      await this.post(
+        '/proved/file/folder/edit',
+        { folderDesc: '', folderId: itemId, folderName: newName },
+        '重命名文件夹'
+      );
+      return;
+    }
+    await this.post(
+      '/proved/file/edit',
+      { fileDesc: '', fileId: itemId, fileName: newName },
+      '重命名文件'
+    );
+  }
+
+  /** 移动：文件夹与文件合并到同一端点，id 是逗号连接的字符串。 */
+  async move(itemIds: string[], destParentId: string, fileIds: string[] = []): Promise<void> {
+    this.ensureLogin();
+    await this.post(
+      '/proved/file/folder/move',
+      {
+        folderIds: itemIds.join(','),
+        fileIds: fileIds.join(','),
+        targetId: destParentId || '0'
+      },
+      '移动'
+    );
+  }
+
+  /** 删除：文件夹与文件合并，`status` 固定 0。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const folderIds = items.filter((item) => item.isDir).map((item) => item.id);
+    const fileIds = items.filter((item) => !item.isDir).map((item) => item.id);
+    await this.post(
+      '/proved/file/delete',
+      { folderIds: folderIds.join(','), fileIds: fileIds.join(','), status: 0 },
+      '删除'
+    );
+  }
+
+  /**
+   * 转存别人分享到自己盘。
+   * 名字里带 `target*` 的字段是分享内的源，`folderId` 才是自己的目标目录。
+   */
+  async transfer(
+    shareId: string,
+    _password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const folderIds = items.filter((item) => item.isDir).map((item) => item.id);
+    const fileIds = items.filter((item) => !item.isDir).map((item) => item.id);
+    const json = await this.post(
+      '/proved/file/transfer',
+      {
+        targetFileId: fileIds.join(','),
+        targetFolderId: folderIds.join(','),
+        folderId: targetParentId || '0',
+        shareId
+      },
+      '转存'
+    );
+
+    const transferKey = String(
+      json?.data?.transferKey ?? json?.map?.transferKey ?? json?.transferKey ?? ''
+    );
+    // transferKey 为空说明已经同步完成，不需要轮询。
+    if (!transferKey) return;
+
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await sleep(500);
+      const query = this.commonQuery('chrome', {
+        appToken: this.credential.appToken,
+        transferKey
+      });
+      const response = await request(`${this.apis}/proved/file/transfer/num?${query}`, {
+        headers: commonHeaders()
+      });
+      const progress = this.checkCode(parseJson(response, '蓝奏优享'), '查询转存进度');
+      if (Number(progress?.map?.num ?? 0) === 1) return;
+    }
+    throw new PluginError('PAN_ERROR', '蓝奏优享等待转存完成超时');
   }
 }

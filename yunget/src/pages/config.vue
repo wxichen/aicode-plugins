@@ -145,6 +145,98 @@
         </label>
       </div>
 
+      <h3 style="margin: 18px 0 10px; font-size: 0.86rem">下载引擎</h3>
+      <div class="engine-picker">
+        <label
+          v-for="opt in enginePickerOptions"
+          :key="opt.value"
+          class="engine-option"
+          :class="{ active: engineInput === opt.value, disabled: !opt.available }"
+        >
+          <input
+            v-model="engineInput"
+            type="radio"
+            :value="opt.value"
+            :disabled="!opt.available"
+          />
+          <div class="engine-option-main">
+            <span class="engine-option-title">
+              {{ opt.title }}
+              <span v-if="opt.tag" class="engine-tag">{{ opt.tag }}</span>
+            </span>
+            <span class="engine-option-desc">{{ opt.desc }}</span>
+          </div>
+          <span v-if="!opt.available" class="engine-missing">未安装</span>
+        </label>
+      </div>
+      <p v-if="engineInfo && engineInfo.error" class="hint warn">{{ engineInfo.error }}</p>
+      <p v-else class="hint">
+        gopeed 的命令行版本<strong>不支持自定义请求头</strong>，需 Referer/UA/Cookie 的网盘直链会自动绕开它。
+      </p>
+
+      <details v-if="missingEngines.length > 0" class="install-guide">
+        <summary>怎么安装缺失的引擎（{{ missingEngines.join('、') }}）</summary>
+        <div class="guide-body">
+          <p class="hint">
+            引擎装在<strong>执行环境</strong>里（SSH 模式下是那台服务器，不是手机）。
+            装完不用重启插件，重新打开本页就会重新探测（探测结果缓存 5 分钟）。
+          </p>
+
+          <p class="guide-title">方式一：自己执行命令</p>
+          <pre># aria2c（推荐，支持请求头与多线程）
+apt install aria2        # Debian / Ubuntu
+apk add aria2            # Alpine
+brew install aria2       # macOS
+
+# gopeed（可选，需先有 Go 环境）
+go install github.com/GopeedLab/gopeed/cmd/gopeed@latest</pre>
+
+          <p class="guide-title">方式二：让 AI 帮你装</p>
+          <p class="hint">
+            直接对新开一个对话说：<br />
+            <code>在这个执行环境里安装 aria2，装好后告诉我执行 aria2c --version 的输出</code>
+          </p>
+          <p class="hint">
+            也可以让我直接写进插件设置：装完用 <code>configure</code> 工具把引擎切过去，
+            它会先检测到引擎确实存在才允许保存。
+          </p>
+        </div>
+      </details>
+
+      <h3 style="margin: 18px 0 10px; font-size: 0.86rem">下载线程</h3>
+      <div class="field">
+        <label>全局并发上限（1–{{ effectiveMaxThreads }}）</label>
+        <input
+          v-model.number="globalThreadsInput"
+          class="text-input"
+          type="number"
+          min="1"
+          :max="effectiveMaxThreads"
+        />
+      </div>
+      <p v-if="threadWarningText" class="hint warn">{{ threadWarningText }}</p>
+      <p v-else class="hint">
+        并发不是越高越快：部分网盘会对高并发限速或直接拒绝（429/503），
+        甚至触发账号风控。默认值已按平台做了保守限制。
+      </p>
+
+      <div v-if="threadInfo" class="thread-list">
+        <div v-for="item in platforms" :key="item.platform" class="thread-row">
+          <span class="thread-name">{{ item.name }}</span>
+          <span class="file-meta">建议上限 {{ threadInfo.safeCaps[item.platform] }}</span>
+          <input
+            class="text-input thread-input"
+            type="number"
+            min="1"
+            :max="threadInfo.maxConfigurable"
+            :placeholder="`跟随全局 ${globalThreadsInput || threadInfo.global}`"
+            :value="platformThreadInput[item.platform] ?? ''"
+            @input="onPlatformThreadInput(item.platform, $event)"
+          />
+        </div>
+      </div>
+      <p class="hint">单个平台留空表示跟随全局值；填了则优先使用填的值，但仍受该平台建议上限约束。</p>
+
       <section class="actions" style="margin: 18px 0 0">
         <button class="btn primary" :disabled="busy" @click="saveSettings">保存设置</button>
       </section>
@@ -194,8 +286,30 @@ interface Status {
     downloadDir: string;
     notifyOnFinish: boolean;
     effectiveDownloadDir?: string;
+    globalThreads?: number;
+    threadsByPlatform?: Partial<Record<Platform, number>>;
+    downloadEngine?: 'auto' | 'aria2' | 'gopeed' | 'curl';
   };
   jobs: { total: number; downloading: number; done: number; failed: number };
+  threads?: {
+    global: number;
+    byPlatform: Partial<Record<Platform, number>>;
+    maxConfigurable: number;
+    maxPerServer: number;
+    maxGopeed?: number;
+    maxForEngine?: number;
+    warning: string;
+    safeCaps: Partial<Record<Platform, number>>;
+  };
+  engine?: {
+    engine: string;
+    label: string;
+    choice: string;
+    available: string[];
+    items: Array<{ engine: string; label: string; available: boolean; note: string }>;
+    suggestAria2: boolean;
+    error: string;
+  };
 }
 
 const api = (window as unknown as { aicode: any }).aicode;
@@ -209,6 +323,84 @@ const notifyInput = ref(true);
 const busy = ref(false);
 const errorLine = ref('');
 const editing = ref<Platform | ''>('');
+/** 并发设置：全局值与每平台覆盖值。 */
+const globalThreadsInput = ref(16);
+const platformThreadInput = ref<Partial<Record<Platform, number | ''>>>({});
+const threadInfo = ref<Status['threads'] | null>(null);
+const engineInfo = ref<Status['engine'] | null>(null);
+const engineInput = ref<'auto' | 'aria2' | 'gopeed' | 'curl'>('auto');
+/** 引擎选择卡片：标题与说明分开，不再把长说明塞进下拉选项。 */
+const enginePickerOptions = computed(() => {
+  const items = engineInfo.value?.items ?? [];
+  const find = (name: string) => items.find((item) => item.engine === name);
+  const aria2 = find('aria2');
+  const gopeed = find('gopeed');
+  const curl = find('curl');
+  return [
+    {
+      value: 'auto' as const,
+      title: '自动',
+      tag: '',
+      desc: '按 aria2c → gopeed → curl 的顺序选第一个可用的',
+      available: true
+    },
+    {
+      value: 'aria2' as const,
+      title: 'aria2c',
+      tag: '推荐',
+      desc: '支持自定义请求头，最多 16 条连接',
+      available: aria2?.available ?? false
+    },
+    {
+      value: 'gopeed' as const,
+      title: 'gopeed',
+      tag: '',
+      desc: '连接更多（实测约 35），但不能发自定义请求头',
+      available: gopeed?.available ?? false
+    },
+    {
+      value: 'curl' as const,
+      title: 'curl',
+      tag: '兜底',
+      desc: '始终单连接，任何环境基本都有',
+      available: curl?.available ?? false
+    }
+  ];
+});
+
+/** 缺失的引擎名，用于展示安装引导。 */
+const missingEngines = computed(() =>
+  (engineInfo.value?.items ?? [])
+    .filter((item) => !item.available)
+    .map((item) => (item.engine === 'aria2' ? 'aria2c' : item.engine))
+);
+
+/** 越界提示放在页面上，而不是保存时才报错。 */
+const threadWarningText = computed(() => {
+  const info = threadInfo.value;
+  if (!info) return '';
+  const value = Number(globalThreadsInput.value);
+  const max = effectiveMaxThreads.value;
+  if (!Number.isFinite(value) || value < 1 || value > max) {
+    return `全局并发需在 1 到 ${max} 之间`;
+  }
+  if (engineInput.value === 'curl') {
+    return 'curl 不分片并发，无论设多少都只用 1 条连接。';
+  }
+  if (value >= max) {
+    return engineInput.value === 'gopeed'
+      ? `已到 gopeed 实测上限 ${max} 条。并发过高时部分平台会限速。`
+      : `已到 aria2 单服务器上限 ${max} 条。并发过高时部分平台会限速或直接拒绝。`;
+  }
+  return '';
+});
+
+/** 当前引擎允许的最大并发：aria2 16、gopeed 35、curl 1。 */
+const effectiveMaxThreads = computed(() => {
+  if (engineInput.value === 'gopeed') return threadInfo.value?.maxGopeed ?? 35;
+  if (engineInput.value === 'curl') return 1;
+  return threadInfo.value?.maxConfigurable ?? 16;
+});
 const loginMode = ref<LoginMode>('cookie');
 const accountInput = ref('');
 const passwordInput = ref('');
@@ -225,8 +417,10 @@ const toastVisible = ref(false);
 const abilities = [
   { label: '解析分享', text: '10 家网盘都能识别，支持提取码，也能从「提取码: xxxx」这类文本里自动取' },
   { label: '浏览目录', text: '列出个人网盘目录，或按文件名搜索' },
+  { label: '文件管理', text: '建文件夹、改名、移动、删除；删除前 AI 会先复述条目名与数量' },
+  { label: '分享与转存', text: '为文件建分享链接；蓝奏优享没有建分享接口，蓝奏云没有转存接口' },
   { label: '上传', text: '按平台走各自的通道：OSS 分片、预签名、S3 直传或单次表单' },
-  { label: '下载', text: '交给执行环境的 curl，支持断点续传，文件直接落在服务器上' },
+  { label: '下载', text: '交给执行环境的 aria2c 多线程，不可用时退回 curl，都支持断点续传' },
   { label: '登录', text: '123 支持账号密码，迅雷与光鸭支持短信验证码，其余粘贴 Cookie' }
 ];
 
@@ -272,6 +466,19 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 每平台输入框：空串表示跟随全局，其余转成数字。 */
+function onPlatformThreadInput(platform: Platform, event: Event): void {
+  const raw = (event.target as HTMLInputElement).value.trim();
+  const next = { ...platformThreadInput.value };
+  if (!raw) {
+    delete next[platform];
+  } else {
+    const num = Number(raw);
+    next[platform] = Number.isFinite(num) ? Math.trunc(num) : '';
+  }
+  platformThreadInput.value = next;
+}
+
 function toast(text: string): void {
   toastText.value = text;
   toastVisible.value = true;
@@ -284,10 +491,19 @@ function applyStatus(status: Status): void {
   platforms.value = status.platforms;
   jobs.value = status.jobs;
   effectiveDir.value = status.settings.effectiveDownloadDir || '';
+  if (status.threads) {
+    threadInfo.value = status.threads;
+  }
+  if (status.engine) {
+    engineInfo.value = status.engine;
+  }
   // 用户正在输入时不要抢输入框。
   if (document.activeElement?.tagName !== 'INPUT') {
     downloadDirInput.value = status.settings.downloadDir;
     notifyInput.value = status.settings.notifyOnFinish;
+    globalThreadsInput.value = status.threads?.global ?? status.settings.globalThreads ?? 16;
+    platformThreadInput.value = { ...(status.threads?.byPlatform ?? status.settings.threadsByPlatform ?? {}) };
+    engineInput.value = status.settings.downloadEngine ?? 'auto';
   }
 }
 
@@ -304,11 +520,21 @@ async function refresh(): Promise<void> {
 async function saveSettings(): Promise<void> {
   busy.value = true;
   try {
+    // 空串表示清除覆盖，回到跟随全局值；界面用 0 表达。
+    const byPlatform: Record<string, number> = {};
+    for (const [platform, value] of Object.entries(platformThreadInput.value)) {
+      const num = Number(value);
+      if (Number.isFinite(num) && num > 0) byPlatform[platform] = Math.trunc(num);
+    }
     const result = (await api.invoke('ui.saveSettings', {
       downloadDir: downloadDirInput.value.trim(),
-      notifyOnFinish: notifyInput.value
+      notifyOnFinish: notifyInput.value,
+      globalThreads: Number(globalThreadsInput.value),
+      threadsByPlatform: byPlatform,
+      downloadEngine: engineInput.value
     })) as { settings: Status['settings'] };
     downloadDirInput.value = result.settings.downloadDir;
+    await refresh();
     toast('设置已保存');
   } catch (error) {
     toast('保存失败：' + message(error));

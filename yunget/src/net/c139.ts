@@ -10,8 +10,9 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { gunzipSync } from 'node:zlib';
 import { request, parseJson, type HttpResponse } from './http';
 import { PluginError } from '../core/errors';
+import { sleep } from '../core/format';
 import { sendRange } from './exec';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const SHARE_HOST = 'https://share-kd-njs.yun.139.com';
 const PERSONAL_HOST = 'https://personal-kd-njs.yun.139.com';
@@ -381,6 +382,164 @@ export class C139Client {
     const url = String(json?.data?.url ?? '');
     if (!url) throw new PluginError('PAN_ERROR', '139 网盘取链失败');
     return { url, headers, refreshedCredential: this.cookie || undefined };
+  }
+
+  // ---------- 写操作 ----------
+
+  /** 新建文件夹：与上传预创建共用端点，靠 `type` 区分。 */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const json = await this.personalCall('/hcy/file/create', {
+      parentFileId: parentId || '/',
+      name,
+      description: '',
+      type: 'folder',
+      fileRenameMode: 'force_rename'
+    });
+    const fileId = String(json?.data?.fileId ?? '');
+    if (!fileId) throw new PluginError('PAN_ERROR', '139 网盘未返回新建目录的 id');
+    return fileId;
+  }
+
+  /** 重命名：只看整体成功标志，不校验 data。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.ensureLogin();
+    await this.personalCall('/hcy/file/update', { fileId: itemId, name: newName, description: '' });
+  }
+
+  /** 移动：返回 taskId，要轮询到 Succeed 或进度满。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    const json = await this.personalCall('/hcy/file/batchMove', {
+      fileIds: itemIds,
+      toParentFileId: destParentId || '/'
+    });
+    await this.waitTask(String(json?.data?.taskId ?? ''), '移动');
+  }
+
+  /** 删除：进回收站，不需要传父目录。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const json = await this.personalCall('/hcy/recyclebin/batchTrash', {
+      fileIds: items.map((item) => item.id)
+    });
+    await this.waitTask(String(json?.data?.taskId ?? ''), '删除');
+  }
+
+  /**
+   * 等待批处理任务完成。
+   * 成功条件是状态 Succeed 或进度 100%；任一子项 errCode 非 0000 即失败。
+   */
+  private async waitTask(taskId: string, action: string): Promise<void> {
+    if (!taskId) return;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await sleep(attempt === 0 ? 500 : 800);
+      const json = await this.personalCall('/hcy/task/get', { taskId });
+      const info = json?.data?.taskInfo;
+      const status = String(info?.status ?? '');
+      const progress = Number(info?.progress ?? 0);
+      const results: any[] = json?.data?.batchFileResults ?? [];
+      const failed = results.find(
+        (item) => item?.errCode !== undefined && item?.errCode !== null && String(item.errCode) !== '0000'
+      );
+      if (failed) {
+        throw new PluginError('PAN_ERROR', `139 ${action}失败（${failed.errCode}）`);
+      }
+      if (status === 'Succeed' || progress >= 100) return;
+    }
+    throw new PluginError('PAN_ERROR', `139 等待${action}完成超时`);
+  }
+
+  /**
+   * 创建分享。提取码由服务端生成，不能指定。
+   * `period` 是天数，永久时字段要整个省略，而不是发 0 或 -1。
+   * body 被包在 `getOutLinkReq` 下，签名按这个完整外层算。
+   */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    const account = accountOf(this.cookie);
+    const days = options.expireDays ?? 0;
+    const request: Record<string, unknown> = {
+      subLinkType: 0,
+      encrypt: 1,
+      coIDLst: items.filter((item) => !item.isDir).map((item) => item.id),
+      caIDLst: items.filter((item) => item.isDir).map((item) => item.id),
+      pubType: 1,
+      dedicatedName: options.title || '分享文件',
+      periodUnit: 1,
+      viewerLst: [],
+      extInfo: { isWatermark: 0, shareChannel: '3001' },
+      commonAccountInfo: { account, accountType: 1 }
+    };
+    if (days > 0) request.period = Math.min(days, 30);
+
+    const json = await this.personalCall('/orchestration/personalCloud-rebuild/outlink/v1.0/getOutLink', {
+      getOutLinkReq: request
+    });
+    const entry = json?.data?.getOutLinkRes?.getOutLinkResSet?.[0];
+    const url = String(entry?.linkUrl ?? '');
+    if (!url) throw new PluginError('PAN_ERROR', '139 网盘未返回分享链接');
+    return {
+      shareId: String(entry?.linkID ?? ''),
+      url,
+      passcode: String(entry?.passwd ?? '')
+    };
+  }
+
+  /**
+   * 转存别人分享：先建批处理任务，再轮询任务详情。
+   * `contentInfoList` 的元素要加前导 `/`，`catalogInfoList` 不加。
+   */
+  async transfer(
+    shareId: string,
+    _password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const account = accountOf(this.cookie);
+    const taskInfo = {
+      contentInfoList: items.filter((item) => !item.isDir).map((item) => `/${item.id}`),
+      catalogInfoList: items.filter((item) => item.isDir).map((item) => item.id),
+      newCatalogID: targetParentId || '/',
+      linkID: shareId,
+      newCatalogName: '手机图片',
+      needPassword: true
+    };
+    const created = await this.shareCall(
+      '/yun-share/richlifeApp/devapp/IBatchOprTask/createOuterLinkBatchOprTask',
+      {
+        createOuterLinkBatchOprTaskReq: {
+          msisdn: account,
+          ownerAccount: '',
+          taskType: 1,
+          taskInfo,
+          linkID: shareId,
+          needPassword: true
+        },
+        commonAccountInfo: { account, accountType: 1 }
+      },
+      true
+    );
+    const taskId = String(created?.data?.taskID ?? '');
+    if (!taskId) return;
+
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await sleep(attempt === 0 ? 500 : 1000);
+      const json = await this.shareCall(
+        '/yun-share/richlifeApp/devapp/IBatchOprTask/queryBatchOprTaskDetail',
+        {
+          queryBatchOprTaskDetailReq: { taskID: taskId, msisdn: account },
+          commonAccountInfo: { account, accountType: 1 }
+        },
+        true
+      );
+      const task = json?.data?.batchOprTask;
+      const progress = Number(task?.progress ?? 0);
+      if (progress >= 100 && Number(task?.taskStatus ?? 0) === 2) return;
+    }
+    throw new PluginError('PAN_ERROR', '139 等待转存完成超时');
   }
 
   /**

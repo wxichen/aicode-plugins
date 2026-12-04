@@ -12,7 +12,7 @@ import { buildQuery, sortedForm, sleep } from '../core/format';
 import { baiduDigests } from '../core/files';
 import { sendRange } from './exec';
 import { PluginError } from '../core/errors';
-import type { DriveItem, DownloadTarget } from './types';
+import type { DriveItem, DownloadTarget, ShareOptions, ShareResult } from './types';
 
 const APP_ID = '250528';
 const APP_VERSION = '13.15.4';
@@ -93,8 +93,16 @@ interface TransferResult {
 const HOSTS = {
   pan: 'https://pan.baidu.com',
   pcs: 'https://d.pcs.baidu.com',
-  passport: 'https://passport.baidu.com'
+  passport: 'https://passport.baidu.com',
+  /** 重命名接口只在 yun.baidu.com 上可用。 */
+  yun: 'https://yun.baidu.com'
 };
+
+/** 百度分享必须带 4 位提取码，未指定时随机生成一个。 */
+function randomPasscode(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  return Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+}
 
 export class BaiduClient {
   private cookie: string;
@@ -109,7 +117,8 @@ export class BaiduClient {
 
   /** @internal 仅测试使用。 */
   __setHost(pan: string, pcs: string): void {
-    this.hosts = { pan, pcs, passport: this.hosts.passport };
+    // yun 跟着 pan 走：两者在真实环境是一个域名的两个入口，替身服务也只有一个。
+    this.hosts = { pan, pcs, passport: this.hosts.passport, yun: pan };
     this.uploadBase = pcs;
   }
 
@@ -719,6 +728,200 @@ export class BaiduClient {
     }
     onProgress?.(size);
     return { fsId: String(commit?.fs_id ?? '') || undefined, instant: false };
+  }
+
+  // ---------- 写操作 ----------
+
+  /** 百度所有写操作以绝对路径定位，这里统一拼路径。 */
+  private pathOf(item: DriveItem): string {
+    return item.path || item.name;
+  }
+
+  private async fileManager(
+    opera: string,
+    form: string,
+    options: { host?: string; contentType?: string; referer?: string; extraQuery?: Record<string, number> } = {}
+  ): Promise<any> {
+    const token = await this.bdstoken();
+    const query: Record<string, string | number> = {
+      async: opera === 'rename' ? 0 : 2,
+      onnest: 'fail',
+      opera,
+      bdstoken: token,
+      clienttype: 0,
+      app_id: APP_ID,
+      web: 1,
+      ...(options.extraQuery ?? {})
+    };
+    const host = options.host ?? this.hosts.pan;
+    const response = await request(`${host}/api/filemanager?${buildQuery(query)}`, {
+      method: 'POST',
+      headers: {
+        Cookie: this.cookie,
+        'User-Agent': UA_BAIDU_APP,
+        'Content-Type': options.contentType ?? 'application/x-www-form-urlencoded',
+        ...(options.referer ? { Referer: options.referer } : {})
+      },
+      body: form
+    });
+    const json = parseJson(response, '百度网盘');
+    if (Number(json?.errno ?? 0) !== 0) {
+      const code = Number(json.errno);
+      throw new PluginError('PAN_ERROR', `百度操作失败（errno=${code} ${errnoHint(code)}）`);
+    }
+    return json;
+  }
+
+  /**
+   * 新建文件夹。
+   * 不能用 `filemanager?opera=mkdir`，纯 Cookie 认证下它恒返回 errno=2。
+   */
+  async mkdir(parentId: string, name: string): Promise<string> {
+    this.ensureLogin();
+    const token = await this.bdstoken();
+    const parent = parentId || '/';
+    const path = parent.endsWith('/') ? `${parent}${name}` : `${parent}/${name}`;
+    const response = await request(
+      `${this.hosts.pan}/api/create?a=commit&channel=chunlei&web=1&app_id=${APP_ID}&clienttype=0&bdstoken=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: this.cookie,
+          'User-Agent': UA_BAIDU_APP,
+          Referer: 'https://yun.baidu.com/disk/main',
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+        },
+        body: `path=${encodeURIComponent(path)}&isdir=1&size&block_list=%5B%5D&method=post&dataType=json`
+      }
+    );
+    const json = parseJson(response, '百度网盘');
+    if (Number(json?.errno ?? 0) !== 0) {
+      const code = Number(json.errno);
+      throw new PluginError('PAN_ERROR', `百度创建文件夹失败（errno=${code} ${errnoHint(code)}）`);
+    }
+    // 百度以路径为身份，没有返回 id。
+    return path;
+  }
+
+  /** 重命名：主机是 yun.baidu.com，content-type 不带 charset。 */
+  async rename(itemId: string, newName: string): Promise<void> {
+    this.ensureLogin();
+    const filelist = JSON.stringify([{ path: itemId, newname: newName }]);
+    await this.fileManager('rename', `filelist=${encodeURIComponent(filelist)}`, {
+      host: this.hosts.yun,
+      referer: 'https://yun.baidu.com/disk/main'
+    });
+  }
+
+  /** 移动：`newname` 必须填原名，否则会被当重命名处理。 */
+  async move(itemIds: string[], destParentId: string): Promise<void> {
+    this.ensureLogin();
+    const dest = destParentId || '/';
+    const items = itemIds.map((path) => ({
+      path,
+      dest,
+      newname: path.split('/').pop() ?? ''
+    }));
+    await this.fileManager(
+      'move',
+      `filelist=${encodeURIComponent(JSON.stringify(items))}`,
+      { referer: 'https://yun.baidu.com/disk/main' }
+    );
+  }
+
+  /** 删除：`newVerify=1` 跳过二次确认，`filelist` 是字符串数组。 */
+  async remove(items: DriveItem[]): Promise<void> {
+    this.ensureLogin();
+    const paths = items.map((item) => this.pathOf(item));
+    await this.fileManager(
+      'delete',
+      `filelist=${encodeURIComponent(JSON.stringify(paths))}`,
+      {
+        contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
+        referer: 'https://yun.baidu.com/disk/main',
+        extraQuery: { newVerify: 1 }
+      }
+    );
+  }
+
+  /** 创建分享：`fid_list` 用 fs_id，百度提取码必填。 */
+  async createShare(items: DriveItem[], options: ShareOptions = {}): Promise<ShareResult> {
+    this.ensureLogin();
+    const token = await this.bdstoken();
+    const fsIds = items.map((item) => item.token || item.id);
+    const passcode = options.passcode || randomPasscode();
+    const period = Math.min(options.expireDays ?? 0, 30);
+    const body =
+      `fid_list=${encodeURIComponent(JSON.stringify(fsIds))}` +
+      `&schannel=4&channel_list=%5B%5D&period=${period}&pwd=${encodeURIComponent(passcode)}`;
+    const response = await request(
+      `${this.hosts.pan}/share/set?channel=chunlei&web=1&app_id=${APP_ID}&bdstoken=${encodeURIComponent(token)}&clienttype=0`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: this.cookie,
+          'User-Agent': UA_BAIDU_APP,
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          Referer: 'https://yun.baidu.com/disk/main'
+        },
+        body
+      }
+    );
+    const json = parseJson(response, '百度网盘');
+    if (Number(json?.errno ?? 0) !== 0) {
+      const code = Number(json.errno);
+      throw new PluginError('PAN_ERROR', `百度创建分享失败（errno=${code} ${errnoHint(code)}）`);
+    }
+    const short = String(json?.shorturl ?? json?.link ?? '').replace(/^\/+/, '');
+    const shareId = String(json?.shareid ?? '');
+    if (!short && !shareId) throw new PluginError('PAN_ERROR', '百度未返回分享链接');
+    return {
+      shareId: shareId || short,
+      url: short ? `https://pan.baidu.com/s/${short}` : `https://pan.baidu.com/s/1${shareId}`,
+      passcode
+    };
+  }
+
+  /** 转存分享：沿用取链时已有的单文件转存，这里改成批量。 */
+  async transfer(
+    shareId: string,
+    _password: string,
+    items: DriveItem[],
+    targetParentId: string
+  ): Promise<void> {
+    this.ensureLogin();
+    if (items.length === 0) throw new PluginError('PARAM_INVALID', '没有要转存的条目');
+    const token = await this.bdstoken();
+    const sekey = items[0].shareToken ?? '';
+    const params: Record<string, string | number> = {
+      shareid: items[0].shareId ?? shareId,
+      from: items[0].userId ?? '',
+      channel: 'chunlei',
+      ondup: 'newcopy',
+      web: 1,
+      app_id: APP_ID,
+      bdstoken: token
+    };
+    if (sekey) params.sekey = sekey;
+    const fsIds = items.map((item) => item.token || item.id);
+    // 必须先把登录 Cookie 里的历史 BDCLND 剔掉再写入本次 sekey，否则会 errno=2。
+    const cookie = sekey ? replaceCookie(this.cookie, 'BDCLND', sekey) : this.cookie;
+    const response = await request(`${this.hosts.pan}/share/transfer?${buildQuery(params)}`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        'User-Agent': UA_CHROME,
+        Origin: 'https://pan.baidu.com',
+        Referer: 'https://pan.baidu.com/s/',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: `fsidlist=${encodeURIComponent(JSON.stringify(fsIds))}&path=${encodeURIComponent(targetParentId || '/')}`
+    });
+    const json = parseJson(response, '百度网盘');
+    if (Number(json?.errno ?? 0) !== 0) {
+      const code = Number(json.errno);
+      throw new PluginError('PAN_ERROR', `百度转存失败（errno=${code} ${errnoHint(code)}）`);
+    }
   }
 }
 
