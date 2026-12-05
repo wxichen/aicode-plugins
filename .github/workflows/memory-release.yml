@@ -1,0 +1,34 @@
+name: release-memory
+
+on:
+  push:
+    tags: ['memory-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install
+        working-directory: memory-manager
+        run: npm ci
+      - name: Typecheck and build
+        working-directory: memory-manager
+        run: |
+          npm run typecheck
+          npm run build
+      - name: Package
+        working-directory: memory-manager
+        run: |
+          id=$(node -p "require('./plugin.json').id")
+          version=$(node -p "require('./plugin.json').version")
+          zip -r "../${id}_${version}.zip" plugin.json dist assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: '*.zip'
