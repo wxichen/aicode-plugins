@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-memory-manager",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "AiCode 记忆管理插件 wxichen.memory",
   "scripts": {
     "build": "node build.mjs",

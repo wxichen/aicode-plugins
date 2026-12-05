@@ -50,7 +50,7 @@
             @click="dirSheetOpen = true">
             <span class="dir-picker-main">
               <span class="dir-picker-label">记忆目录</span>
-              <span class="dir-picker-value">{{ projectDir || '未选择' }}</span>
+              <span class="dir-picker-value">{{ currentDirLabel }}</span>
             </span>
             <svg class="dir-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -63,7 +63,7 @@
               <div v-if="index > 0" class="aicode-divider"></div>
               <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
                 <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  badge="项目" :selectable="false" @click="openDetail(item)"></aicode-row>
+                  :badge="item.projectAlias || '项目'" :selectable="false" @click="openDetail(item)"></aicode-row>
               </aicode-swipe-row>
             </template>
           </template>
@@ -74,7 +74,18 @@
       <section v-show="view === 'detail'" class="view">
         <aicode-group title="信息" :collapsible="false">
           <aicode-info-row label="范围" :value="currentItem ? scopeLabel(currentItem.scope) : ''" />
-          <aicode-divider flat></aicode-divider>
+          <template v-if="currentItem?.scope === 'project'">
+            <div class="aicode-divider"></div>
+            <div class="meta-row">
+              <span class="meta-label">所属项目</span>
+              <span class="meta-value">{{ currentItem?.projectAlias || '未命名' }}</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">记忆目录</span>
+              <span class="meta-value meta-mono">{{ currentItem?.projectDir || '' }}</span>
+            </div>
+          </template>
+          <div class="aicode-divider"></div>
           <aicode-info-row label="文件" :value="currentItem ? currentItem.fileName : ''" />
         </aicode-group>
         <aicode-group title="描述" :collapsible="false">
@@ -111,11 +122,11 @@
 
     <aicode-bottom-sheet v-model="dirSheetOpen" title="选择项目目录">
       <aicode-group :collapsible="false">
-        <template v-for="(name, index) in projectCandidates" :key="name">
+        <template v-for="(item, index) in projectCandidates" :key="item.dir">
           <div v-if="index > 0" class="aicode-divider"></div>
-          <aicode-row :title="name" :subtitle="candidateSubtitle(name)"
-            :badge="name === projectDir ? '当前' : ''" :chevron="false"
-            @click="chooseDir(name)"></aicode-row>
+          <aicode-row :title="item.alias" :subtitle="candidateSubtitle(item)"
+            :badge="item.dir === projectDir ? '当前' : ''" :chevron="false"
+            @click="chooseDir(item.dir)"></aicode-row>
         </template>
       </aicode-group>
     </aicode-bottom-sheet>
@@ -131,6 +142,19 @@ interface MemoryItem {
   name: string;
   description: string;
   content: string;
+  /** 项目记忆所属目录名；全局记忆为空。 */
+  projectDir?: string;
+  /** 项目记忆展示用别名；全局记忆为空。 */
+  projectAlias?: string;
+}
+
+interface CandidateItem {
+  dir: string;
+  count: number;
+  alias: string;
+  verified: boolean;
+  path: string;
+  host: string;
 }
 
 interface ListResult {
@@ -144,9 +168,9 @@ interface ContextResult {
   globalRoot: string;
   projectRoot: string | null;
   projectNote: string;
-  projectCandidates: string[];
-  candidateCounts: Record<string, number>;
+  projectCandidates: CandidateItem[];
   currentProjectDir: string;
+  currentProjectAlias: string;
 }
 
 export default defineComponent({
@@ -162,8 +186,8 @@ export default defineComponent({
       workspace: '',
       projectDir: '',
       projectNote: '',
-      projectCandidates: [] as string[],
-      candidateCounts: {} as Record<string, number>,
+      projectCandidates: [] as CandidateItem[],
+      currentProjectAlias: '',
       dirSheetOpen: false,
       busy: false,
       saving: false,
@@ -191,6 +215,11 @@ export default defineComponent({
         { value: 'global', label: '全局记忆' },
         { value: 'project', label: '项目记忆' }
       ];
+    },
+    currentDirLabel(): string {
+      if (!this.projectDir) return '未选择';
+      const hit = this.projectCandidates.find((item) => item.dir === this.projectDir);
+      return hit ? `${hit.alias}（${hit.dir}）` : this.projectDir;
     }
   },
 
@@ -233,7 +262,7 @@ export default defineComponent({
         });
         this.projectNote = context.projectNote;
         this.projectCandidates = context.projectCandidates;
-        this.candidateCounts = context.candidateCounts;
+        this.currentProjectAlias = context.currentProjectAlias;
         if (!this.projectDir && context.currentProjectDir) this.projectDir = context.currentProjectDir;
 
         const global = await aicode.invoke<ListResult>('pages.memory.list', {
@@ -315,9 +344,8 @@ export default defineComponent({
         this.saving = false;
       }
     },
-    candidateSubtitle(name: string): string {
-      const count = this.candidateCounts[name] ?? 0;
-      return count > 0 ? `${count} 条记忆` : '暂无记忆';
+    candidateSubtitle(item: CandidateItem): string {
+      return item.count > 0 ? `${item.count} 条记忆 · ${item.dir}` : `暂无记忆 · ${item.dir}`;
     },
     async chooseDir(name: string) {
       if (name === this.projectDir) {
@@ -369,6 +397,31 @@ export default defineComponent({
 
 .scope-tabs {
   margin-top: 4px;
+}
+
+.meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 16px;
+  font-size: calc(14px * var(--aicode-font-scale));
+}
+
+.meta-label {
+  flex: none;
+  color: var(--aicode-on-surface-variant);
+}
+
+.meta-value {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.meta-mono {
+  font-family: var(--aicode-font-mono);
+  font-size: calc(13px * var(--aicode-font-scale));
 }
 
 .dir-picker {

@@ -43,6 +43,11 @@ function projectsRoot(): string {
   return path.join(aicodeRoot(), 'memory', 'projects');
 }
 
+/** 所有远端模式下的项目记忆目录名；本地模式靠工作区路径定位，不走这里。 */
+export function listProjectDirs(): string[] {
+  return listDirs(projectsRoot());
+}
+
 /** 宿主按 `<项目名>-<MD5(host:port:路径) 前 8 位>` 命名项目目录。 */
 const PROJECT_KEY = /^(.*)-[0-9a-f]{8}$/;
 
