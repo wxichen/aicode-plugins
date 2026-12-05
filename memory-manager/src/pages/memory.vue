@@ -63,7 +63,7 @@
               <div v-if="index > 0" class="aicode-divider"></div>
               <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
                 <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  :badge="item.projectAlias || '项目'" :selectable="false" @click="openDetail(item)"></aicode-row>
+                  :badge="item.label || ''" :selectable="false" @click="openDetail(item)"></aicode-row>
               </aicode-swipe-row>
             </template>
           </template>
@@ -76,10 +76,12 @@
           <aicode-info-row label="范围" :value="currentItem ? scopeLabel(currentItem.scope) : ''" />
           <template v-if="currentItem?.scope === 'project'">
             <div class="aicode-divider"></div>
-            <div class="meta-row">
-              <span class="meta-label">所属项目</span>
-              <span class="meta-value">{{ currentItem?.projectAlias || '未命名' }}</span>
-            </div>
+            <button type="button" class="meta-row meta-row-action" :disabled="busy" @click="openLabelEdit">
+              <span class="meta-label">项目标签</span>
+              <span class="meta-value" :class="{ 'meta-empty': !currentItem?.label }">
+                {{ currentItem?.label || '未设置' }}
+              </span>
+            </button>
             <div class="meta-row">
               <span class="meta-label">记忆目录</span>
               <span class="meta-value meta-mono">{{ currentItem?.projectDir || '' }}</span>
@@ -105,6 +107,10 @@
           <aicode-field label="描述">
             <aicode-input v-model="form.description" :disabled="saving"
               placeholder="一句话摘要，会注入系统提示词" />
+          </aicode-field>
+          <aicode-field label="项目标签">
+            <aicode-input v-model="form.label" :disabled="saving"
+              placeholder="可选，如 aicode-new；留空不显示徽标" />
           </aicode-field>
           <div class="scope-row">
             <span class="scope-label">作用域</span>
@@ -144,8 +150,8 @@ interface MemoryItem {
   content: string;
   /** 项目记忆所属目录名；全局记忆为空。 */
   projectDir?: string;
-  /** 项目记忆展示用别名；全局记忆为空。 */
-  projectAlias?: string;
+  /** 手动打的项目标签；无标签为空串，列表不显示徽标。 */
+  label?: string;
 }
 
 interface CandidateItem {
@@ -153,8 +159,6 @@ interface CandidateItem {
   count: number;
   alias: string;
   verified: boolean;
-  path: string;
-  host: string;
 }
 
 interface ListResult {
@@ -170,7 +174,6 @@ interface ContextResult {
   projectNote: string;
   projectCandidates: CandidateItem[];
   currentProjectDir: string;
-  currentProjectAlias: string;
 }
 
 export default defineComponent({
@@ -182,12 +185,11 @@ export default defineComponent({
       projectItems: [] as MemoryItem[],
       currentItem: null as MemoryItem | null,
       editingItem: null as MemoryItem | null,
-      form: { name: '', description: '', content: '', scope: 'global' as 'global' | 'project' },
+      form: { name: '', description: '', content: '', label: '', scope: 'global' as 'global' | 'project' },
       workspace: '',
       projectDir: '',
       projectNote: '',
       projectCandidates: [] as CandidateItem[],
-      currentProjectAlias: '',
       dirSheetOpen: false,
       busy: false,
       saving: false,
@@ -262,7 +264,6 @@ export default defineComponent({
         });
         this.projectNote = context.projectNote;
         this.projectCandidates = context.projectCandidates;
-        this.currentProjectAlias = context.currentProjectAlias;
         if (!this.projectDir && context.currentProjectDir) this.projectDir = context.currentProjectDir;
 
         const global = await aicode.invoke<ListResult>('pages.memory.list', {
@@ -290,6 +291,7 @@ export default defineComponent({
         name: '',
         description: '',
         content: '',
+        label: '',
         scope: this.activeScope
       };
       this.editNote = '保存后需新开会话，记忆才会进入系统提示词。';
@@ -299,6 +301,9 @@ export default defineComponent({
       this.currentItem = item;
       this.view = 'detail';
     },
+    openLabelEdit() {
+      if (this.currentItem) this.openEdit(this.currentItem);
+    },
     openEdit(item: MemoryItem | null) {
       if (!item) return;
       this.editingItem = item;
@@ -306,9 +311,10 @@ export default defineComponent({
         name: item.name,
         description: item.description,
         content: item.content,
+        label: item.label ?? '',
         scope: item.scope
       };
-      this.editNote = '保存后需新开会话，修改才会进入系统提示词。';
+      this.editNote = '保存后需新开会话，修改才会进入系统提示词。';;
       this.view = 'edit';
     },
     async save() {
@@ -329,6 +335,7 @@ export default defineComponent({
           name,
           description: this.form.description.trim(),
           content: this.form.content,
+          label: this.form.label.trim(),
           fileName: this.editingItem?.fileName ?? ''
         });
         this.notice = '已保存。新开会话后 AI 才会读到这条记忆。';
@@ -424,6 +431,25 @@ export default defineComponent({
   font-size: calc(13px * var(--aicode-font-scale));
 }
 
+.meta-row-action {
+  width: 100%;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.meta-row-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.meta-empty {
+  color: var(--aicode-on-surface-variant);
+}
+
 .dir-picker {
   display: flex;
   align-items: center;
@@ -478,6 +504,8 @@ export default defineComponent({
 }
 
 .scope-label {
+  flex: none;
+  white-space: nowrap;
   font-size: 14px;
   opacity: 0.7;
 }

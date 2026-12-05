@@ -46,20 +46,17 @@ try {
   assert.equal(ctx.projectCandidates.length, 1);
   assert.equal(ctx.projectCandidates[0].dir, dirName);
   assert.equal(ctx.projectCandidates[0].verified, true, '自动绑定应通过哈希校验');
-  assert.equal(ctx.projectCandidates[0].path, remotePath);
 
-  // 列表应带上所属项目
+  // 列表带上目录名；项目标签默认空（不打标签就不显示徽标）
   const list = await invoke('pages.memory.list', { scope: 'project', workspace: remotePath });
   assert.equal(list.items.length, 1);
   assert.equal(list.items[0].projectDir, dirName);
-  assert.ok(list.items[0].projectAlias, '应带别名');
+  assert.equal(list.items[0].label, '', '默认不应凭空给出项目标签');
 
-  // 改名
+  // 目录别名（用于区分存储位置，不是项目名）
   const set = await invoke('pages.alias.set', { dir: dirName, alias: '主工作区', path: remotePath });
   assert.equal(set.verified, true);
   assert.equal(set.display, '主工作区');
-  const list2 = await invoke('pages.memory.list', { scope: 'project', workspace: remotePath });
-  assert.equal(list2.items[0].projectAlias, '主工作区');
 
   // 全局记忆不应带这些字段
   const gl = await invoke('pages.memory.list', { scope: 'global', workspace: remotePath });

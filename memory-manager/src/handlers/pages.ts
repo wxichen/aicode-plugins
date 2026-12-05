@@ -27,6 +27,14 @@ import {
   writeMemoryFile,
   type Memory
 } from './store';
+import {
+  dropLabel,
+  labelKey,
+  labelOf,
+  readLabels,
+  renameLabel,
+  setLabel
+} from './labels';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -81,7 +89,7 @@ async function context(args: PluginArgs) {
   }
 
   const refreshed = readAliases(dataDir());
-  // 多个候选时不预设，但把目录情况给页面：空目录排在后面，最近写入的排前面。
+  // 目录别名只用于区分存储位置，不是项目名；项目标签逐条记忆单独管理。
   const sorted = [...candidates].sort((a, b) => b.updatedAt - a.updatedAt);
   return {
     aicodeRoot: aicodeRoot(),
@@ -92,15 +100,9 @@ async function context(args: PluginArgs) {
       dir: item.dir,
       count: item.count,
       alias: displayName(item.dir, refreshed[item.dir]),
-      verified: refreshed[item.dir]?.verified === true,
-      path: refreshed[item.dir]?.path ?? '',
-      host: refreshed[item.dir]?.host ?? ''
+      verified: refreshed[item.dir]?.verified === true
     })),
-    currentProjectDir: project.root ? project.root.split('/').pop() ?? '' : '',
-    currentProjectAlias: (() => {
-      const dir = project.root ? project.root.split('/').pop() ?? '' : '';
-      return dir ? displayName(dir, refreshed[dir]) : '';
-    })()
+    currentProjectDir: project.root ? project.root.split('/').pop() ?? '' : ''
   };
 }
 
@@ -115,13 +117,16 @@ async function list(args: PluginArgs) {
   }
 
   const items = listMemories(root, scope);
-  if (scope === 'global') return { items, root, note: '' };
+  const labels = readLabels(dataDir());
+  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
 
-  // 项目记忆：每条带上所属目录与别名，页面不再自己拼。
-  const dirName = root.split('/').pop() ?? '';
-  const record = readAliases(dataDir())[dirName];
+  // 项目标签是逐条记忆的属性，与它所在的目录无关：同一目录里常混着多个项目。
   return {
-    items: items.map((item) => ({ ...item, projectDir: dirName, projectAlias: displayName(dirName, record) })),
+    items: items.map((item) => ({
+      ...item,
+      projectDir: dirName,
+      label: labelOf(labels, labelKey(scope, dirName, item.fileName))
+    })),
     root,
     note: ''
   };
@@ -151,13 +156,37 @@ async function save(args: PluginArgs) {
   if (previous && previous !== fileName) {
     deleteMemoryFile(root, previous);
   }
+
+  // 标签按文件名存，改名时必须迁移，否则标签静默丢失。
+  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
+  const label = text(args.label);
+  if (previous && previous !== fileName) {
+    renameLabel(dataDir(), labelKey(scope, dirName, previous), labelKey(scope, dirName, fileName));
+  }
+  if (label) setLabel(dataDir(), labelKey(scope, dirName, fileName), label);
+
   return { fileName };
 }
 
 async function remove(args: PluginArgs) {
   const scope = scopeOf(args.scope);
-  const removed = deleteMemoryFile(rootOf(scope, args), text(args.fileName));
+  const root = rootOf(scope, args);
+  const fileName = text(args.fileName);
+  const removed = deleteMemoryFile(root, fileName);
+  if (removed) {
+    const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
+    dropLabel(dataDir(), labelKey(scope, dirName, fileName));
+  }
   return { removed };
+}
+
+async function labelSet(args: PluginArgs) {
+  const scope = scopeOf(args.scope);
+  const fileName = safeFileName(text(args.fileName));
+  const root = rootOf(scope, args);
+  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
+  const result = setLabel(dataDir(), labelKey(scope, dirName, fileName), text(args.label));
+  return { label: result.label };
 }
 
 async function aliasList() {
@@ -219,5 +248,6 @@ export const handlers = {
   'pages.memory.revision': revision,
   'pages.alias.list': aliasList,
   'pages.alias.set': aliasSet,
-  'pages.alias.clear': aliasClear
+  'pages.alias.clear': aliasClear,
+  'pages.label.set': labelSet
 };
