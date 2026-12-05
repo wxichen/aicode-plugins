@@ -14,6 +14,7 @@ import {
 } from './git';
 import { aicodeRoot } from './paths';
 import { listServers, setHeader, clearHeaders } from './mcp';
+import { deleteSecret, listSecrets, saveSecret } from './secrets';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -45,6 +46,9 @@ async function list(args: PluginArgs) {
     // 只有显式 reveal 才给明文，否则永远是掩码。
     value: reveal ? entry.password : maskSecret(entry.password)
   }));
+  // 密钥库：默认只返回掩码，reveal 时才给明文
+  const secrets = await listSecrets(reveal);
+
   const workspace = text(args.workspace);
   const mcp = workspace
     ? listServers(root, workspace, reveal).map((server) => ({
@@ -58,7 +62,7 @@ async function list(args: PluginArgs) {
         }))
       }))
     : [];
-  return { git, mcp };
+  return { git, secrets, mcp };
 }
 
 /** 写入或替换一条 Git 凭据。 */
@@ -110,10 +114,26 @@ async function clearMcp(args: PluginArgs) {
   return { ok: true };
 }
 
+/** 写入或覆盖一条密钥库条目。 */
+async function secretSave(args: PluginArgs) {
+  const key = text(args.key);
+  const value = raw(args.value);
+  const keys = await saveSecret(key, value);
+  // 回给 AI 的只有掩码，不回显刚写入的明文
+  return { saved: key, secrets: keys };
+}
+
+async function secretRemove(args: PluginArgs) {
+  const key = text(args.key);
+  return { secrets: await deleteSecret(key) };
+}
+
 export const tools = {
   'tools.list': list,
   'tools.gitSave': saveGit,
   'tools.gitRemove': removeGit,
   'tools.mcpSave': saveMcp,
-  'tools.mcpClear': clearMcp
+  'tools.mcpClear': clearMcp,
+  'tools.secretSave': secretSave,
+  'tools.secretRemove': secretRemove
 };

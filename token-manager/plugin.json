@@ -6,7 +6,7 @@
     "default": "Token Manager",
     "zh-CN": "令牌管理"
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -100,6 +100,32 @@
         },
         "inputSchema": "schemas/mcpClear.input.json",
         "handler": "tools.mcpClear"
+      },
+      {
+        "id": "secret_save",
+        "title": {
+          "default": "Save Secret",
+          "zh-CN": "保存密钥"
+        },
+        "description": {
+          "default": "Store a secret in the plugin's Keystore-encrypted key store. Same key overwrites. The value is never echoed back in plain text.",
+          "zh-CN": "把一条密钥存入插件自己的 Keystore 加密密钥库，同名覆盖。写入后不会回显明文。"
+        },
+        "inputSchema": "schemas/secretSave.input.json",
+        "handler": "tools.secretSave"
+      },
+      {
+        "id": "secret_remove",
+        "title": {
+          "default": "Remove Secret",
+          "zh-CN": "删除密钥"
+        },
+        "description": {
+          "default": "Delete one entry from the encrypted key store by key name.",
+          "zh-CN": "按键名删除加密密钥库里的一条记录。"
+        },
+        "inputSchema": "schemas/secretRemove.input.json",
+        "handler": "tools.secretRemove"
       }
     ]
   }

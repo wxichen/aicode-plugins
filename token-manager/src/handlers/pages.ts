@@ -1,6 +1,6 @@
 /** 页面调用的 handler。所有读写都在本进程完成。 */
 
-import { hostCall, log, type PluginArgs } from '@jieapi/plugin-sdk';
+import { log, type PluginArgs } from '@jieapi/plugin-sdk';
 import {
   deleteCredential,
   readCredentials,
@@ -11,6 +11,7 @@ import {
 } from './git';
 import { clearHeaders, listServers, setHeader } from './mcp';
 import { aicodeRoot } from './paths';
+import { deleteSecret, listSecrets, saveSecret } from './secrets';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -67,36 +68,18 @@ async function gitVerify(args: PluginArgs) {
   return verifyCredential(aicodeRoot(), Number(args.index));
 }
 
-// ── 加密密钥库 ───────────────────────────────────────────
-
-/** 键名限制为可见 ASCII，避免与宿主其它键冲突或产生不可读的列表。 */
-const SECRET_KEY = /^[A-Za-z0-9._-]{1,64}$/;
+// ── 加密密钥库（逻辑在 secrets.ts，与 AI 工具共用） ─────
 
 async function secretList() {
-  const { keys } = await hostCall<{ keys: string[] }>('host.secrets.list');
-  const items: { key: string; value: string }[] = [];
-  for (const key of keys) {
-    const { value } = await hostCall<{ value: string }>('host.secrets.get', { key });
-    items.push({ key, value });
-  }
-  return { keys: items.sort((a, b) => a.key.localeCompare(b.key)) };
+  return { keys: await listSecrets(true) };
 }
 
 async function secretSave(args: PluginArgs) {
-  const key = text(args.key);
-  if (!SECRET_KEY.test(key)) throw new Error('键名只允许字母、数字、点、下划线与连字符，最长 64');
-  const value = raw(args.value);
-  if (!value) throw new Error('请填写密钥内容');
-  if (Buffer.byteLength(value, 'utf8') > 64 * 1024) throw new Error('值超过 64 KiB 上限');
-  await hostCall('host.secrets.set', { key, value });
-  return secretList();
+  return { keys: await saveSecret(text(args.key), raw(args.value)) };
 }
 
 async function secretDelete(args: PluginArgs) {
-  const key = text(args.key);
-  if (!SECRET_KEY.test(key)) throw new Error('键名不合法');
-  await hostCall('host.secrets.delete', { key });
-  return secretList();
+  return { keys: await deleteSecret(text(args.key)) };
 }
 
 // ── MCP 鉴权头 ───────────────────────────────────────────
