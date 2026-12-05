@@ -9,7 +9,7 @@
         </svg>
       </aicode-icon-button>
       <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list' && activeTab !== 'provider'" label="新建" @click="openCreate">
+      <aicode-icon-button v-if="view === 'list'" label="新建" @click="openCreate">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -65,20 +65,6 @@
             </template>
           </template>
           <aicode-empty v-else text="暂无 MCP 服务器" />
-        </aicode-group>
-
-        <!-- 模型供应商（只读） -->
-        <aicode-group v-else :collapsible="false">
-          <template v-if="providers.length">
-            <template v-for="(item, index) in providers" :key="item.id">
-              <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-row :title="item.name || item.id"
-                :subtitle="item.modelCount + ' 个模型'"
-                :badge="item.hasKey ? '已配置 Key' : '无 Key'" :chevron="false"></aicode-row>
-            </template>
-          </template>
-          <aicode-empty v-else text="暂无模型供应商" />
-          <p class="hint">模型供应商的 Key 只能在「设置 → AI 供应商」中修改，插件无法读取或写入。</p>
         </aicode-group>
       </section>
 
@@ -146,16 +132,7 @@ interface McpServer {
   headers: McpHeader[];
 }
 
-interface ProviderEntry {
-  id: string;
-  name: string;
-  enabled: boolean;
-  hasKey: boolean;
-  isPlugin: boolean;
-  modelCount: number;
-}
-
-type Tab = 'git' | 'secret' | 'mcp' | 'provider';
+type Tab = 'git' | 'secret' | 'mcp';
 
 interface EditField {
   key: 'host' | 'username' | 'password' | 'key' | 'value' | 'name' | 'headerValue' | 'server';
@@ -174,7 +151,6 @@ export default defineComponent({
       git: [] as GitEntry[],
       secrets: [] as SecretEntry[],
       mcp: [] as McpServer[],
-      providers: [] as ProviderEntry[],
       currentGit: null as GitEntry | null,
       currentSecret: null as SecretEntry | null,
       currentMcp: null as McpServer | null,
@@ -222,8 +198,7 @@ export default defineComponent({
       return [
         { value: 'git', label: 'Git' },
         { value: 'secret', label: '密钥库' },
-        { value: 'mcp', label: 'MCP' },
-        { value: 'provider', label: '供应商' }
+        { value: 'mcp', label: 'MCP' }
       ];
     },
     detailRows(): { label: string; value: string }[] {
@@ -329,9 +304,6 @@ export default defineComponent({
         } else if (this.activeTab === 'mcp') {
           const r = await aicode.invoke<{ servers: McpServer[] }>('pages.mcp.list', { workspace: this.workspace });
           this.mcp = r.servers;
-        } else {
-          const r = await aicode.invoke<{ providers: ProviderEntry[] }>('pages.provider.list');
-          this.providers = r.providers;
         }
       } catch (error) {
         this.errorLine = (error as Error).message || String(error);

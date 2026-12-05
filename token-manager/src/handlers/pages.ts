@@ -130,27 +130,6 @@ async function mcpClear(args: PluginArgs) {
   return mcpList(args);
 }
 
-// ── 模型供应商（只读） ───────────────────────────────────
-
-async function providerList() {
-  const { providers } = await hostCall<{ providers: Record<string, unknown>[] }>(
-    'host.model.listProviders'
-  );
-  // 宿主明确不返回 Key 与地址，这里只做状态展示。
-  return {
-    providers: providers.map((item) => ({
-      id: String(item.id ?? ''),
-      name: String(item.name ?? ''),
-      type: String(item.type ?? ''),
-      enabled: Boolean(item.enabled),
-      hasKey: Boolean(item.hasKey),
-      isPlugin: Boolean(item.isPlugin),
-      isDefault: Boolean(item.isDefault),
-      modelCount: Number(item.modelCount ?? 0)
-    }))
-  };
-}
-
 export const handlers = {
   'pages.git.list': gitList,
   'pages.git.reveal': gitReveal,
@@ -163,6 +142,5 @@ export const handlers = {
   'pages.mcp.list': mcpList,
   'pages.mcp.reveal': mcpReveal,
   'pages.mcp.save': mcpSave,
-  'pages.mcp.clear': mcpClear,
-  'pages.provider.list': providerList
+  'pages.mcp.clear': mcpClear
 };

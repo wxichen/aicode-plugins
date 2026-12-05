@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "index": { "type": "integer", "minimum": 0, "description": "要删除的凭据序号，来自 list 返回的 index。" }
+  },
+  "required": ["index"]
+}

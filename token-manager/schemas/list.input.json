@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "reveal": {
+      "type": "boolean",
+      "description": "返回明文密钥。仅在用户明确要求查看时传 true，否则只返回掩码。"
+    },
+    "workspace": {
+      "type": "string",
+      "description": "当前工作区绝对路径，用于读取该项目的 mcp.json；省略时只返回 Git 凭据。"
+    }
+  }
+}

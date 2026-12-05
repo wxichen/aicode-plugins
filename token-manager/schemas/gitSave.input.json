@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "host": { "type": "string", "description": "凭据主机，如 github.com。" },
+    "username": { "type": "string", "description": "用户名。同主机同用户名视为替换口令。" },
+    "password": { "type": "string", "description": "访问令牌或口令。" },
+    "scheme": { "type": "string", "enum": ["https", "http"], "description": "协议，默认 https。" }
+  },
+  "required": ["host", "password"]
+}

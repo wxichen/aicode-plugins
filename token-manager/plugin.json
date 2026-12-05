@@ -6,7 +6,7 @@
     "default": "Token Manager",
     "zh-CN": "令牌管理"
   },
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -33,6 +33,73 @@
         "slot": "settings.ai",
         "page": "dist/pages/tokens.html",
         "icon": "key"
+      }
+    ],
+    "tools": [
+      {
+        "id": "list",
+        "title": {
+          "default": "List Credentials",
+          "zh-CN": "列出凭据"
+        },
+        "description": {
+          "default": "List Git credentials and MCP request headers with secrets masked. Pass reveal=true only when the user explicitly asks to see a secret.",
+          "zh-CN": "列出 Git 凭据与 MCP 请求头，密钥默认打码。只有用户明确要求查看时才传 reveal=true。"
+        },
+        "inputSchema": "schemas/list.input.json",
+        "handler": "tools.list"
+      },
+      {
+        "id": "git_save",
+        "title": {
+          "default": "Save Git Credential",
+          "zh-CN": "保存 Git 凭据"
+        },
+        "description": {
+          "default": "Create or replace a Git credential (host + token). Same host and username replaces the token; no duplicate entry is created.",
+          "zh-CN": "新增或替换一条 Git 凭据（主机 + 令牌）。同主机同用户名会替换口令，不会重复新增。"
+        },
+        "inputSchema": "schemas/gitSave.input.json",
+        "handler": "tools.gitSave"
+      },
+      {
+        "id": "git_remove",
+        "title": {
+          "default": "Remove Git Credential",
+          "zh-CN": "删除 Git 凭据"
+        },
+        "description": {
+          "default": "Delete a Git credential by its index from the list tool. Destructive: confirm the host with the user first.",
+          "zh-CN": "按列表返回的序号删除一条 Git 凭据。这是破坏性操作：先向用户确认主机再删。"
+        },
+        "inputSchema": "schemas/gitRemove.input.json",
+        "handler": "tools.gitRemove"
+      },
+      {
+        "id": "mcp_save",
+        "title": {
+          "default": "Save MCP Header",
+          "zh-CN": "保存 MCP 请求头"
+        },
+        "description": {
+          "default": "Set one request header on an MCP server in mcp.json, or remove it by passing an empty value. Other fields are preserved.",
+          "zh-CN": "设置 mcp.json 中某个 MCP 服务器的一个请求头；传空值则删除该头。其它字段保持不变。"
+        },
+        "inputSchema": "schemas/mcpSave.input.json",
+        "handler": "tools.mcpSave"
+      },
+      {
+        "id": "mcp_clear",
+        "title": {
+          "default": "Clear MCP Headers",
+          "zh-CN": "清空 MCP 请求头"
+        },
+        "description": {
+          "default": "Remove all request headers from one MCP server.",
+          "zh-CN": "清空某个 MCP 服务器的全部请求头。"
+        },
+        "inputSchema": "schemas/mcpClear.input.json",
+        "handler": "tools.mcpClear"
       }
     ]
   }

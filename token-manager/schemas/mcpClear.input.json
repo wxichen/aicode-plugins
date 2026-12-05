@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "workspace": { "type": "string", "description": "当前工作区绝对路径。" },
+    "scope": { "type": "string", "enum": ["global", "project"], "description": "清除全局还是项目级配置。" },
+    "server": { "type": "string", "description": "MCP 服务器名称。" }
+  },
+  "required": ["workspace", "scope", "server"]
+}
