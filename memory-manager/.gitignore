@@ -1,0 +1,4 @@
+node_modules/
+dist/
+test/.store.test.cjs
+wxichen.memory_*.zip
