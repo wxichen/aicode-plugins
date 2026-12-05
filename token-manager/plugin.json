@@ -1,0 +1,39 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "wxichen.tokens",
+  "name": {
+    "default": "Token Manager",
+    "zh-CN": "令牌管理"
+  },
+  "version": "1.0.0",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "One place to inspect and maintain the credentials AiCode and your projects rely on: Git credentials (masked list, reveal, verify, replace, add, delete), a Keystore-encrypted key store of your own, MCP server request headers, and a read-only view of which model providers have a key configured.",
+    "zh-CN": "集中查看与维护 AiCode 和你项目用到的各类凭据：Git 凭据（脱敏列表、显隐、校验、替换、新增、删除）、插件自己的 Keystore 加密密钥库、MCP 服务器的请求头，以及模型供应商中哪些已配置 Key 的只读状态。"
+  },
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js"
+  },
+  "contributes": {
+    "uiEntries": [
+      {
+        "id": "tokens",
+        "title": {
+          "default": "Token Manager",
+          "zh-CN": "令牌管理"
+        },
+        "slot": "settings.ai",
+        "page": "dist/pages/tokens.html",
+        "icon": "key"
+      }
+    ]
+  }
+}
