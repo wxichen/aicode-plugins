@@ -1,0 +1,25 @@
+{
+  "name": "aicode-plugin-im-bridge",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AiCode 即时通讯桥接插件 wxichen.imbridge",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@jieapi/plugin-sdk": "^0.1.0",
+    "@types/node": "^18.19.130",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "esbuild": "^0.28.2",
+    "jsqr": "^1.4.0",
+    "qrcode-generator": "^2.0.4",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.21",
+    "vue": "^3.5.45",
+    "vue-tsc": "^2.2.12",
+    "ws": "^8.23.1"
+  }
+}
