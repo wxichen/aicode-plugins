@@ -6,7 +6,7 @@
     "default": "Memory Manager",
     "zh-CN": "记忆管理"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {

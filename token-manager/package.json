@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-token-manager",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AiCode 令牌管理插件 wxichen.tokens",
   "scripts": {
     "build": "node build.mjs",
