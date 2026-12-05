@@ -4,19 +4,10 @@ import { log, type PluginArgs } from '@jieapi/plugin-sdk';
 import {
   aicodeRoot,
   globalRoot,
-  listProjectDirs,
   projectCandidateDetails,
   resolveProject,
   type ProjectResolution
 } from './paths';
-import {
-  dirBaseName,
-  displayName,
-  readAliases,
-  removeAlias,
-  setAlias,
-  verifyBinding
-} from './aliases';
 import {
   deleteMemoryFile,
   formatMemory,
@@ -27,14 +18,6 @@ import {
   writeMemoryFile,
   type Memory
 } from './store';
-import {
-  dropLabel,
-  labelKey,
-  labelOf,
-  readLabels,
-  renameLabel,
-  setLabel
-} from './labels';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -43,13 +26,6 @@ function text(value: unknown): string {
 function workspaceOf(args: PluginArgs): string {
   // 页面从 context().workspace 取；SSH 模式下它是远端路径，本地模式是容器路径。
   return text(args.workspace);
-}
-
-/** 插件数据目录，别名文件放在这里（随卸载清理）。 */
-function dataDir(): string {
-  const dir = process.env.AICODE_DATA_DIR;
-  if (!dir) throw new Error('缺少 AICODE_DATA_DIR，无法保存别名');
-  return dir;
 }
 
 function projectRootOf(args: PluginArgs): ProjectResolution {
@@ -74,34 +50,15 @@ async function context(args: PluginArgs) {
   const workspace = workspaceOf(args);
   const project = resolveProject(workspace, text(args.projectDir) || undefined);
   const candidates = projectCandidateDetails(workspace);
-  const aliases = readAliases(dataDir());
-
-  // 唯一候选时自动尝试绑定：哈希回算通过才标记为已确认，否则只记录不认。
-  if (!text(args.projectDir) && candidates.length === 1 && workspace) {
-    const dirName = candidates[0].dir;
-    const existing = aliases[dirName];
-    if (!existing || !existing.verified) {
-      const record = { path: workspace, host: existing?.host ?? '' };
-      if (verifyBinding(dirName, record)) {
-        setAlias(dataDir(), dirName, { alias: existing?.alias ?? dirBaseName(dirName), ...record });
-      }
-    }
-  }
-
-  const refreshed = readAliases(dataDir());
-  // 目录别名只用于区分存储位置，不是项目名；项目标签逐条记忆单独管理。
+  // 多个候选时不预设，但把目录情况给页面：空目录排在后面，最近写入的排前面。
   const sorted = [...candidates].sort((a, b) => b.updatedAt - a.updatedAt);
   return {
     aicodeRoot: aicodeRoot(),
     globalRoot: globalRoot(),
     projectRoot: project.root,
     projectNote: project.note,
-    projectCandidates: sorted.map((item) => ({
-      dir: item.dir,
-      count: item.count,
-      alias: displayName(item.dir, refreshed[item.dir]),
-      verified: refreshed[item.dir]?.verified === true
-    })),
+    projectCandidates: sorted.map((item) => item.dir),
+    candidateCounts: Object.fromEntries(sorted.map((item) => [item.dir, item.count])),
     currentProjectDir: project.root ? project.root.split('/').pop() ?? '' : ''
   };
 }
@@ -115,21 +72,7 @@ async function list(args: PluginArgs) {
     // 项目记忆定位不了不是错误，页面据此展示说明而不是报错。
     return { items: [] as Memory[], root: '', note: (error as Error).message };
   }
-
-  const items = listMemories(root, scope);
-  const labels = readLabels(dataDir());
-  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
-
-  // 项目标签是逐条记忆的属性，与它所在的目录无关：同一目录里常混着多个项目。
-  return {
-    items: items.map((item) => ({
-      ...item,
-      projectDir: dirName,
-      label: labelOf(labels, labelKey(scope, dirName, item.fileName))
-    })),
-    root,
-    note: ''
-  };
+  return { items: listMemories(root, scope), root, note: '' };
 }
 
 async function read(args: PluginArgs) {
@@ -156,69 +99,13 @@ async function save(args: PluginArgs) {
   if (previous && previous !== fileName) {
     deleteMemoryFile(root, previous);
   }
-
-  // 标签按文件名存，改名时必须迁移，否则标签静默丢失。
-  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
-  const label = text(args.label);
-  if (previous && previous !== fileName) {
-    renameLabel(dataDir(), labelKey(scope, dirName, previous), labelKey(scope, dirName, fileName));
-  }
-  if (label) setLabel(dataDir(), labelKey(scope, dirName, fileName), label);
-
   return { fileName };
 }
 
 async function remove(args: PluginArgs) {
   const scope = scopeOf(args.scope);
-  const root = rootOf(scope, args);
-  const fileName = text(args.fileName);
-  const removed = deleteMemoryFile(root, fileName);
-  if (removed) {
-    const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
-    dropLabel(dataDir(), labelKey(scope, dirName, fileName));
-  }
+  const removed = deleteMemoryFile(rootOf(scope, args), text(args.fileName));
   return { removed };
-}
-
-async function labelSet(args: PluginArgs) {
-  const scope = scopeOf(args.scope);
-  const fileName = safeFileName(text(args.fileName));
-  const root = rootOf(scope, args);
-  const dirName = scope === 'project' ? root.split('/').pop() ?? '' : '';
-  const result = setLabel(dataDir(), labelKey(scope, dirName, fileName), text(args.label));
-  return { label: result.label };
-}
-
-async function aliasList() {
-  const map = readAliases(dataDir());
-  return {
-    aliases: listProjectDirs().map((dir) => ({
-      dir,
-      alias: displayName(dir, map[dir]),
-      verified: map[dir]?.verified === true,
-      path: map[dir]?.path ?? '',
-      host: map[dir]?.host ?? ''
-    }))
-  };
-}
-
-async function aliasSet(args: PluginArgs) {
-  const dirName = text(args.dir);
-  if (!dirName) throw new Error('请指定记忆目录');
-  if (!listProjectDirs().includes(dirName)) throw new Error(`记忆目录不存在：${dirName}`);
-  const result = setAlias(dataDir(), dirName, {
-    alias: text(args.alias),
-    path: text(args.path),
-    host: text(args.host)
-  });
-  return { ...result, dir: dirName, display: displayName(dirName, result.record) };
-}
-
-async function aliasClear(args: PluginArgs) {
-  const dirName = text(args.dir);
-  if (!dirName) throw new Error('请指定记忆目录');
-  removeAlias(dataDir(), dirName);
-  return aliasList();
 }
 
 async function revision(args: PluginArgs) {
@@ -245,9 +132,5 @@ export const handlers = {
     return result;
   },
   'pages.memory.remove': remove,
-  'pages.memory.revision': revision,
-  'pages.alias.list': aliasList,
-  'pages.alias.set': aliasSet,
-  'pages.alias.clear': aliasClear,
-  'pages.label.set': labelSet
+  'pages.memory.revision': revision
 };
