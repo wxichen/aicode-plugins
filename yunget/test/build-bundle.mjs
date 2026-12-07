@@ -17,6 +17,7 @@ await build({
         initialConnections, judge, planFor, startAdaptive, advance, IMPROVE_RATIO
       } from './src/jobs/adaptive';
       export { pickEngine, gopeedCanHandle, engineLabel, engineBinary } from './src/jobs/engine';
+      export { parseAria2Received } from './src/jobs/aria2-progress';
       export {
         admit, usedConnections, canAddTask, groupBudget, suggestShare, MAX_TASKS_PER_GROUP
       } from './src/jobs/backpressure';

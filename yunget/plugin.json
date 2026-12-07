@@ -6,7 +6,7 @@
     "default": "YunGet Netdisk",
     "zh-CN": "云取网盘"
   },
-  "version": "1.6.0",
+  "version": "1.6.1",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {

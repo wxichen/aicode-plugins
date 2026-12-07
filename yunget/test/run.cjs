@@ -640,6 +640,25 @@ async function main() {
     assert.match(bundle.engineLabel('gopeed'), /gopeed/);
   });
 
+  console.log('\naria2 进度解析');
+  await test('从 aria2 进度行取出真实已下载字节', async () => {
+    // 回归：file-allocation=none 下 .part 是稀疏文件，stat.size 不可靠，
+    // 进度改为从 aria2 自己的输出里取。
+    assert.equal(bundle.parseAria2Received('[#3dbd05 1.3MiB/118MiB(1%) CN:8 DL:167KiB]'), 1363149);
+    assert.equal(bundle.parseAria2Received('[#32ce32 64KiB/118MiB(0%) CN:4 DL:89KiB]'), 65536);
+    assert.equal(bundle.parseAria2Received('[#abc 512B/118MiB(0%) CN:1 DL:1KiB]'), 512);
+  });
+
+  await test('多行进度取最后一次出现的值', async () => {
+    const text = '[#a1 1KiB/2MiB(0%)]\n[#a1 900KiB/2MiB(44%)]';
+    assert.equal(bundle.parseAria2Received(text), 921600);
+  });
+
+  await test('没有进度行时返回 null，交给 stat 兜底', async () => {
+    assert.equal(bundle.parseAria2Received(''), null);
+    assert.equal(bundle.parseAria2Received('Download Results:'), null);
+  });
+
   console.log('\n各引擎的并发上限');
   await test('aria2 16、gopeed 35、curl 1', async () => {
     assert.equal(bundle.connectionCapFor('aria2'), 16);

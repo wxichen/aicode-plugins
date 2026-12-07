@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-yunget",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "AiCode 网盘插件 wxichen.yunget",
   "scripts": {
     "build": "node build.mjs",

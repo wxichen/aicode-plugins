@@ -14,6 +14,7 @@ import { PLATFORM_LABEL, type Platform } from '../core/link';
 import { engineLabel, resolveEngine, type EngineChoice } from './engine';
 import { ARIA2_MAX_PER_SERVER, DEFAULT_THREADS, resolveThreads, safeCapOf, type ThreadSettings } from './threads';
 import { admit, canAddTask, groupBudget, type RunningTask } from './backpressure';
+import { parseAria2Received } from './aria2-progress';
 
 export type JobState = 'queued' | 'downloading' | 'done' | 'failed' | 'cancelled';
 
@@ -289,17 +290,26 @@ export async function startDownload(
       `C=${configArg}\n` +
       `U=${urlArg}\n` +
       `# 单任务 X 连接、分片 X 路；--continue=true 复用已有 .part。\n` +
-      `aria2c -q --allow-overwrite=true --auto-file-renaming=false --continue=true ` +
+      `# --dir 必须走 shellPath：单引号里的 ~ 不会被展开，文件会落到名为 ~ 的字面目录。\n` +
+      `# --out 直接用 .part 名，monitor 才能靠它的体积推进度。\n` +
+      `# file-allocation 必须是 none：默认预分配会把 .part 一开始就撑到全尺寸，\n` +
+      `# 监控读到的永远是 100%，界面看起来像秒下。\n` +
+      `# --summary-interval=1 让 aria2 每秒吐一行进度，monitor 从里面取真实已下载字节。\n` +
+      `aria2c --allow-overwrite=true --auto-file-renaming=false --continue=true ` +
+      `--file-allocation=none --summary-interval=1 ` +
       `--max-connection-per-server=${connections} --split=${connections} --min-split-size=1M ` +
       `${ariaHeaders} ` +
-      `--dir=${shellQuote(targetDir)} --out=${shellQuote(safeName)} "$U" || {\n` +
+      `--dir=${shellPath(targetDir)} --out=${shellQuote(`${safeName}.part`)} "$U" || {\n` +
       `  # aria2 失败时退回 curl；它写到 .part，回退分支要自己 mv 到目标名，\n` +
       `  # 否则后面的检查会找不到目标文件、把成功的下载判成失败。\n` +
-      `  rm -f "$T"\n` +
+      `  rm -f "$T" "$T.aria2"\n` +
       `  curl -L --fail --retry 2 --retry-delay 1 -K "$C" -o "$T" "$U"\n` +
       `  [ -s "$T" ] || { rm -f "$T" "$C"; exit 1; }\n` +
       `  mv -f "$T" "$Y"\n` +
       `}\n` +
+      `# aria2 成功时 .part 已完整，只是还没换成目标名；失败分支已经 mv 过。\n` +
+      `rm -f "$T.aria2"\n` +
+      `[ -s "$Y" ] || mv -f "$T" "$Y"\n` +
       `[ -s "$Y" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
       `rm -f "$C" "$0"\n`;
 
@@ -434,25 +444,34 @@ async function monitor(job: DownloadJob): Promise<void> {
   let offset = 0;
   let lastSize = 0;
   let lastAt = Date.now();
+  let pendingOutput = '';
+  // aria2 的进度行并非每秒都落在本次 poll 的增量里，已经拿到过的值必须留住；
+  // 否则会回退到 stat.size，而稀疏文件的 st_size 可能直接是全长。
+  let aria2Seen: number | null = null;
 
   for (;;) {
     await sleep(1000);
     if (job.state === 'cancelled') return;
+
+    const parsed = parseAria2Received(pendingOutput);
+    if (parsed !== null) aria2Seen = parsed;
 
     try {
       const stat = await hostCall<{ exists: boolean; size: number }>('host.fs.stat', {
         path: job.tempPath
       });
       if (stat.exists) {
-        job.received = stat.size;
+        // aria2 的 .part 在 none 模式下写的是稀疏文件，stat.size 只反映已写到
+        // 最远偏移，不可信；只有 curl 分支才用它。
+        job.received = aria2Seen ?? stat.size;
         const now = Date.now();
-        const delta = stat.size - lastSize;
+        const delta = job.received - lastSize;
         const elapsed = (now - lastAt) / 1000;
         if (elapsed > 0.5) {
           // 用指数平滑，避免单次采样抖动让速度数字乱跳。
           const instant = delta / elapsed;
           job.speed = job.speed ? job.speed * 0.6 + instant * 0.4 : instant;
-          lastSize = stat.size;
+          lastSize = job.received;
           lastAt = now;
         }
         if (job.total <= 0) job.total = stat.size;
@@ -470,9 +489,11 @@ async function monitor(job: DownloadJob): Promise<void> {
     offset = poll.offset;
 
     if (poll.state === 'running') {
+      pendingOutput = poll.output;
       emit('jobs.changed', { id: job.id, state: job.state, received: job.received });
       continue;
     }
+    pendingOutput = poll.output;
 
     if (poll.state === 'cancelled') {
       job.state = 'cancelled';

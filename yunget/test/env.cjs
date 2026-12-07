@@ -93,6 +93,51 @@ async function main() {
       });
       return;
     }
+    // /slow/ 分块慢发，给「进度体积可见」这类需要观察中间状态的用例。
+    if (req.url.startsWith('/slow/')) {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(payload.length),
+        'Accept-Ranges': 'bytes'
+      });
+      const step = Math.ceil(payload.length / 8);
+      let offset = 0;
+      const tick = () => {
+        if (offset >= payload.length || res.destroyed) {
+          res.end();
+          return;
+        }
+        res.write(payload.subarray(offset, offset + step));
+        offset += step;
+        setTimeout(tick, 40);
+      };
+      tick();
+      return;
+    }
+    // /ok/ 端点不卡 UA，专门给要看 aria2 自己行为的用例用。
+    if (req.url.startsWith('/ok/')) {
+      const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+      if (range) {
+        const start = Number(range[1]);
+        const end = range[2] ? Math.min(Number(range[2]), payload.length - 1) : payload.length - 1;
+        const chunk = payload.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(chunk.length),
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${payload.length}`
+        });
+        res.end(chunk);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(payload.length),
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(payload);
+      return;
+    }
     const ua = String(req.headers['user-agent'] ?? '');
     if (ua.includes('aria2')) {
       res.writeHead(403);
@@ -125,6 +170,98 @@ async function main() {
       assert.ok(fs.existsSync(out), '应生成目标文件');
       assert.equal(fs.statSync(out).size, payload.length);
       assert.ok(fs.readFileSync(out).equals(payload), '内容应与源文件一致');
+    });
+
+    await test('aria2c 用 shellPath 传 --dir，~ 会展开到 $HOME 而不是字面目录', async () => {
+      // 回归：以前 --dir 用的是 shellQuote，单引号内的 `~` 不展开，
+      // aria2 会在工作区下建一个名为 `~` 的目录，把文件写到那里。
+      const home = path.join(tmp, 'home-tilde');
+      const downloads = path.join(home, 'Downloads');
+      fs.mkdirSync(downloads, { recursive: true });
+      const script = path.join(tmp, 'tilde.sh');
+      fs.writeFileSync(
+        script,
+        `set -e\n` +
+        `aria2c -q --allow-overwrite=true --auto-file-renaming=false --continue=true ` +
+        `--dir=${shellPath('~/Downloads')} --out='tilde.bin.part' ` +
+        `${shellQuote(`${base}/ok/file.bin`)}\n`
+      );
+      const result = await run(`HOME=${shellQuote(home)} sh ${shellPath(script)}`);
+      assert.equal(result.code, 0, result.stderr);
+      assert.ok(fs.existsSync(path.join(downloads, 'tilde.bin.part')), '文件应落到 $HOME/Downloads');
+      assert.ok(!fs.existsSync(path.join(tmp, '~')), '不应产生字面量 ~ 目录');
+    });
+
+    await test('aria2 关闭预分配：.part 能体现真实下载进度', async () => {
+      // 回归：默认 prealloc 会把 .part 一开始就撑到全长，monitor 读到 100%，
+      // 界面看起来像秒下。固定 --file-allocation=none 后才能看到真实字节增长。
+      //
+      // 本地服务太快时采样会全部落到全长，所以这里造一个比 payload 大很多的慢速源，
+      // 并且同时用 prealloc 跑一遍做对照：只要 prealloc 一次性就达到全长，
+      // 而 none 出现中间体积，就证明参数真的起作用了。
+      const big = Buffer.alloc(64 * 1024 * 1024);
+      for (let i = 0; i < big.length; i += 4096) big[i] = i % 251;
+      const slowServer = http.createServer((req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(big.length),
+          'Accept-Ranges': 'bytes'
+        });
+        const step = Math.ceil(big.length / 20);
+        let off = 0;
+        const tick = () => {
+          if (off >= big.length || res.destroyed) {
+            res.end();
+            return;
+          }
+          res.write(big.subarray(off, off + step));
+          off += step;
+          setTimeout(tick, 60);
+        };
+        tick();
+      });
+      await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+      const slowUrl = `http://127.0.0.1:${slowServer.address().port}/f.bin`;
+
+      const sample = async (extraArgs, name) => {
+        const out = path.join(tmp, name);
+        fs.rmSync(out, { force: true });
+        const child = require('node:child_process').spawn(
+          'aria2c',
+          [
+            '-q', '--allow-overwrite=true', '--auto-file-renaming=false',
+            '--max-connection-per-server=1', '--split=1',
+            ...extraArgs,
+            `--dir=${tmp}`, `--out=${name}`, slowUrl
+          ],
+          { stdio: 'ignore' }
+        );
+        return new Promise((resolve) => {
+          const sizes = [];
+          const tick = setInterval(() => {
+            try {
+              sizes.push(fs.statSync(out).size);
+            } catch {}
+          }, 60);
+          child.on('exit', () => {
+            clearInterval(tick);
+            resolve(sizes);
+          });
+        });
+      };
+
+      try {
+        const pre = await sample([], 'pre.bin.part');
+        const none = await sample(['--file-allocation=none'], 'none.bin.part');
+        assert.ok(pre.some((s) => s === big.length), `预分配应在早期就达到全长，实测：${pre.slice(0, 5)}`);
+        assert.ok(
+          none.some((s) => s > 0 && s < big.length),
+          `none 应出现中间体积，实测：${none.slice(0, 5)}`
+        );
+      } finally {
+        slowServer.close();
+        slowServer.closeAllConnections && slowServer.closeAllConnections();
+      }
     });
 
     await test('aria2c 失败时回退 curl，且回退结果完整', async () => {
