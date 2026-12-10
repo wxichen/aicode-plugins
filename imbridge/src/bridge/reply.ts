@@ -49,6 +49,26 @@ export interface ReplyResult {
   lastTimestamp: number;
 }
 
+/**
+ * run 结束后文本不一定立刻落库。读到空文本时再等一会儿重试，
+ * 避免明明有回复却回「本轮没有文本输出」。
+ */
+async function collectWithRetry(
+  sessionId: string,
+  startCursor: number,
+  attempts = 6,
+  gapMs = 700
+): Promise<{ messages: ChatMessage[]; text: string }> {
+  let messages = await listMessagesAfter(sessionId, startCursor);
+  let text = collectAssistantText(messages);
+  for (let i = 0; i < attempts && !text; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, gapMs));
+    messages = await listMessagesAfter(sessionId, startCursor);
+    text = collectAssistantText(messages);
+  }
+  return { messages, text };
+}
+
 function lastTimestampOf(messages: ChatMessage[]): number {
   let max = 0;
   for (const message of messages) {
@@ -118,7 +138,9 @@ export async function replyComplete(
     return { sentChunks: 1, status: 'timeout', lastTimestamp };
   }
 
-  const text = collectAssistantText(messages);
+  // run 结束与文本落库之间有间隙，这里再等一会儿，避免误报「没有输出」
+  const collected = await collectWithRetry(sessionId, startCursor);
+  const text = collected.text || collectAssistantText(messages);
   if (!text) {
     await sink.send('本轮没有文本输出');
     return { sentChunks: 1, status: outcome.status, lastTimestamp };
@@ -195,7 +217,9 @@ export async function replyStream(
   const finalTimestamp = lastTimestampOf(finalMessages);
 
   if (sentChunks === 0) {
-    const text = collectAssistantText(finalMessages);
+    // 流式期间一条都没推出去，说明文本可能晚到，再等一会儿
+    const collected = await collectWithRetry(sessionId, startCursor);
+    const text = collectAssistantText(collected.messages.length ? collected.messages : finalMessages);
     if (text) sentChunks += await emitText(sink, text, config.maxChunkChars, true);
     else {
       await sink.send('本轮没有文本输出', true);
@@ -237,7 +261,8 @@ export async function replySummary(
     return { sentChunks: 1, status: outcome.status, lastTimestamp };
   }
 
-  const text = lastAssistantText(messages);
+  const collected = await collectWithRetry(sessionId, startCursor);
+  const text = lastAssistantText(collected.messages.length ? collected.messages : messages);
   if (!text) {
     await sink.send('本轮没有文本输出');
     return { sentChunks: 1, status: outcome.status, lastTimestamp };

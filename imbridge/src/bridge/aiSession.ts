@@ -90,6 +90,8 @@ export async function waitForRun(sessionId: string, timeoutMs = 600000): Promise
 }
 
 export interface WaitOptions {
+  /** 等 run 启动的宽限时间，默认 4 秒。 */
+  startGraceMs?: number;
   /** 总超时。 */
   timeoutMs?: number;
   /** 轮询间隔。 */
@@ -112,10 +114,20 @@ export async function waitForRunPolling(
   const pollMs = options.pollMs ?? 1500;
   const deadline = Date.now() + timeoutMs;
 
+  // sendMessage 返回 accepted 只代表入队，run 还没起来。
+  // 此刻立刻查 getRunState 会拿到 running=false，误判成「已经跑完」，
+  // 于是读不到任何 assistant 文本。先给它一点启动时间。
+  const startGraceMs = options.startGraceMs ?? 4000;
+  const graceDeadline = Date.now() + startGraceMs;
+  let observedRunning = false;
+
   while (Date.now() < deadline) {
     const state = await getRunState(sessionId);
 
-    if (!state.running) {
+    if (state.running) {
+      observedRunning = true;
+    } else if (observedRunning || Date.now() >= graceDeadline) {
+      // 要么已经观察到运行过再结束，要么启动窗口已过且确实没在跑
       return { timedOut: false, status: state.status };
     }
 
