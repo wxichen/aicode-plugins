@@ -1,458 +1,360 @@
 <template>
   <div class="page">
-    <header class="hero">
-      <div>
-        <h1>QQ / 微信桥接</h1>
-        <p class="sub">在 QQ 或微信里发消息，让 AiCode 执行任务并把结果发回来。两个通道可以同时连。</p>
+    <header class="head">
+      <div class="head-main">
+        <h1>桥接</h1>
+        <p class="sub">{{ overviewText }}</p>
       </div>
-      <span class="badge" :class="statusClass">
-        <span class="dot"></span>{{ statusLabel }}
+      <span v-if="status.pendingApprovals > 0" class="pill warn">
+        <span class="dot"></span>待审批 {{ status.pendingApprovals }}
       </span>
+      <span v-else-if="status.error" class="pill warn"><span class="dot"></span>有异常</span>
     </header>
 
-    <section class="statusbar">
-      <div class="stat" :class="channelValueClass('qq')">
-        <span class="stat-label">QQ</span>
-        <span class="stat-value">{{ channelValueText('qq') }}</span>
-      </div>
-      <div class="stat" :class="channelValueClass('weixin')">
-        <span class="stat-label">微信</span>
-        <span class="stat-value">{{ channelValueText('weixin') }}</span>
-      </div>
-      <div class="stat">
-        <span class="stat-label">待审批</span>
-        <span class="stat-value" :class="{ hot: status.pendingApprovals > 0 }">
-          {{ status.pendingApprovals }}
+    <aicode-segmented
+      v-model="tab"
+      :options="tabs"
+      class="tabbar"
+    />
+
+    <!-- ───────────────────────── 账号 ───────────────────────── -->
+    <template v-if="tab === 'accounts'">
+      <div class="list-head">
+        <span class="list-title">机器人账号</span>
+        <span class="list-actions">
+          <aicode-button compact :disabled="busy" @click="addAccount('qq')">+ QQ</aicode-button>
+          <aicode-button compact :disabled="busy" @click="addAccount('weixin')">+ 微信</aicode-button>
         </span>
       </div>
-    </section>
 
-    <p v-if="status.error" class="error">{{ status.error }}</p>
+      <aicode-empty v-if="status.accounts.length === 0" text="还没有账号，加一个 QQ 或微信就能用" />
 
-    <section class="card">
-      <h2>通道</h2>
-      <p class="hint">
-        两个通道各自独立，可以同时在线。开启后会立刻连接，也可以在下面单独断开。
-      </p>
-
-      <div class="channel-row">
-        <div class="channel-info">
-          <strong>QQ 官方机器人</strong>
-          <em>{{ qqSummary }}</em>
-        </div>
-        <button
-          class="btn small"
-          :disabled="busy"
-          @click="toggleChannel('qq')"
-        >
-          {{ status.channels.qq.enabled ? '关闭' : '开启' }}
-        </button>
-      </div>
-
-      <div class="channel-row">
-        <div class="channel-info">
-          <strong>微信</strong>
-          <em>{{ weixinSummary }}</em>
-        </div>
-        <button
-          class="btn small"
-          :disabled="busy"
-          @click="toggleChannel('weixin')"
-        >
-          {{ status.channels.weixin.enabled ? '关闭' : '开启' }}
-        </button>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>来源白名单</h2>
-      <p class="hint">
-        只有名单里的账号能让 AiCode 开工。默认是空的，也就是谁都不放行——
-        这个插件能让聊天那头的人直接操作你的设备。
-      </p>
-
-      <div class="row-toggle">
-        <span>
-          允许所有来源
-          <em class="row-note">危险：任何能私聊到机器人的账号都能驱动 AiCode</em>
-        </span>
-        <label class="switch">
-          <input v-model="allowAll" type="checkbox" @change="saveAllowList" />
-          <span class="switch-track"><span class="switch-thumb"></span></span>
-        </label>
-      </div>
-
-      <aicode-field label="QQ 用户 openid">
-        <aicode-textarea v-model="qqUsers" class="id-input" placeholder="逗号或换行分隔" />
-      </aicode-field>
-      <aicode-field label="微信用户 id">
-        <aicode-textarea v-model="weixinUsers" class="id-input" placeholder="逗号或换行分隔" />
-      </aicode-field>
-
-      <div class="actions">
-        <button class="btn" :disabled="busy" @click="saveAllowList">保存白名单</button>
-      </div>
-
-      <p v-if="lastSenderHint" class="hint">{{ lastSenderHint }}</p>
-    </section>
-
-    <section class="card">
-      <h2>QQ 机器人</h2>
-
-      <template v-if="status.channels.qq.hasSecret && status.channels.qq.appId">
-        <p class="hint">
-          已绑定 <span class="mono">{{ status.channels.qq.appId }}</span>
-          <span v-if="status.channels.qq.botName">（{{ status.channels.qq.botName }}）</span>。
-        </p>
-        <div class="actions">
-          <button class="btn primary" :disabled="busy" @click="connect('qq')">
-            {{ qqConnected ? '重新连接' : '连接' }}
-          </button>
-          <button v-if="qqConnected" class="btn ghost" :disabled="busy" @click="disconnect('qq')">
-            断开
-          </button>
-          <button class="btn" :disabled="busy" @click="logoutQq">退出登录</button>
-        </div>
-      </template>
-
-      <template v-else>
-        <button class="card-head inline" @click="toggle('guideQQ')">
-          <span class="head-left">
-            <span class="guide-title">第一次用？看这里的步骤</span>
-            <span class="head-state">约 3 分钟</span>
+      <article v-for="account in status.accounts" :key="account.id" class="card">
+        <div class="card-top">
+          <span class="tag" :class="{ wx: account.kind === 'weixin' }">
+            {{ account.kind === 'qq' ? 'QQ' : '微信' }}
           </span>
-          <span class="chev" :class="{ open: open.guideQQ }">›</span>
-        </button>
-
-        <div v-if="open.guideQQ" class="guide">
-          <ol class="steps">
-            <li>
-              <span class="step-title">在 QQ 开放平台建一个机器人</span>
-              <span class="step-body">
-                浏览器打开 <code>q.qq.com</code>，用手机 QQ 扫码登录，进「我的机器人」→「创建机器人」，
-                填个昵称就行。个人账号可以建 5 个。
-              </span>
-            </li>
-            <li>
-              <span class="step-title">点下面的「扫码绑定机器人」</span>
-              <span class="step-body">
-                插件会生成一张绑定二维码，用手机 QQ 扫码并确认授权。
-                AppSecret 由插件自动解密保存，不用手抄。
-              </span>
-            </li>
-            <li>
-              <span class="step-title">配置沙箱（否则收不到消息）</span>
-              <span class="step-body">
-                新机器人默认只能用沙箱环境。到「沙箱配置」→「消息列表配置」，
-                把你的 QQ 号加为测试成员，然后扫码进入对话。
-              </span>
-            </li>
-            <li>
-              <span class="step-title">回本页打开开关，在 QQ 里发一句话</span>
-              <span class="step-body">
-                上面的「通道」里把 QQ 打开，状态变成「已连接」后，
-                在 QQ 私聊里发一条消息试试。
-              </span>
-              <span class="step-warn">
-                第一次发消息会被白名单拦下——这是故意的。本页「来源白名单」会显示你的 openid，
-                把它填进 QQ 那一栏再保存，或者用扫码绑定（会自动加进去）。
-              </span>
-            </li>
-          </ol>
-          <div class="actions">
-            <button class="btn" @click="openGuide('https://q.qq.com/qqbot')">打开 QQ 开放平台</button>
-          </div>
-        </div>
-
-        <p class="hint">
-          不用手抄 AppSecret。点下面的按钮生成二维码，用手机 QQ 扫码就能把机器人绑过来，
-          AppSecret 会由插件自己解密保存。
-        </p>
-
-        <div v-if="qqQrImage" class="qr-wrap">
-          <img :src="qqQrImage" alt="QQ 绑定二维码" class="qr" />
-          <p class="hint center">{{ status.qqBind?.message || '用手机 QQ 扫描二维码' }}</p>
-        </div>
-        <p v-else-if="qqBindPhase === 'starting'" class="hint">正在向 QQ 申请绑定二维码…</p>
-        <p v-else-if="qqBindPhase === 'error'" class="error">{{ status.qqBind?.message }}</p>
-
-        <div class="actions">
-          <button v-if="!status.qqBind?.active" class="btn primary" :disabled="busy" @click="startQqBind">
-            {{ qqBindPhase === 'expired' ? '重新生成二维码' : '扫码绑定机器人' }}
-          </button>
-          <button v-else class="btn ghost" :disabled="busy" @click="cancelQqBind">取消</button>
-        </div>
-
-        <div class="divider">或者手填凭证</div>
-
-        <aicode-field label="AppID">
-          <aicode-input v-model="appId" placeholder="如 102012345" />
-        </aicode-field>
-        <aicode-field :label="status.channels.qq.hasSecret ? 'AppSecret（已保存，留空不改）' : 'AppSecret'">
-          <aicode-input
-            v-model="appSecret"
-            type="password"
-            placeholder="开放平台「开发设置」里的 AppSecret"
+          <span class="name">{{ account.label }}</span>
+          <span class="state" :class="stateClass(account)">
+            <i></i>{{ stateText(account) }}
+          </span>
+          <aicode-switch
+            :model-value="account.enabled"
+            :disabled="busy"
+            @update:model-value="(value: boolean) => toggleAccount(account.id, value)"
           />
-        </aicode-field>
-        <div class="actions">
-          <button class="btn" :disabled="busy" @click="saveConnection">保存凭证</button>
         </div>
 
-        <p class="hint">
-          扫码绑定走 q.qq.com 的官方绑定页，不需要公网 IP。手填的话 AppSecret 只显示一次，务必当场保存。
-        </p>
-        <div class="actions">
-          <button class="btn" @click="openGuide('https://q.qq.com/qqbot')">打开开放平台</button>
+        <div class="meta">
+          <span v-if="account.kind === 'qq' && account.externalId">AppID {{ account.externalId }}</span>
+          <span v-if="account.botName">{{ account.botName }}</span>
+          <span v-if="account.sessionTitle" class="bound">固定会话：{{ account.sessionTitle }}</span>
+          <span v-else class="muted">按联系人各自建会话</span>
         </div>
-      </template>
-    </section>
 
-    <section class="card">
-      <h2>微信</h2>
+        <p v-if="account.error" class="error-line">{{ account.error }}</p>
 
-      <template v-if="status.channels.weixin.hasCredential">
-        <p class="hint">
-          已登录为 <span class="mono">{{ status.channels.weixin.botId || '—' }}</span>。
-          用微信私聊这个号即可开始。
-        </p>
-        <div class="actions">
-          <button class="btn primary" :disabled="busy" @click="connect('weixin')">
-            {{ weixinConnected ? '重新连接' : '连接' }}
-          </button>
-          <button v-if="weixinConnected" class="btn ghost" :disabled="busy" @click="disconnect('weixin')">
+        <!-- 未配置凭证：直接引导扫码 -->
+        <template v-if="!hasCredential(account)">
+          <div v-if="isScanning(account)" class="qr-row">
+            <img v-if="accountFlowImage(account)" :src="accountFlowImage(account)" alt="扫码" class="qr" />
+            <p>{{ accountFlow(account).message || '用手机扫描二维码' }}</p>
+          </div>
+          <p v-else-if="accountFlow(account).phase === 'error'" class="error-line">
+            {{ accountFlow(account).message }}
+          </p>
+          <p v-else-if="accountFlow(account).phase === 'starting'" class="muted-line">
+            正在申请二维码…
+          </p>
+
+          <div class="actions">
+            <aicode-button
+              v-if="!isScanning(account)"
+              variant="filled"
+              compact
+              :disabled="busy"
+              @click="accountAction(account.id, 'login')"
+            >
+              {{ account.kind === 'qq' ? '扫码绑定' : '扫码登录' }}
+            </aicode-button>
+            <aicode-button v-else compact :disabled="busy" @click="accountAction(account.id, 'cancelLogin')">
+              取消
+            </aicode-button>
+            <aicode-button compact @click="toggleDetail(account.id)">
+              {{ expanded[account.id] ? '收起' : '详情' }}
+            </aicode-button>
+          </div>
+        </template>
+
+        <!-- 已配置凭证：只给一个主操作 -->
+        <div v-else class="actions">
+          <aicode-button
+            variant="filled"
+            compact
+            :disabled="busy"
+            @click="accountAction(account.id, account.connected ? 'connect' : 'connect')"
+          >
+            {{ account.connected ? '重新连接' : '连接' }}
+          </aicode-button>
+          <aicode-button v-if="account.connected" compact :disabled="busy" @click="accountAction(account.id, 'disconnect')">
             断开
-          </button>
-          <button class="btn" :disabled="busy" @click="logoutWeixin">退出登录</button>
-        </div>
-      </template>
-
-      <template v-else>
-        <button class="card-head inline" @click="toggle('guideWeixin')">
-          <span class="head-left">
-            <span class="guide-title">第一次用？看这里的步骤</span>
-            <span class="head-state">约 1 分钟</span>
-          </span>
-          <span class="chev" :class="{ open: open.guideWeixin }">›</span>
-        </button>
-
-        <div v-if="open.guideWeixin" class="guide">
-          <ol class="steps">
-            <li>
-              <span class="step-title">点下面的「生成登录二维码」</span>
-              <span class="step-body">
-                不需要去开放平台申请任何东西，也不需要公网 IP。
-              </span>
-            </li>
-            <li>
-              <span class="step-title">用手机微信扫码并确认授权</span>
-              <span class="step-body">
-                二维码指向 <code>liteapp.weixin.qq.com</code>，是在微信里完成授权的官方页面。
-                扫码后状态会依次变成「已扫码」「登录成功」。
-              </span>
-              <span class="step-warn">
-                如果提示已经绑定过其它客户端，先在手机上解除绑定，再来重新生成二维码。
-              </span>
-            </li>
-            <li>
-              <span class="step-title">回本页把微信开关打开，发一句话试试</span>
-              <span class="step-body">
-                状态变成「已连接」后，在微信里私聊那个机器人即可。
-                登录成功后你自己的 id 会自动进白名单，不需要手动填。
-              </span>
-            </li>
-          </ol>
+          </aicode-button>
+          <aicode-button compact @click="toggleDetail(account.id)">
+            {{ expanded[account.id] ? '收起' : '详情' }}
+          </aicode-button>
         </div>
 
-        <p class="hint">
-          不需要开放平台申请，也不需要公网 IP。点下面的按钮生成二维码，
-          用手机微信扫码授权，插件就能收发消息。
-        </p>
-
-        <div v-if="weixinQrImage" class="qr-wrap">
-          <img :src="weixinQrImage" alt="微信登录二维码" class="qr" />
-          <p class="hint center">{{ status.weixinLogin?.message || '用手机微信扫描二维码' }}</p>
-        </div>
-        <p v-else-if="weixinLoginPhase === 'starting'" class="hint">正在向微信申请二维码…</p>
-        <p v-else-if="weixinLoginPhase === 'error'" class="error">{{ status.weixinLogin?.message }}</p>
-
-        <div class="actions">
-          <button v-if="!status.weixinLogin?.active" class="btn primary" :disabled="busy" @click="startWeixinLogin">
-            {{ weixinLoginPhase === 'expired' ? '重新生成二维码' : '生成登录二维码' }}
-          </button>
-          <button v-else class="btn ghost" :disabled="busy" @click="cancelWeixinLogin">取消</button>
-        </div>
-        <p class="hint">
-          扫码后如果提示已经绑定过其它客户端，先在手机上解除绑定再来。
-        </p>
-      </template>
-    </section>
-
-
-    <section class="card">
-      <button class="card-head" @click="toggle('reply')">
-        <span class="head-left">
-          <h2>回传与提示</h2>
-          <span class="head-tags">
-            <span class="head-tag">QQ {{ replyModeShort(config.replyMode.qq) }}</span>
-            <span class="head-tag">微信 {{ replyModeShort(config.replyMode.weixin) }}</span>
-          </span>
-        </span>
-        <span class="chev" :class="{ open: open.reply }">›</span>
-      </button>
-
-      <div v-if="open.reply" class="body">
-        <p class="hint">
-          模型在一轮任务里会有多段回复（「我先看一下」「找到问题了」这种），
-          下面是每条通道各自怎么把它们发出去。
-        </p>
-
-        <div v-for="ch in replyChannels" :key="ch.id" class="reply-group">
-          <div class="reply-group-title">
-            {{ ch.label }}
-            <em v-if="ch.note">{{ ch.note }}</em>
+        <!-- 详情：只在展开时出现 -->
+        <div v-if="expanded[account.id]" class="details">
+          <div class="detail-row">
+            <span class="detail-label">固定会话</span>
+            <span class="detail-right">
+              <span class="detail-value">{{ account.sessionTitle || '未设置' }}</span>
+              <aicode-button compact :disabled="busy" @click="openSessionPicker(account.id)">选择</aicode-button>
+              <aicode-button
+                v-if="account.sessionId"
+                compact
+                :disabled="busy"
+                @click="bindSession(account.id, '')"
+              >
+                取消
+              </aicode-button>
+            </span>
           </div>
 
-          <label
-            v-for="mode in replyModes[ch.id]"
-            :key="mode.id"
-            class="opt"
-            :class="{ active: config.replyMode[ch.id] === mode.id }"
-          >
+          <div v-if="pickerFor === account.id" class="session-picker">
+            <p v-if="sessions.length === 0" class="muted-line">当前工作区还没有会话。</p>
+            <button
+              v-for="item in sessions"
+              :key="item.id"
+              class="session-item"
+              :disabled="Boolean(item.occupied) || busy"
+              @click="bindSession(account.id, item.id, item.title)"
+            >
+              <span>{{ item.title }}</span>
+              <em>{{ item.occupied || '空闲' }}</em>
+            </button>
+            <div class="actions">
+              <aicode-button compact @click="pickerFor = ''">收起</aicode-button>
+              <aicode-button compact :disabled="busy" @click="refreshSessions">刷新</aicode-button>
+            </div>
+          </div>
+
+          <div class="detail-row">
+            <span class="detail-label">名称</span>
             <input
-              v-model="config.replyMode[ch.id]"
-              type="radio"
-              :value="mode.id"
-              @change="save"
+              class="rename-input"
+              :value="account.label"
+              :disabled="busy"
+              @change="renameAccount(account.id, ($event.target as HTMLInputElement).value)"
             />
-            <span>
-              <strong>{{ mode.title }}</strong>
-              <em>{{ mode.desc }}</em>
-            </span>
-          </label>
-        </div>
+          </div>
 
-        <div class="grid">
-          <aicode-field label="单条最大字数">
-            <aicode-input
-              :model-value="String(config.maxChunkChars)"
-              type="number"
-              @update:model-value="onChunkChange"
-            />
-          </aicode-field>
-          <aicode-field label="增量间隔（毫秒）">
-            <aicode-input
-              :model-value="String(config.streamIntervalMs)"
-              type="number"
-              @update:model-value="onIntervalChange"
-            />
-          </aicode-field>
-          <aicode-field label="长段落兜底字数（增量模式）">
-            <aicode-input
-              :model-value="String(config.streamMinChars)"
-              type="number"
-              @update:model-value="onMinCharsChange"
-            />
-          </aicode-field>
-        </div>
+          <template v-if="account.kind === 'qq'">
+            <div class="field">
+              <label>AppID</label>
+              <input v-model="accountInputs[account.id].appId" class="input" placeholder="如 102012345" />
+            </div>
+            <div class="field">
+              <label>AppSecret</label>
+              <input
+                v-model="accountInputs[account.id].appSecret"
+                class="input"
+                type="password"
+                :placeholder="account.hasSecret ? '已保存，留空不改' : '开放平台里的 AppSecret'"
+              />
+            </div>
+            <div class="actions">
+              <aicode-button compact :disabled="busy" @click="saveAccountCredential(account.id)">保存凭证</aicode-button>
+              <aicode-button compact :disabled="busy" @click="accountAction(account.id, 'logout')">退出登录</aicode-button>
+            </div>
+          </template>
 
-        <div class="row-toggle">
-          <span>
-            收到消息先回「正在处理」
-            <em class="row-note">会占用一条回复额度，长任务时建议关闭</em>
+          <div v-else class="actions">
+            <aicode-button compact :disabled="busy" @click="accountAction(account.id, 'logout')">退出登录</aicode-button>
+          </div>
+
+          <div class="detail-row danger-row">
+            <span class="detail-label">删除后凭证与绑定一起清掉</span>
+            <aicode-button compact @click="removeAccount(account.id)">删除账号</aicode-button>
+          </div>
+        </div>
+      </article>
+
+      <p class="footnote">
+        每个账号可以单独固定到一个会话，固定后这个号收到的消息都进那个会话。
+        一个会话同时只能被一个账号或一个人占用。
+      </p>
+    </template>
+
+    <!-- ───────────────────────── 设置 ───────────────────────── -->
+    <template v-else>
+      <div class="group">
+        <button class="group-row" @click="toggle('reply')">
+          <span class="group-main">
+            <span class="group-title">回传方式</span>
+            <span class="group-value">QQ {{ replyModeShort(config.replyMode.qq) }} · 微信 {{ replyModeShort(config.replyMode.weixin) }}</span>
           </span>
-          <label class="switch">
-            <input v-model="config.typingHint" type="checkbox" @change="save" />
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-          </label>
+          <span class="chev" :class="{ open: open.reply }">›</span>
+        </button>
+
+        <div v-if="open.reply" class="group-body">
+          <p class="muted-line">
+            模型一轮任务里会有多段回复，下面是每条通道怎么把它们发出去。
+          </p>
+
+          <div v-for="channel in replyChannels" :key="channel.id" class="reply-group">
+            <div class="reply-title">
+              {{ channel.label }}<em v-if="channel.note">{{ channel.note }}</em>
+            </div>
+            <label
+              v-for="mode in replyModes[channel.id]"
+              :key="mode.id"
+              class="opt"
+              :class="{ active: config.replyMode[channel.id] === mode.id }"
+            >
+              <input v-model="config.replyMode[channel.id]" type="radio" :value="mode.id" @change="save" />
+              <span>
+                <strong>{{ mode.title }}</strong>
+                <em>{{ mode.desc }}</em>
+              </span>
+            </label>
+          </div>
+
+          <div class="grid">
+            <div class="field">
+              <label>单条最大字数</label>
+              <input
+                class="input"
+                type="number"
+                :value="config.maxChunkChars"
+                @change="onChunkChange(($event.target as HTMLInputElement).value)"
+              />
+            </div>
+            <div class="field">
+              <label>增量间隔（毫秒）</label>
+              <input
+                class="input"
+                type="number"
+                :value="config.streamIntervalMs"
+                @change="onIntervalChange(($event.target as HTMLInputElement).value)"
+              />
+            </div>
+            <div class="field">
+              <label>长段落兜底字数</label>
+              <input
+                class="input"
+                type="number"
+                :value="config.streamMinChars"
+                @change="onMinCharsChange(($event.target as HTMLInputElement).value)"
+              />
+            </div>
+          </div>
+
+          <div class="row-toggle">
+            <span>
+              收到消息先回「正在处理」
+              <em>会占用一条回复额度，长任务时建议关闭</em>
+            </span>
+            <aicode-switch v-model="config.typingHint" @update:model-value="save" />
+          </div>
         </div>
       </div>
-    </section>
 
-    <section class="card">
-      <button class="card-head" @click="toggle('allow')">
-        <span class="head-left">
-          <h2>自动放行的工具</h2>
-          <span class="head-state">{{ config.autoAllowTools.length }} 项</span>
-        </span>
-        <span class="chev" :class="{ open: open.allow }">›</span>
-      </button>
+      <div class="group">
+        <button class="group-row" @click="toggle('allow')">
+          <span class="group-main">
+            <span class="group-title">来源白名单</span>
+            <span class="group-value">
+              {{ config.allowList.allowAll ? '允许所有来源' : `${qqUserCount} 个 QQ 用户` }}
+            </span>
+          </span>
+          <span class="chev" :class="{ open: open.allow }">›</span>
+        </button>
 
-      <div v-if="open.allow" class="body">
-        <p class="hint">
-          这些工具不弹审批直接执行。其余工具（写文件、跑命令等）会推到 QQ，
-          等你回 <code>/allow</code> 或 <code>/deny</code>。
-        </p>
-        <aicode-textarea v-model="allowText" placeholder="readFile, list, search" />
-        <div class="actions">
-          <button class="btn" :disabled="busy" @click="saveAllow">保存白名单</button>
+        <div v-if="open.allow" class="group-body">
+          <p class="muted-line">
+            只有名单里的 QQ 账号能让 AiCode 开工。微信不用名单：一个 bot 只有扫码人自己能聊。
+          </p>
+
+          <div class="row-toggle">
+            <span>
+              允许所有来源
+              <em>危险：任何能私聊到机器人的账号都能驱动 AiCode</em>
+            </span>
+            <aicode-switch v-model="config.allowList.allowAll" @update:model-value="saveAllowList" />
+          </div>
+
+          <aicode-field label="QQ 用户 openid">
+            <aicode-textarea v-model="qqUsers" placeholder="逗号或换行分隔" />
+          </aicode-field>
+
+          <div class="actions">
+            <aicode-button compact :disabled="busy" @click="saveAllowList">保存白名单</aicode-button>
+          </div>
         </div>
       </div>
-    </section>
 
-    <section class="card">
-      <button class="card-head" @click="toggle('commands')">
-        <span class="head-left">
-          <h2>可用的指令</h2>
-          <span class="head-state">{{ commands.length }} 项</span>
-        </span>
-        <span class="chev" :class="{ open: open.commands }">›</span>
-      </button>
+      <div class="group">
+        <button class="group-row" @click="toggle('tools')">
+          <span class="group-main">
+            <span class="group-title">自动放行的工具</span>
+            <span class="group-value">{{ config.autoAllowTools.length }} 项</span>
+          </span>
+          <span class="chev" :class="{ open: open.tools }">›</span>
+        </button>
 
-      <div v-if="open.commands" class="body">
-        <p class="hint">
-          桥接指令由插件自己执行；AiCode 内置指令会原样转给当前会话。
-          不想记指令也行，用自然语言说就行。
-        </p>
-        <div class="cmd-group">
-          <div class="cmd-group-title">桥接指令</div>
-          <ul class="cmds">
-            <li v-for="item in bridgeCommands" :key="item.cmd">
-              <code>{{ item.cmd }}</code>
-              <span>{{ item.desc }}</span>
-            </li>
-          </ul>
-        </div>
-        <div class="cmd-group">
-          <div class="cmd-group-title">AiCode 内置（转给会话）</div>
-          <ul class="cmds">
-            <li v-for="item in hostCommands" :key="item.cmd">
-              <code>{{ item.cmd }}</code>
-              <span>{{ item.desc }}</span>
-            </li>
-          </ul>
+        <div v-if="open.tools" class="group-body">
+          <p class="muted-line">
+            这些工具不弹审批直接执行。其余工具会推到聊天里，等你回 /allow 或 /deny。
+          </p>
+          <aicode-textarea v-model="allowText" placeholder="readFile, list, search" />
+          <div class="actions">
+            <aicode-button compact :disabled="busy" @click="saveAllow">保存</aicode-button>
+          </div>
         </div>
       </div>
-    </section>
+
+      <div class="group">
+        <button class="group-row" @click="toggle('commands')">
+          <span class="group-main">
+            <span class="group-title">可用指令</span>
+            <span class="group-value">{{ commands.length }} 项</span>
+          </span>
+          <span class="chev" :class="{ open: open.commands }">›</span>
+        </button>
+
+        <div v-if="open.commands" class="group-body">
+          <p class="muted-line">桥接指令由插件执行；AiCode 内置指令会原样转给当前会话。</p>
+          <div class="cmd-group">
+            <div class="cmd-title">桥接指令</div>
+            <ul class="cmds">
+              <li v-for="item in bridgeCommands" :key="item.cmd">
+                <code>{{ item.cmd }}</code><span>{{ item.desc }}</span>
+              </li>
+            </ul>
+          </div>
+          <div class="cmd-group">
+            <div class="cmd-title">AiCode 内置（转给会话）</div>
+            <ul class="cmds">
+              <li v-for="item in hostCommands" :key="item.cmd">
+                <code>{{ item.cmd }}</code><span>{{ item.desc }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p class="footnote">
+        插件自己不调用任何模型。所有收发都走本机，凭证存在宿主的加密键值库里。
+      </p>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import qrcode from 'qrcode-generator';
-
-interface ChannelRuntimeView {
-  enabled: boolean;
-  running: boolean;
-  connected: boolean;
-  status: string;
-  error: string;
-  lastMessageAt: number;
-  lastSenderId: string;
-}
-
-interface QqRuntimeView extends ChannelRuntimeView {
-  appId: string;
-  botName: string;
-  botId: string;
-  hasSecret: boolean;
-}
-
-interface WeixinRuntimeView extends ChannelRuntimeView {
-  botId: string;
-  userId: string;
-  hasCredential: boolean;
-}
 
 interface QrFlow {
   active: boolean;
@@ -464,24 +366,40 @@ interface QrFlow {
 interface AllowList {
   allowAll: boolean;
   qqUsers: string[];
-  weixinUsers: string[];
+}
+
+interface AccountView {
+  id: string;
+  kind: 'qq' | 'weixin';
+  label: string;
+  enabled: boolean;
+  externalId: string;
+  ownerId: string;
+  botName: string;
+  botId: string;
+  sessionId: string;
+  sessionTitle: string;
+  running: boolean;
+  connected: boolean;
+  status: string;
+  error: string;
+  lastMessageAt: number;
+  lastSenderId: string;
+  hasSecret: boolean;
+  hasCredential: boolean;
+  weixinLogin: QrFlow;
+  qqBind: QrFlow;
 }
 
 interface BridgeStatus {
   status: string;
   error: string;
-  channels: {
-    qq: QqRuntimeView;
-    weixin: WeixinRuntimeView;
-  };
-  weixinLogin: QrFlow;
-  qqBind: QrFlow;
+  accounts: AccountView[];
   allowList: AllowList;
   pendingApprovals: number;
 }
 
 interface BridgeConfig {
-  channels: { qq: boolean; weixin: boolean };
   allowList: AllowList;
   replyMode: { qq: ReplyMode; weixin: ReplyMode };
   streamMinChars: number;
@@ -491,45 +409,32 @@ interface BridgeConfig {
   typingHint: boolean;
 }
 
-function emptyChannelView(): ChannelRuntimeView {
-  return {
-    enabled: false,
-    running: false,
-    connected: false,
-    status: 'idle',
-    error: '',
-    lastMessageAt: 0,
-    lastSenderId: ''
-  };
-}
+type ReplyMode = 'complete' | 'stream' | 'summary';
 
-function emptyQrFlow(): QrFlow {
-  return { active: false, qrcode: '', phase: '', message: '' };
+interface SessionRow {
+  id: string;
+  title: string;
+  /** 已被谁占用；空串表示空闲。 */
+  occupied: string;
 }
 
 const status = reactive<BridgeStatus>({
   status: 'idle',
   error: '',
-  channels: {
-    qq: { ...emptyChannelView(), appId: '', botName: '', botId: '', hasSecret: false },
-    weixin: { ...emptyChannelView(), botId: '', userId: '', hasCredential: false }
-  },
-  weixinLogin: emptyQrFlow(),
-  qqBind: emptyQrFlow(),
-  allowList: { allowAll: false, qqUsers: [], weixinUsers: [] },
+  accounts: [],
+  allowList: { allowAll: false, qqUsers: [] },
   pendingApprovals: 0
 });
 
 // 初值跟随后端默认，避免接口失败时把旧默认值显示成当前设置
 const config = reactive<BridgeConfig>({
-  channels: { qq: false, weixin: false },
-  allowList: { allowAll: false, qqUsers: [], weixinUsers: [] },
+  allowList: { allowAll: false, qqUsers: [] },
   // 与后端默认保持一致：QQ 受 4 条额度限制走整段，微信不限条数走增量
   replyMode: { qq: 'complete', weixin: 'stream' },
   streamMinChars: 200,
   autoAllowTools: [],
   maxChunkChars: 1800,
-  streamIntervalMs: 1200,
+  streamIntervalMs: 2500,
   typingHint: false
 });
 
@@ -546,58 +451,89 @@ function renderQr(url: string): string {
   }
 }
 
-const weixinQrImage = computed(() => renderQr(status.weixinLogin?.qrcode ?? ''));
-const qqQrImage = computed(() => renderQr(status.qqBind?.qrcode ?? ''));
-const weixinLoginPhase = computed(() => status.weixinLogin?.phase ?? '');
-const qqBindPhase = computed(() => status.qqBind?.phase ?? '');
-
-const qqConnected = computed(() => status.channels.qq.status === 'connected');
-const weixinConnected = computed(() => status.channels.weixin.status === 'connected');
-
-const qqSummary = computed(() => {
-  if (!status.channels.qq.enabled) return '未开启';
-  if (status.channels.qq.appId) return `AppID ${status.channels.qq.appId}`;
-  return '已开启，但还没绑定机器人';
-});
-
-const weixinSummary = computed(() => {
-  if (!status.channels.weixin.enabled) return '未开启';
-  if (status.channels.weixin.botId) return `已登录 ${status.channels.weixin.botId}`;
-  return '已开启，但还没扫码登录';
-});
-
-function channelValueText(kind: 'qq' | 'weixin'): string {
-  const view = status.channels[kind];
-  if (!view || !view.enabled) return '未开启';
-  if (view.status === 'connected') return '已连接';
-  if (view.status === 'connecting') return '连接中';
-  if (view.status === 'error') return '出错';
-  return '未连接';
+/** 每个账号自己的扫码流程：QQ 是绑定，微信是登录。 */
+function accountFlow(account: AccountView): QrFlow {
+  return account.kind === 'qq' ? account.qqBind : account.weixinLogin;
 }
 
-function channelValueClass(kind: 'qq' | 'weixin'): Record<string, boolean> {
-  const view = status.channels[kind];
-  return { ok: view?.status === 'connected', warn: view?.status === 'error' };
+function accountFlowImage(account: AccountView): string {
+  return renderQr(accountFlow(account).qrcode ?? '');
 }
 
-const allowAll = ref(false);
+/** 账号卡右上角的状态：一句短语 + 一个颜色点，不再堆徽标。 */
+function stateText(account: AccountView): string {
+  if (account.status === 'error') return account.kind === 'weixin' ? '需重新扫码' : '出错';
+  if (account.connected) return '已连接';
+  if (account.status === 'connecting') return '连接中';
+  if (accountFlow(account).phase === 'confirmed') return '登录成功';
+  if (!hasCredential(account)) return '未配置';
+  return account.enabled ? '未连接' : '未启用';
+}
+
+function stateClass(account: AccountView): Record<string, boolean> {
+  return {
+    ok: account.connected,
+    err: account.status === 'error',
+    busy: account.status === 'connecting'
+  };
+}
+
+/** 有没有可用的登录凭证；决定卡片显示「扫码引导」还是「连接操作」。 */
+function hasCredential(account: AccountView): boolean {
+  return account.kind === 'qq' ? account.hasSecret : account.hasCredential;
+}
+
+/** 二维码是否正在展示。 */
+function isScanning(account: AccountView): boolean {
+  return accountFlow(account).active;
+}
+
+/** 页面副标题：一行说完整体状况。 */
+const overviewText = computed(() => {
+  const total = status.accounts.length;
+  if (total === 0) return '还没有机器人账号';
+  const online = status.accounts.filter((account) => account.connected).length;
+  const broken = status.accounts.filter((account) => account.status === 'error').length;
+  const parts = [`${total} 个账号`, `${online} 个在线`];
+  if (broken > 0) parts.push(`${broken} 个异常`);
+  return parts.join(' · ');
+});
+
+const qqUserCount = computed(() => config.allowList.qqUsers.length);
+
 const qqUsers = ref('');
-const weixinUsers = ref('');
 
-/** 把最近来源展示成可以直接抄进白名单的 id。 */
-const lastSenderHint = computed(() => {
-  const parts: string[] = [];
-  if (status.channels.qq.lastSenderId) parts.push(`QQ 最近来源：${status.channels.qq.lastSenderId}`);
-  if (status.channels.weixin.lastSenderId) parts.push(`微信最近来源：${status.channels.weixin.lastSenderId}`);
-  if (parts.length === 0) return '';
-  return `${parts.join('\n')}\n把上面的 id 填进对应白名单就能放行。`;
-});
-
-const appId = ref('');
-const appSecret = ref('');
 const busy = ref(false);
+
+/** 页面分两个 Tab：账号是主界面，设置收次要配置。 */
+const tab = ref<'accounts' | 'settings'>('accounts');
+const tabs = [
+  { value: 'accounts', label: '账号' },
+  { value: 'settings', label: '设置' }
+];
+
+/** 展开详情的账号 id；默认全部收起，扫码中才自动展开。 */
+const expanded = reactive<Record<string, boolean>>({});
+
+function toggleDetail(accountId: string): void {
+  expanded[accountId] = !expanded[accountId];
+}
+
 const allowText = ref('');
-type ReplyMode = 'complete' | 'stream' | 'summary';
+
+/** 每个账号手填凭证的输入框，按账号 id 存放。 */
+const accountInputs = reactive<Record<string, { appId: string; appSecret: string }>>({});
+
+function ensureInput(accountId: string): { appId: string; appSecret: string } {
+  if (!accountInputs[accountId]) accountInputs[accountId] = { appId: '', appSecret: '' };
+  return accountInputs[accountId];
+}
+
+/** 固定会话的选择面板：只展开当前操作的那一个账号。 */
+const pickerFor = ref('');
+const sessions = ref<SessionRow[]>([]);
+
+type ReplyModeOption = { id: ReplyMode; title: string; desc: string };
 
 /** 每个通道各自的回传方式。 */
 const replyChannels: Array<{ id: 'qq' | 'weixin'; label: string; note: string }> = [
@@ -609,7 +545,7 @@ const replyChannels: Array<{ id: 'qq' | 'weixin'; label: string; note: string }>
  * 选项说明按通道区分：QQ 受 4 条额度限制，边跑边推时过程最多占 3 条，
  * 第 4 条始终留给最终结论，这一点必须写在用户看得到的地方。
  */
-const replyModes: Record<'qq' | 'weixin', Array<{ id: ReplyMode; title: string; desc: string }>> = {
+const replyModes: Record<'qq' | 'weixin', ReplyModeOption[]> = {
   qq: [
     {
       id: 'stream',
@@ -630,45 +566,25 @@ const replyModes: Record<'qq' | 'weixin', Array<{ id: ReplyMode; title: string; 
 const replyModeShort = (mode: ReplyMode): string =>
   mode === 'stream' ? '边跑边推' : mode === 'summary' ? '只发结论' : '整段回传';
 
-const open = reactive({ guideQQ: false, guideWeixin: false, reply: false, allow: false, commands: false });
-
-function openGuide(url: string): void {
-  aicode.ui.openUrl(url);
-}
+const open = reactive({ reply: false, allow: false, tools: false, commands: false });
 
 function toggle(key: keyof typeof open): void {
   open[key] = !open[key];
 }
 
-const statusLabel = computed(() => {
-  const s = status.status;
-  if (s === 'connected') return '已连接';
-  if (s === 'partial') return '部分连接';
-  if (s === 'connecting') return '连接中';
-  if (s === 'error') return '连接失败';
-  if (s === 'stopped') return '已断开';
-  return '未连接';
-});
-
-const statusClass = computed(() => {
-  if (status.status === 'connected') return 'ok';
-  if (status.status === 'partial') return 'warn';
-  if (status.status === 'error') return 'warn';
-  return 'muted';
-});
-
 const bridgeCommands = [
   { cmd: '直接发文字', desc: '交给当前绑定的会话执行' },
   { cmd: '/new [标题]', desc: '新建会话并绑定' },
-  { cmd: '/list', desc: '列出当前工作区会话' },
+  { cmd: '/list', desc: '列出会话、占用情况与各账号的固定会话' },
   { cmd: '/use <序号>', desc: '绑定到已有会话' },
+  { cmd: '/bind <序号>', desc: '把这个机器人账号固定到某个会话' },
   { cmd: '/stop', desc: '停止当前执行' },
   { cmd: '/status', desc: '查看执行进度与待审批' },
   { cmd: '/allow [序号]', desc: '允许一次工具调用' },
   { cmd: '/deny [序号]', desc: '拒绝一次工具调用' },
   { cmd: '/plan', desc: '切到 PLAN 模式（只出方案）' },
   { cmd: '/build', desc: '切回 BUILD 模式（可改文件）' },
-  { cmd: '/send <路径>', desc: '把工作区文件发回 QQ' },
+  { cmd: '/send <路径>', desc: '把工作区文件发回聊天' },
   { cmd: '/answer <序号>', desc: '回答 AI 的提问' },
   { cmd: '/approve', desc: '批准 AI 的执行计划' },
   { cmd: '/refine', desc: '让 AI 继续调整计划' },
@@ -697,6 +613,13 @@ async function refresh(): Promise<void> {
   try {
     const next = await invoke<BridgeStatus>('ui.status');
     Object.assign(status, next);
+    for (const account of next.accounts ?? []) {
+      const input = ensureInput(account.id);
+      if (!input.appId) input.appId = account.externalId ?? '';
+      // 二维码在卡片主体里，详情保持用户自己的展开状态，不因扫码被动弹开
+      const flow = account.kind === 'qq' ? account.qqBind : account.weixinLogin;
+      if (flow?.active && expanded[account.id] === undefined) expanded[account.id] = false;
+    }
   } catch (error) {
     status.error = error instanceof Error ? error.message : String(error);
   }
@@ -704,13 +627,7 @@ async function refresh(): Promise<void> {
 
 async function loadConfig(): Promise<void> {
   try {
-    const next = await invoke<
-      BridgeConfig & {
-        qqbot?: { appId?: string };
-        hasSecret?: boolean;
-        hasWeixinCredential?: boolean;
-      }
-    >('ui.getConfig');
+    const next = await invoke<BridgeConfig>('ui.getConfig');
     Object.assign(config, next);
     // 老版本存的是单个字符串，这里兜底成按通道对象
     const legacyMode = (next as unknown as { replyMode?: unknown }).replyMode;
@@ -722,13 +639,9 @@ async function loadConfig(): Promise<void> {
       config.replyMode = { qq: 'complete', weixin: 'stream' };
     }
     allowText.value = (next.autoAllowTools ?? []).join(', ');
-    appId.value = next.qqbot?.appId ?? '';
 
-    const list = next.allowList ?? { allowAll: false, qqUsers: [], weixinUsers: [] };
-    allowAll.value = list.allowAll === true;
+    const list = next.allowList ?? { allowAll: false, qqUsers: [] };
     qqUsers.value = (list.qqUsers ?? []).join(', ');
-    weixinUsers.value = (list.weixinUsers ?? []).join(', ');
-
   } catch {
     // 首次安装还没写入时用默认值
   }
@@ -747,97 +660,92 @@ async function withBusy(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-async function saveConnection(): Promise<void> {
-  await withBusy(async () => {
-    const payload: Record<string, unknown> = { appId: appId.value };
-    if (appSecret.value.trim()) payload.appSecret = appSecret.value.trim();
-    await invoke('ui.saveConfig', payload);
-    appSecret.value = '';
-    aicode.toast('凭证已保存');
+function addAccount(kind: 'qq' | 'weixin'): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string; accountId?: string }>('ui.addAccount', { kind });
+    aicode.toast(result.message);
+    if (result.ok && result.accountId) ensureInput(result.accountId);
   });
 }
 
-function connect(kind: 'qq' | 'weixin'): Promise<void> {
+function renameAccount(accountId: string, label: string): Promise<void> {
   return withBusy(async () => {
-    if (kind === 'qq') {
-      const payload: Record<string, unknown> = { appId: appId.value };
-      if (appSecret.value.trim()) payload.appSecret = appSecret.value.trim();
-      await invoke('ui.saveConfig', payload);
-      appSecret.value = '';
-    }
-    const result = await invoke<{ ok: boolean; message: string }>('ui.connect', { channel: kind });
+    await invoke('ui.renameAccount', { accountId, label });
+  });
+}
+
+function removeAccount(accountId: string): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.removeAccount', { accountId });
     aicode.toast(result.message);
   });
 }
 
-function disconnect(kind: 'qq' | 'weixin'): Promise<void> {
+function toggleAccount(accountId: string, enabled: boolean): Promise<void> {
   return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.disconnect', { channel: kind });
-    aicode.toast(result.message);
-  });
-}
-
-/** 开/关一个通道；两个通道互不影响。 */
-function toggleChannel(kind: 'qq' | 'weixin'): Promise<void> {
-  return withBusy(async () => {
-    const enabled = !status.channels[kind].enabled;
-    const result = await invoke<{ ok: boolean; message: string }>('ui.setChannelEnabled', {
-      channel: kind,
-      enabled
-    });
+    const result = await invoke<{ ok: boolean; message: string }>('ui.setAccountEnabled', { accountId, enabled });
     if (!result.ok && result.message) aicode.toast(result.message);
-    await loadConfig();
+  });
+}
+
+function accountAction(accountId: string, action: string): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok?: boolean; message?: string }>('ui.account', { accountId, action });
+    if (result?.message) aicode.toast(result.message);
+  });
+}
+
+function saveAccountCredential(accountId: string): Promise<void> {
+  return withBusy(async () => {
+    const input = ensureInput(accountId);
+    const result = await invoke<{ ok: boolean; message: string }>('ui.saveAccountCredential', {
+      accountId,
+      appId: input.appId,
+      appSecret: input.appSecret
+    });
+    input.appSecret = '';
+    aicode.toast(result.message);
+  });
+}
+
+/** 列出会话并标注占用：已被别的账号或对端占着的不能选。 */
+async function refreshSessions(): Promise<void> {
+  try {
+    const result = await invoke<{ sessions: Array<{ id: string; title: string; occupied: string }> }>(
+      'ui.sessions'
+    );
+    sessions.value = result.sessions ?? [];
+  } catch {
+    sessions.value = [];
+  }
+}
+
+function openSessionPicker(accountId: string): Promise<void> {
+  return withBusy(async () => {
+    pickerFor.value = pickerFor.value === accountId ? '' : accountId;
+    if (pickerFor.value) await refreshSessions();
+  });
+}
+
+function bindSession(accountId: string, sessionId: string, sessionTitle = ''): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.bindAccountSession', {
+      accountId,
+      sessionId,
+      sessionTitle
+    });
+    aicode.toast(result.message);
+    if (result.ok) pickerFor.value = '';
   });
 }
 
 function saveAllowList(): Promise<void> {
   return withBusy(async () => {
     await invoke('ui.saveConfig', {
-      allowAll: allowAll.value,
-      qqUsers: qqUsers.value,
-      weixinUsers: weixinUsers.value
+      allowAll: config.allowList.allowAll,
+      qqUsers: qqUsers.value
     });
     aicode.toast('白名单已保存');
-  });
-}
-
-function startWeixinLogin(): Promise<void> {
-  return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.startWeixinLogin');
-    aicode.toast(result.message);
-  });
-}
-
-function cancelWeixinLogin(): Promise<void> {
-  return withBusy(async () => {
-    await invoke('ui.cancelWeixinLogin');
-  });
-}
-
-function startQqBind(): Promise<void> {
-  return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.startQqBind');
-    aicode.toast(result.message);
-  });
-}
-
-function cancelQqBind(): Promise<void> {
-  return withBusy(async () => {
-    await invoke('ui.cancelQqBind');
-  });
-}
-
-function logoutQq(): Promise<void> {
-  return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.logoutQq');
-    aicode.toast(result.message);
-  });
-}
-
-function logoutWeixin(): Promise<void> {
-  return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.logoutWeixin');
-    aicode.toast(result.message);
   });
 }
 
@@ -907,44 +815,53 @@ onUnmounted(() => {
   color-scheme: light dark;
 }
 
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
-  background: var(--aicode-bg);
+  background: var(--aicode-page-bg, var(--aicode-bg));
   color: var(--aicode-on-surface);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: var(--aicode-font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  -webkit-font-smoothing: antialiased;
 }
 
 .page {
   max-width: 720px;
   margin: 0 auto;
-  padding: 18px 16px 40px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  padding: 14px 14px 40px;
 }
 
-.hero {
+/* ── 页头 ─────────────────────────────────────── */
+
+.head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  padding: 2px 2px 12px;
 }
 
-.hero h1 {
-  margin: 0 0 5px;
-  font-size: 21px;
+.head-main {
+  min-width: 0;
+}
+
+.head h1 {
+  margin: 0;
+  font-size: 20px;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 
 .sub {
-  margin: 0;
-  font-size: 13px;
-  opacity: 0.62;
-  line-height: 1.55;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--aicode-subtle-text);
+  line-height: 1.5;
 }
 
-.badge {
+.pill {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -952,860 +869,504 @@ body {
   padding: 5px 11px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 500;
   background: var(--aicode-surface);
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--aicode-on-surface-variant);
 }
 
-.dot {
+.pill.warn {
+  color: var(--aicode-warning);
+  background: color-mix(in srgb, var(--aicode-warning) 11%, var(--aicode-surface));
+}
+
+.pill .dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
-.badge.ok {
-  color: var(--aicode-success);
-  border-color: color-mix(in srgb, var(--aicode-success) 40%, transparent);
-  background: color-mix(in srgb, var(--aicode-success) 10%, var(--aicode-surface));
+.tabbar {
+  margin-bottom: 14px;
 }
 
-.badge.warn {
-  color: var(--aicode-warning);
-  border-color: color-mix(in srgb, var(--aicode-warning) 40%, transparent);
-  background: color-mix(in srgb, var(--aicode-warning) 10%, var(--aicode-surface));
-}
+/* ── 列表头 ───────────────────────────────────── */
 
-.badge.muted {
-  opacity: 0.75;
-}
-
-.statusbar {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  /* 与 .card 保持一致的外观：同一配色、圆角与边框，避免看起来像另一套控件 */
-  background: rgba(128, 128, 128, 0.12);
-  border-radius: 14px;
-  overflow: hidden;
-  border: 1px solid rgba(128, 128, 128, 0.12);
-}
-
-.stat {
+.list-head {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 11px 13px;
-  background: var(--aicode-surface);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px 9px;
+}
+
+.list-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--aicode-subtle-text);
+  letter-spacing: 0.01em;
+}
+
+.list-actions {
+  display: flex;
+  gap: 7px;
+}
+
+/* ── 账号卡 ───────────────────────────────────── */
+
+.card {
+  background: var(--aicode-card-surface, var(--aicode-surface));
+  border-radius: var(--aicode-radius-md-large, 14px);
+  padding: 13px 14px;
+  margin-bottom: 10px;
+}
+
+.card-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.tag {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--aicode-surface-variant);
+  color: var(--aicode-on-surface-variant);
+}
+
+.tag.wx {
+  background: color-mix(in srgb, var(--aicode-success) 13%, transparent);
+  color: var(--aicode-success);
+}
+
+.name {
+  flex: 1;
   min-width: 0;
-  /* 用左侧描边表示状态，不依赖纯文字；未连接时保持中性 */
-  border-left: 2px solid transparent;
-}
-
-.stat.ok {
-  border-left-color: var(--aicode-success);
-}
-
-.stat.warn {
-  border-left-color: var(--aicode-warning);
-}
-
-.stat-label {
-  font-size: 11.5px;
-  opacity: 0.55;
-}
-
-.stat-value {
-  font-size: 13.5px;
+  font-size: 15px;
+  font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.stat.ok .stat-value {
-  color: var(--aicode-success);
-}
-
-/* 窄屏三列会挤，降成两列；待审批自适应剩余宽度 */
-@media (max-width: 360px) {
-  .statusbar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .stat:last-child {
-    grid-column: 1 / -1;
-  }
-}
-
-.stat-value.hot {
-  color: var(--aicode-warning);
-  font-weight: 600;
-}
-
-.card {
-  background: var(--aicode-surface);
-  border-radius: 14px;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  border: 1px solid rgba(128, 128, 128, 0.12);
-}
-
-.card h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 24px;
-  padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.head-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.head-state {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.14);
-  opacity: 0.8;
-  white-space: nowrap;
-}
-
-.head-state.on {
-  color: var(--aicode-success);
-  background: color-mix(in srgb, var(--aicode-success) 14%, transparent);
-  opacity: 1;
-}
-
-.head-state.off {
-  opacity: 0.6;
-}
-
-.body {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-
-.rec {
+.state {
   flex: none;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 2px 7px;
-  border-radius: 999px;
-  color: var(--aicode-primary);
-  background: color-mix(in srgb, var(--aicode-primary) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--aicode-primary) 30%, transparent);
-}
-
-.steps {
-  margin: 0;
-  padding: 0 0 0 4px;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  counter-reset: step;
-}
-
-.steps li {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-left: 30px;
-  position: relative;
-}
-
-.steps li::before {
-  counter-increment: step;
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 21px;
-  height: 21px;
-  border-radius: 50%;
-  font-size: 11.5px;
-  font-weight: 600;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  color: var(--aicode-primary);
-  background: color-mix(in srgb, var(--aicode-primary) 14%, transparent);
+  gap: 4px;
+  font-size: 12px;
+  color: var(--aicode-subtle-text);
 }
 
-.step-title {
-  font-size: 13.5px;
-  font-weight: 600;
+.state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.state.ok {
+  color: var(--aicode-success);
+}
+
+.state.err {
+  color: var(--aicode-error);
+}
+
+.state.busy {
+  color: var(--aicode-warning);
+}
+
+.meta {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 11px;
+  font-size: 12.5px;
+  color: var(--aicode-subtle-text);
   line-height: 1.5;
 }
 
-.step-body {
-  font-size: 12.5px;
-  opacity: 0.72;
-  line-height: 1.62;
+.meta .bound {
+  color: var(--aicode-primary);
 }
 
-.step-warn {
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--aicode-warning);
-  background: color-mix(in srgb, var(--aicode-warning) 10%, transparent);
-  border-radius: 8px;
-  padding: 7px 10px;
-  margin-top: 2px;
-}
-
-.hint {
-  margin: 0;
-  font-size: 12.5px;
-  opacity: 0.68;
-  line-height: 1.62;
-}
-
-.error {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--aicode-error);
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--aicode-error) 10%, transparent);
+.meta .muted {
+  opacity: 0.8;
 }
 
 .actions {
+  margin-top: 11px;
   display: flex;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
-.tabs {
+/* ── 二维码：缩小并排，不再占满屏 ─────────────── */
+
+.qr-row {
+  margin-top: 11px;
   display: flex;
-  gap: 8px;
-}
-
-.tab {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  text-align: left;
-  padding: 11px 13px;
-  border-radius: 11px;
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.tab strong {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.tab em {
-  font-style: normal;
-  font-size: 11.5px;
-  opacity: 0.6;
-}
-
-.tab.active {
-  border-color: var(--aicode-primary, #4d6bfe);
-  background: color-mix(in srgb, var(--aicode-primary, #4d6bfe) 10%, transparent);
-}
-
-.tab:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.qr-wrap {
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 8px 0;
+  gap: 13px;
 }
 
 .qr {
-  width: 220px;
-  height: 220px;
-  border-radius: 12px;
+  width: 140px;
+  height: 140px;
+  flex: none;
+  border-radius: 8px;
+  display: block;
   background: #fff;
-  padding: 10px;
 }
 
-.center {
-  text-align: center;
-}
-
-.channel-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: rgba(128, 128, 128, 0.06);
-}
-
-/* 教程折叠块 */
-.card-head.inline {
-  border: none;
-  background: transparent;
-  padding: 0;
+.qr-row p {
   margin: 0;
-  width: 100%;
-  text-align: left;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
-  color: inherit;
-  font: inherit;
-}
-
-.guide-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.guide {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 11px;
-  background: rgba(128, 128, 128, 0.06);
-}
-
-.steps {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.steps li {
   font-size: 12.5px;
+  color: var(--aicode-subtle-text);
   line-height: 1.6;
 }
 
-.step-title {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 2px;
+/* ── 折叠详情 ─────────────────────────────────── */
+
+.details {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--aicode-subtle-border);
 }
 
-.step-body {
-  display: block;
-  opacity: 0.72;
-}
-
-.step-body code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: rgba(128, 128, 128, 0.16);
-  font-size: 11.5px;
-}
-
-.step-warn {
-  display: block;
-  margin-top: 4px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--aicode-warning);
-  background: color-mix(in srgb, var(--aicode-warning) 10%, transparent);
-}
-
-/* 卡片头左侧允许收缩，但标题本身绝不折行 */
-.head-left {
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
-
-.card-head h2,
-.head-left h2 {
-  flex: none;
-  white-space: nowrap;
-}
-
-.head-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-}
-
-.head-tag {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  white-space: nowrap;
-  background: rgba(128, 128, 128, 0.12);
-  opacity: 0.85;
-}
-
-.reply-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.reply-group + .reply-group {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(128, 128, 128, 0.16);
-}
-
-.reply-group-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  opacity: 0.85;
-}
-
-.reply-group-title em {
-  font-style: normal;
-  font-weight: 400;
-  font-size: 11px;
-  opacity: 0.55;
-}
-
-/* 宿主的 aicode-field 自带 margin: 8px 16px 12px，和 .card 的 14px 内边距叠加后
-   会让输入框比标题和按钮多缩进一截，看起来没对齐。去掉它的横向 margin。 */
-.card aicode-field,
-.card .aicode-outlined-field {
-  margin-left: 0;
-  margin-right: 0;
-}
-
-/* 纵向也收紧一点，两个输入框之间不留太大的缝 */
-.card .aicode-outlined-field + .aicode-outlined-field {
-  margin-top: -2px;
-}
-
-/* 多行输入限制在 2 行高，避免长名单把卡片拉得很长。
-   min-height 必须一起覆盖：组件库设了 min-height，只改 height 压不下去。 */
-.card .id-input {
-  height: 62px;
-  min-height: 62px;
-  resize: none;
-}
-
-.channel-row + .channel-row {
-  margin-top: 8px;
-}
-
-.channel-info {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.channel-info strong {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.channel-info em {
-  font-style: normal;
-  font-size: 11.5px;
-  opacity: 0.62;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.btn.small {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  flex-shrink: 0;
-}
-
-.divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 14px 0 10px;
-  font-size: 11.5px;
-  opacity: 0.5;
-}
-
-.divider::before,
-.divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: rgba(128, 128, 128, 0.24);
-}
-
-.btn {
-  padding: 10px 16px;
-  border-radius: 10px;
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  background: transparent;
-  color: inherit;
-  font-size: 13.5px;
-  cursor: pointer;
-  transition: opacity 0.15s ease;
-}
-
-.btn:active {
-  opacity: 0.7;
-}
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.btn.primary {
-  background: var(--aicode-primary);
-  border-color: transparent;
-  color: #fff;
-  font-weight: 500;
-}
-
-.btn.ghost {
-  opacity: 0.72;
-}
-
-.row-toggle {
+.detail-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
+  padding: 8px 0;
   font-size: 13.5px;
-  line-height: 1.5;
 }
 
-.row-note {
-  display: block;
-  font-style: normal;
-  font-size: 11.5px;
-  opacity: 0.55;
-  margin-top: 2px;
+.detail-row + .detail-row {
+  border-top: 1px solid var(--aicode-subtle-border);
 }
 
-.switch {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  cursor: pointer;
+.detail-label {
+  color: var(--aicode-on-surface-variant);
+  font-size: 13px;
 }
 
-.switch input {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.switch-track {
-  display: block;
-  width: 44px;
-  height: 26px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.3);
-  transition: background 0.18s ease;
-  position: relative;
-}
-
-.switch-thumb {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  transition: transform 0.18s ease;
-}
-
-.switch input:checked + .switch-track {
-  background: var(--aicode-primary);
-}
-
-.switch input:checked + .switch-track .switch-thumb {
-  transform: translateX(18px);
-}
-
-.picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.picker-trigger {
+.detail-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 12px 14px;
-  border-radius: 11px;
-  border: 1px solid rgba(128, 128, 128, 0.22);
-  background: var(--aicode-bg);
-  color: inherit;
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.picker-trigger:active {
-  border-color: var(--aicode-primary);
-}
-
-.picker-trigger.disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.picker-role {
-  flex: none;
-  font-size: 12px;
-  opacity: 0.5;
-  min-width: 40px;
-}
-
-.picker-value {
-  flex: 1;
+  gap: 7px;
   min-width: 0;
+}
+
+.detail-value {
+  font-size: 12.5px;
+  color: var(--aicode-subtle-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.picker-value.placeholder {
-  opacity: 0.42;
+.rename-input {
+  flex: 1;
+  max-width: 55%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--aicode-text-field-border);
+  background: var(--aicode-surface);
+  color: inherit;
+  font-family: inherit;
+  font-size: 13.5px;
+  text-align: right;
+}
+
+.session-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin: 6px 0 4px;
+  border-radius: 10px;
+  background: var(--aicode-surface-variant);
+}
+
+.session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--aicode-surface);
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.session-item em {
+  flex: none;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--aicode-subtle-text);
+}
+
+.session-item:disabled {
+  opacity: 0.5;
+}
+
+.field {
+  margin-top: 10px;
+}
+
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  color: var(--aicode-subtle-text);
+}
+
+.input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--aicode-text-field-border);
+  background: var(--aicode-surface);
+  color: inherit;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.error-line {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--aicode-error);
+  background: color-mix(in srgb, var(--aicode-error) 9%, transparent);
+}
+
+.muted-line {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--aicode-subtle-text);
+}
+
+.danger-row {
+  margin-top: 10px;
+  padding-top: 11px;
+  border-top: 1px solid var(--aicode-subtle-border);
+}
+
+.danger-row .detail-label {
+  font-size: 12.5px;
+  color: var(--aicode-subtle-text);
+}
+
+.footnote {
+  margin: 14px 2px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--aicode-subtle-text);
+}
+
+/* ── 设置分组 ─────────────────────────────────── */
+
+.group {
+  background: var(--aicode-card-surface, var(--aicode-surface));
+  border-radius: var(--aicode-radius-md-large, 14px);
+  margin-bottom: 9px;
+  overflow: hidden;
+}
+
+.group-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border: none;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+}
+
+.group-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.group-value {
+  font-size: 12px;
+  color: var(--aicode-subtle-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chev {
   flex: none;
-  font-size: 18px;
-  line-height: 1;
-  opacity: 0.35;
-  transform: rotate(90deg);
-  transition: transform 0.16s ease;
+  font-size: 17px;
+  color: var(--aicode-subtle-text);
+  transition: transform 0.15s;
 }
 
 .chev.open {
-  transform: rotate(-90deg);
+  transform: rotate(90deg);
 }
 
-.chev.sm {
-  font-size: 16px;
-}
-
-.picker-list {
-  margin: 0;
-  padding: 4px;
-  list-style: none;
-  border-radius: 12px;
-  background: var(--aicode-surface);
-  border: 1px solid rgba(128, 128, 128, 0.2);
-  max-height: 320px;
-  overflow-y: auto;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
-}
-
-.picker-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 9px;
+.group-body {
+  padding: 0 14px 14px;
   font-size: 13.5px;
-  cursor: pointer;
+  line-height: 1.65;
+  color: var(--aicode-on-surface-variant);
 }
 
-.picker-list li + li {
-  border-top: 1px solid rgba(128, 128, 128, 0.09);
+.reply-group + .reply-group {
+  margin-top: 12px;
 }
 
-.picker-list li:active {
-  background: rgba(128, 128, 128, 0.1);
-}
-
-.picker-list li.active {
-  color: var(--aicode-primary);
-}
-
-.picker-list li.empty {
-  opacity: 0.5;
-  cursor: default;
-  justify-content: center;
-  font-size: 12.5px;
-}
-
-.opt-main {
+.reply-title {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--aicode-on-surface);
 }
 
-.opt-title {
-  font-size: 13.5px;
-}
-
-.opt-sub {
+.reply-title em {
+  font-style: normal;
   font-size: 11.5px;
-  opacity: 0.58;
-  line-height: 1.4;
-}
-
-.tick {
-  flex: none;
-  color: var(--aicode-primary);
-  font-weight: 700;
-}
-
-.status-line {
-  font-size: 12.5px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  line-height: 1.5;
-}
-
-.status-line.ok {
-  color: var(--aicode-success);
-  background: color-mix(in srgb, var(--aicode-success) 10%, transparent);
-}
-
-.status-line.warn {
-  color: var(--aicode-warning);
-  background: color-mix(in srgb, var(--aicode-warning) 12%, transparent);
+  font-weight: 400;
+  color: var(--aicode-subtle-text);
 }
 
 .opt {
   display: flex;
-  gap: 10px;
   align-items: flex-start;
-  padding: 11px 13px;
-  border-radius: 11px;
-  border: 1px solid rgba(128, 128, 128, 0.2);
-  cursor: pointer;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--aicode-subtle-border);
+  margin-bottom: 6px;
 }
 
 .opt.active {
-  border-color: var(--aicode-primary);
-  background: color-mix(in srgb, var(--aicode-primary) 6%, transparent);
+  border-color: color-mix(in srgb, var(--aicode-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--aicode-primary) 7%, transparent);
 }
 
 .opt input {
-  margin-top: 3px;
+  margin: 3px 0 0;
   accent-color: var(--aicode-primary);
 }
 
 .opt span {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .opt strong {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .opt em {
   font-style: normal;
   font-size: 12px;
-  opacity: 0.62;
+  color: var(--aicode-subtle-text);
+  line-height: 1.55;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-.cmd-group {
+.row-toggle {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 13.5px;
 }
 
-.cmd-group-title {
+.row-toggle em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
   font-size: 11.5px;
-  opacity: 0.5;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: var(--aicode-subtle-text);
+  line-height: 1.5;
+}
+
+.cmd-group + .cmd-group {
+  margin-top: 14px;
+}
+
+.cmd-title {
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--aicode-subtle-text);
 }
 
 .cmds {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
 }
 
 .cmds li {
   display: flex;
-  gap: 10px;
   align-items: baseline;
+  gap: 9px;
+  padding: 5px 0;
+  font-size: 12.5px;
+}
+
+.cmds li + li {
+  border-top: 1px solid var(--aicode-subtle-border);
 }
 
 .cmds code {
   flex: none;
-  min-width: 108px;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--aicode-font-mono, ui-monospace, monospace);
   font-size: 12px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(128, 128, 128, 0.13);
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--aicode-surface-variant);
 }
 
 .cmds span {
-  opacity: 0.72;
+  color: var(--aicode-subtle-text);
   line-height: 1.5;
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-}
-
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.94em;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: rgba(128, 128, 128, 0.13);
 }
 
 @media (max-width: 420px) {

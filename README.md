@@ -6,6 +6,7 @@ AiCode 插件源码集合。每个插件一个子目录，通过本仓库的 Git
 | --- | --- | --- | --- |
 | AiCode 桌宠 | `dsh-pet/` | `wxichen.dsh-pet` | `wxichen.dsh-pet_<version>.zip` |
 | 设计工坊 | `guizang-design/` | `wxichen.guizang-design` | `wxichen.guizang-design_<version>.zip` |
+| QQ / 微信桥接 | `imbridge/` | `wxichen.imbridge` | `wxichen.imbridge_<version>.zip` |
 | 云取网盘 | `yunget/` | `wxichen.yunget` | `wxichen.yunget_<version>.zip` |
 | 记忆管理 | `memory-manager/` | `wxichen.memory` | `wxichen.memory_<version>.zip` |
 | 令牌管理 | `token-manager/` | `wxichen.tokens` | `wxichen.tokens_<version>.zip` |

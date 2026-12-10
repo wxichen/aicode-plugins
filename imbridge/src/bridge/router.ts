@@ -23,11 +23,15 @@ import {
 } from '../approvals.js';
 import {
   getBinding,
+  loadBindings,
   loadConfig,
   saveBinding,
   removeBinding,
   saveConfig,
+  findSessionOwner,
+  parsePeerId,
   type BridgeConfig,
+  type ChannelAccount,
   type ChannelKind,
   type PeerBinding
 } from '../store.js';
@@ -36,6 +40,8 @@ export interface InboundContext {
   peerId: string;
   /** 消息来自哪个通道，用于选择该通道的回复方式。 */
   channel: ChannelKind;
+  /** 收到这条消息的机器人账号。 */
+  accountId: string;
   text: string;
   send: (text: string, isFinal?: boolean) => Promise<void>;
   typing?: (active: boolean) => Promise<void>;
@@ -47,15 +53,16 @@ export const HELP = [
   'AiCode 桥接用法：',
   '直接发文字 → 交给当前绑定的会话执行',
   '/new [标题] → 新建会话并绑定（也认 /新对话）',
-  '/list → 列出当前工作区会话（也认 /列表）',
+  '/list → 列出会话、各自被谁占用，以及各机器人账号的固定会话（也认 /列表）',
   '/use <序号> → 绑定到已有会话（也认 /用）',
+  '/bind [序号] → 把账号固定到这个会话，或查看绑定状态（也认 /绑定）',
+  '/unbind → 解除当前绑定（也认 /解绑）',
   '/stop → 停止当前会话正在执行的一轮（也认 /中断）',
   '/status → 查看运行状态与待审批（也认 /状态）',
   '/allow [序号] / /deny [序号] → 处理工具审批（也认 /允许 /拒绝）',
   '/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答）',
   '/approve / /refine → 批准或让 AI 调整执行计划',
   '/mode → 查看或切换回复模式（complete / stream）',
-  '/unbind → 解除当前绑定',
   '/help → 显示本说明（也认 /帮助）',
   '',
   '以下为 AiCode 内置指令，会转给当前会话执行：',
@@ -86,6 +93,7 @@ const COMMAND_ALIASES: Record<string, string> = {
   '/批准': '/approve',
   '/调整': '/refine',
   '/模式': '/mode',
+  '/绑定': '/bind',
   '/解绑': '/unbind',
   '/帮助': '/help'
 };
@@ -111,17 +119,49 @@ async function withReplyLock(sessionId: string, task: () => Promise<void>): Prom
   await next.catch(() => undefined);
 }
 
+/**
+ * 解析这条消息该交给哪个会话。
+ *
+ * 优先级：账号级固定会话 > 对端自己的绑定 > 新建。
+ * 固定会话是账号主人主动设的「这个号只干这件事」，所以它对所有对端生效，
+ * 此时不再给每个人各建一个会话。
+ */
 async function ensureBinding(ctx: InboundContext): Promise<PeerBinding> {
+  const config = await loadConfig();
+  const account = config.accounts.find((item) => item.id === ctx.accountId);
+
+  if (account?.sessionId) {
+    if (await sessionExists(account.sessionId)) {
+      // 固定会话同样落一条 binding，但标记 fixed：它只用来推进回传游标，
+      // 不参与「这个会话被谁占着」的判断（占用信息来自账号本身）。
+      const fixed: PeerBinding = {
+        peerId: ctx.peerId,
+        sessionId: account.sessionId,
+        cursor: (await getBinding(ctx.peerId))?.cursor ?? Date.now(),
+        title: account.sessionTitle || account.label,
+        fixed: true
+      };
+      await saveBinding(fixed);
+      return fixed;
+    }
+    // 固定会话被删了：清掉标记，回落到按对端绑定，否则每条消息都会失败
+    const accounts = config.accounts.map((item) =>
+      item.id === account.id ? { ...item, sessionId: '', sessionTitle: '' } : item
+    );
+    await saveConfig({ accounts });
+    await ctx.send(`「${account.label}」固定绑定的会话已被删除，已改回按联系人各自建会话。`);
+  }
+
   const existing = await getBinding(ctx.peerId);
 
-  if (existing) {
+  if (existing && !existing.fixed) {
     // 会话可能已经被用户在 App 里删了，这种绑定直接丢弃重建，
     // 否则后面每一条消息都会往一个不存在的会话里发。
     if (await sessionExists(existing.sessionId)) return existing;
     await removeBinding(ctx.peerId);
   }
 
-  const title = bindingTitle(ctx.peerId);
+  const title = bindingTitle(ctx.peerId, account);
   const sessionId = await createSession(title, 'build');
   const binding: PeerBinding = {
     peerId: ctx.peerId,
@@ -138,10 +178,73 @@ async function ensureBinding(ctx: InboundContext): Promise<PeerBinding> {
   return binding;
 }
 
-/** 会话标题带上通道前缀，在 App 的会话列表里能分清来源。 */
-function bindingTitle(peerId: string): string {
-  const prefix = peerId.startsWith('wx:') ? '微信' : 'QQ';
+/**
+ * 会话标题带上账号与对端尾号，在 App 的会话列表里能分清来源。
+ * 一个通道有多个机器人时，光有通道前缀不够，会把两个号的会话混在一起。
+ */
+function bindingTitle(peerId: string, account: ChannelAccount | undefined): string {
+  const kind = peerId.startsWith('wx:') ? '微信' : 'QQ';
+  const prefix = account && account.label ? `${account.label} · ${kind}` : kind;
   return `${prefix} · ${peerId.slice(-6)}`;
+}
+
+/**
+ * 当前工作区里每个会话的占用者：会话 id → 描述。
+ * 只读，用来在 /list 里标出哪些会话已经不能选了。
+ */
+async function loadOccupancy(): Promise<Map<string, string>> {
+  const occupied = new Map<string, string>();
+  const config = await loadConfig();
+  for (const account of config.accounts) {
+    if (account.sessionId) occupied.set(account.sessionId, `${account.label} 的固定会话`);
+  }
+  for (const binding of Object.values(await loadBindings())) {
+    if (binding.fixed || occupied.has(binding.sessionId)) continue;
+    const parsed = parsePeerId(binding.peerId);
+    occupied.set(
+      binding.sessionId,
+      parsed ? `${parsed.kind === 'qq' ? 'QQ' : '微信'} ${binding.title ?? parsed.userId.slice(-6)}` : '另一个对端'
+    );
+  }
+  return occupied;
+}
+
+/** 会话列表里标注占用状态。 */
+function describeOccupied(occupied: Map<string, string>, sessionId: string): string {
+  const owner = occupied.get(sessionId);
+  return owner ? `（已被「${owner}」占用）` : '';
+}
+
+/**
+ * 取当前消息实际作用的绑定。
+ * 账号设了固定会话时以它为准，否则看对端自己的绑定。
+ * 读路径（/status、/stop、内置指令转发）都走这里，与 ensureBinding 的优先级保持一致。
+ */
+async function resolveBinding(
+  ctx: InboundContext,
+  config: BridgeConfig
+): Promise<PeerBinding | undefined> {
+  const account = config.accounts.find((item) => item.id === ctx.accountId);
+  if (account?.sessionId) {
+    return {
+      peerId: ctx.peerId,
+      sessionId: account.sessionId,
+      cursor: 0,
+      title: account.sessionTitle || account.label,
+      fixed: true
+    };
+  }
+  return getBinding(ctx.peerId);
+}
+
+/** 清掉某个账号下所有非固定的对端绑定。 */
+async function clearAccountBindings(accountId: string): Promise<void> {
+  const bindings = await loadBindings();
+  const peers = Object.values(bindings).filter((binding) => {
+    if (binding.fixed) return false;
+    return parsePeerId(binding.peerId)?.accountId === accountId;
+  });
+  for (const binding of peers) await removeBinding(binding.peerId);
 }
 
 async function runPrompt(ctx: InboundContext, binding: PeerBinding, config: BridgeConfig): Promise<void> {
@@ -253,14 +356,34 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
   const arg = rest.join(' ').trim();
   const name = normalizeCommand(command);
 
+  /** 会话列表带上占用状态，避免用户选中了别人正占着的会话。 */
+  const listSessions = async (limit: number) => {
+    const result = await hostCall('host.chat.listSessions', { limit });
+    return result.sessions ?? [];
+  };
+
+  /** 当前工作区里哪些会话已被占用，用于 /list 标注。 */
+  const occupy = await loadOccupancy();
+
   switch (name) {
     case '/help': {
       await ctx.send(HELP);
       return true;
     }
     case '/new': {
-      const title = (arg || `QQ 会话 ${new Date().toLocaleString('zh-CN')}`).slice(0, 60);
+      const title = (arg || `${config.accounts.find((a) => a.id === ctx.accountId)?.label ?? 'QQ'} 会话 ${new Date().toLocaleString('zh-CN')}`).slice(0, 60);
       const sessionId = await createSession(title, 'build');
+      const account = config.accounts.find((item) => item.id === ctx.accountId);
+      if (account?.sessionId) {
+        // 账号设了固定会话时，新会话就是新的固定会话；否则新建了也还是旧的生效
+        await saveConfig({
+          accounts: config.accounts.map((item) =>
+            item.id === account.id ? { ...item, sessionId, sessionTitle: title } : item
+          )
+        });
+        await ctx.send(`已新建会话「${title}」，并把「${account.label}」固定到它。`);
+        return true;
+      }
       await saveBinding({
         peerId: ctx.peerId,
         sessionId,
@@ -272,16 +395,26 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
     }
     case '/list': {
       try {
-        const result = await hostCall('host.chat.listSessions', { limit: 20 });
-        const sessions = result.sessions ?? [];
+        const sessions = await listSessions(20);
         if (sessions.length === 0) {
           await ctx.send('当前工作区还没有会话，直接发消息会自动新建一个。');
           return true;
         }
         const lines = sessions.map(
-          (session, index) => `${index + 1}. ${session.title}${session.isPinned ? '（置顶）' : ''}`
+          (session, index) =>
+            `${index + 1}. ${session.title}${session.isPinned ? '（置顶）' : ''}${describeOccupied(
+              occupy,
+              session.id
+            )}`
         );
-        await ctx.send(['当前工作区会话：', ...lines, '', '用 /use <序号> 绑定'].join('\n'));
+        await ctx.send(
+          [
+            '当前工作区会话：',
+            ...lines,
+            '',
+            '用 /use <序号> 绑定；/bind <序号> 把这个账号固定到某个会话。'
+          ].join('\n')
+        );
       } catch (error) {
         await ctx.send(`读取会话列表失败：${error instanceof Error ? error.message.slice(0, 200) : ''}`);
       }
@@ -294,11 +427,18 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
         return true;
       }
       try {
-        const result = await hostCall('host.chat.listSessions', { limit: 50 });
-        const sessions = result.sessions ?? [];
+        const sessions = await listSessions(50);
         const target = sessions[index - 1];
         if (!target) {
           await ctx.send(`序号超出范围，当前共 ${sessions.length} 个会话。`);
+          return true;
+        }
+        const owner = await findSessionOwner(target.id, {
+          exceptPeerId: ctx.peerId,
+          exceptAccountId: ctx.accountId
+        });
+        if (owner) {
+          await ctx.send(`会话「${target.title}」已经被「${owner.label}」占用，换一个，或先让对方 /unbind。`);
           return true;
         }
         await saveBinding({
@@ -308,6 +448,68 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
           title: target.title
         });
         await ctx.send(`已绑定到会话「${target.title}」。`);
+      } catch (error) {
+        await ctx.send(`绑定失败：${error instanceof Error ? error.message.slice(0, 200) : ''}`);
+      }
+      return true;
+    }
+    case '/bind': {
+      const account = config.accounts.find((item) => item.id === ctx.accountId);
+      if (!account) {
+        await ctx.send('当前账号已不存在，可能在配置页被删了。');
+        return true;
+      }
+
+      if (!arg) {
+        const lines = [`账号：${account.label}（${account.externalId || '未绑定凭证'}）`];
+        if (account.sessionId) {
+          lines.push(`固定会话：${account.sessionTitle || account.sessionId}`);
+          lines.push('这个账号收到的所有消息都进这个会话。用 /bind off 取消。');
+        } else {
+          lines.push('固定会话：未设置（按联系人各自建会话）');
+          lines.push('用 /bind <序号> 把账号固定到 /list 里的某个会话。');
+        }
+        await ctx.send(lines.join('\n'));
+        return true;
+      }
+
+      if (arg.toLowerCase() === 'off' || arg === '取消' || arg === '解绑') {
+        const accounts = config.accounts.map((item) =>
+          item.id === account.id ? { ...item, sessionId: '', sessionTitle: '' } : item
+        );
+        await saveConfig({ accounts });
+        await ctx.send(`已取消「${account.label}」的固定会话，改回按联系人各自建会话。`);
+        return true;
+      }
+
+      const index = Number.parseInt(arg, 10);
+      if (!Number.isFinite(index) || index < 1) {
+        await ctx.send('用法：/bind <序号> 固定到某个会话，/bind off 取消，/bind 查看当前状态。');
+        return true;
+      }
+
+      try {
+        const sessions = await listSessions(50);
+        const target = sessions[index - 1];
+        if (!target) {
+          await ctx.send(`序号超出范围，当前共 ${sessions.length} 个会话。`);
+          return true;
+        }
+        const owner = await findSessionOwner(target.id, { exceptAccountId: account.id });
+        if (owner) {
+          await ctx.send(`会话「${target.title}」已经被「${owner.label}」占用，换一个。`);
+          return true;
+        }
+        const accounts = config.accounts.map((item) =>
+          item.id === account.id
+            ? { ...item, sessionId: target.id, sessionTitle: target.title }
+            : item
+        );
+        // 固定会话一旦生效，这个账号下各联系人各自的绑定就失效了，顺手清掉，
+        // 免得以后取消固定时又接到一堆旧会话上。
+        await saveConfig({ accounts });
+        await clearAccountBindings(ctx.accountId);
+        await ctx.send(`已把「${account.label}」固定到会话「${target.title}」，此后这个号收到的消息都进它。`);
       } catch (error) {
         await ctx.send(`绑定失败：${error instanceof Error ? error.message.slice(0, 200) : ''}`);
       }
@@ -329,7 +531,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
     case '/plan':
     case '/build': {
       // 模式切换由宿主指令实现，这里只补一条确认回复，避免看起来没反应
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话，直接发消息会自动新建。');
         return true;
@@ -345,7 +547,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
       return true;
     }
     case '/compress': {
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话，直接发消息会自动新建。');
         return true;
@@ -360,12 +562,23 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
       return true;
     }
     case '/unbind': {
+      const account = config.accounts.find((item) => item.id === ctx.accountId);
+      if (account?.sessionId) {
+        await saveConfig({
+          accounts: config.accounts.map((item) =>
+            item.id === account.id ? { ...item, sessionId: '', sessionTitle: '' } : item
+          )
+        });
+        await removeBinding(ctx.peerId);
+        await ctx.send('已解除这个账号的固定会话，下次发消息会新建会话。');
+        return true;
+      }
       await removeBinding(ctx.peerId);
       await ctx.send('已解除绑定，下次发消息会新建会话。');
       return true;
     }
     case '/stop': {
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话。');
         return true;
@@ -375,7 +588,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
       return true;
     }
     case '/status': {
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话，直接发消息会自动新建。');
         return true;
@@ -418,7 +631,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
       return true;
     }
     case '/answer': {
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话。');
         return true;
@@ -439,7 +652,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
     }
     case '/approve':
     case '/refine': {
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send('当前没有绑定会话。');
         return true;
@@ -493,7 +706,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
     default: {
       // 不是桥接自己的指令时，转给当前会话——AiCode 内置指令（如 /init、/usage、/goal）
       // 与技能都由宿主在接收端解析，插件不重复实现。
-      const binding = await getBinding(ctx.peerId);
+      const binding = await resolveBinding(ctx, config);
       if (!binding) {
         await ctx.send(`未知指令 ${command}。先发条消息建立会话，或发 /help 查看桥接用法。`);
         return true;
@@ -513,6 +726,13 @@ export async function handleInbound(ctx: InboundContext): Promise<void> {
   if (!text) return;
 
   const config = await loadConfig();
+  const account = config.accounts.find((item) => item.id === ctx.accountId);
+
+  // 账号在配置页被删掉后，旧实例可能还在跑；不停掉的话它会继续收到消息并且回复不出去
+  if (!account) {
+    await ctx.send('这个机器人账号已在配置页被移除，不再响应。');
+    return;
+  }
 
   if (await handleCommand(ctx, config)) return;
 
