@@ -14,11 +14,11 @@ import {
   pickInteraction,
   type PendingInteraction
 } from './interactions.js';
-import type { BridgeConfig } from '../store.js';
+import type { BridgeConfig, ReplyMode } from '../store.js';
 
 export interface ReplySink {
   /** 发一条文本到 IM。 */
-  send: (text: string) => Promise<void>;
+  send: (text: string, isFinal?: boolean) => Promise<void>;
   /** 输入状态提示，失败可忽略。 */
   typing?: (active: boolean) => Promise<void>;
 }
@@ -60,7 +60,12 @@ function lastTimestampOf(messages: ChatMessage[]): number {
 /** 被动回复帧数上限（单聊 4 条）；分段超过这个数必然发不完。 */
 const MAX_CHUNKS = 4;
 
-async function emitText(sink: ReplySink, text: string, maxChars: number): Promise<number> {
+async function emitText(
+  sink: ReplySink,
+  text: string,
+  maxChars: number,
+  isFinal = false
+): Promise<number> {
   let chunks = splitForIm(text, maxChars);
 
   // 超过可用条数时，把余下内容合并成最后一条，确保内容不丢
@@ -70,8 +75,10 @@ async function emitText(sink: ReplySink, text: string, maxChars: number): Promis
     chunks = [...head, tail];
   }
 
-  for (const chunk of chunks) {
-    await sink.send(chunk);
+  for (let i = 0; i < chunks.length; i += 1) {
+    // 最后一段继承 isFinal：QQ 那边据此判断能否动用预留额度
+    const last = i === chunks.length - 1;
+    await sink.send(chunks[i], isFinal && last);
   }
   return chunks.length;
 }
@@ -117,13 +124,17 @@ export async function replyComplete(
     return { sentChunks: 1, status: outcome.status, lastTimestamp };
   }
 
-  const sentChunks = await emitText(sink, text, config.maxChunkChars);
+  const sentChunks = await emitText(sink, text, config.maxChunkChars, true);
   return { sentChunks, status: outcome.status, lastTimestamp };
 }
 
 /**
- * stream 模式：轮次进行中按间隔推送增量，结束后补发剩余部分。
- * QQ 不支持编辑已发消息，因此只发新增片段并做节流。
+ * stream 模式：轮次进行中推送增量，结束后补发剩余部分。
+ *
+ * 触发条件看的是「攻够了多少字」而不是「过了多久」：
+ * 一轮任务里模型的回复段落长短不一，按时间推会把「好的」「我先看一下」
+ * 这种短句单独发出去刷屏。
+ * QQ 不支持编辑已发消息，因此只发新增片段。
  */
 export async function replyStream(
   sessionId: string,
@@ -135,7 +146,10 @@ export async function replyStream(
 
   let sentChars = 0;
   let sentChunks = 0;
-  const interval = Math.max(1000, config.streamIntervalMs);
+  const interval = Math.max(800, config.streamIntervalMs);
+  // 实时优先：只要有新的完整段落就推，不攒字数。
+  // 这个值只做兜底：内容一直不出段落边界时，超过它就强制推出去。
+  const forceChars = Math.max(200, config.streamMinChars * 3);
 
   const flush = async (force: boolean) => {
     // 始终从起点拉全量：同一条 assistant 条目会持续追加文本，
@@ -145,10 +159,19 @@ export async function replyStream(
     if (full.length <= sentChars) return;
 
     const pending = full.slice(sentChars);
-    // 尽量在段落边界断句，避免把半个词推出去
-    const ready = force ? pending : cutAtBoundary(pending);
-    if (!ready.trim()) return;
+    if (!pending.trim()) return;
 
+    let ready = '';
+    if (force) {
+      ready = pending;
+    } else {
+      // 找到段落/句末边界就立刻发，做到「模型说什么就传什么」
+      ready = cutAtBoundary(pending, 1);
+      // 没有边界但积了不少，说明模型在写长段，也推出去
+      if (!ready && pending.length >= forceChars) ready = pending;
+    }
+
+    if (!ready.trim()) return;
     sentChunks += await emitText(sink, ready.trim(), config.maxChunkChars);
     sentChars += ready.length;
   };
@@ -173,9 +196,9 @@ export async function replyStream(
 
   if (sentChunks === 0) {
     const text = collectAssistantText(finalMessages);
-    if (text) sentChunks += await emitText(sink, text, config.maxChunkChars);
+    if (text) sentChunks += await emitText(sink, text, config.maxChunkChars, true);
     else {
-      await sink.send('本轮没有文本输出');
+      await sink.send('本轮没有文本输出', true);
       sentChunks = 1;
     }
   }
@@ -184,10 +207,63 @@ export async function replyStream(
 }
 
 /**
+ * summary 模式：等本轮结束后，只回最后一条 assistant 文本。
+ * 模型在一轮里常常先输出「我先看一下」「找到问题了」这类过程话，
+ * 这里只要最后那句结论。
+ */
+export async function replySummary(
+  sessionId: string,
+  startCursor: number,
+  config: BridgeConfig,
+  sink: ReplySink
+): Promise<ReplyResult> {
+  await sink.typing?.(true);
+  const outcome = await waitForRunPolling(sessionId, {
+    timeoutMs: 600000,
+    onInteraction: interactionNotifier(sink)
+  });
+  await sink.typing?.(false);
+
+  const messages = await listMessagesAfter(sessionId, startCursor);
+  const lastTimestamp = lastTimestampOf(messages);
+
+  if (outcome.status === 'error') {
+    const detail = outcome.error ? `：${outcome.error.slice(0, 300)}` : '';
+    await sink.send(`本轮执行失败${detail}`);
+    return { sentChunks: 1, status: outcome.status, lastTimestamp };
+  }
+  if (outcome.status === 'cancelled') {
+    await sink.send('本轮已停止');
+    return { sentChunks: 1, status: outcome.status, lastTimestamp };
+  }
+
+  const text = lastAssistantText(messages);
+  if (!text) {
+    await sink.send('本轮没有文本输出');
+    return { sentChunks: 1, status: outcome.status, lastTimestamp };
+  }
+
+  const sentChunks = await emitText(sink, text, config.maxChunkChars, true);
+  return { sentChunks, status: outcome.status, lastTimestamp };
+}
+
+/** 取最后一条非空的 assistant 文本，跳过压缩标记。 */
+function lastAssistantText(messages: ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'assistant') continue;
+    if (message.isCompactionMarker || message.isContextSummary) continue;
+    const text = message.content?.trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+/**
  * 取最早的段落/句末边界，且切出的内容要足够长；内容不足时返回空串表示「暂不发送」。
  * 只看最早边界会卡在短句上（例如开头的「好的。」），所以按边界逐个向后试。
  */
-function cutAtBoundary(text: string): string {
+function cutAtBoundary(text: string, minChars: number): string {
   const marks = ['\n\n', '\n', '。', '！', '？', '；', '. ', '! ', '? '];
   const ends = new Set<number>();
   for (const mark of marks) {
@@ -198,7 +274,7 @@ function cutAtBoundary(text: string): string {
     }
   }
 
-  const MIN_CHARS = 8;
+  const MIN_CHARS = Math.max(1, minChars);
   for (const end of [...ends].sort((a, b) => a - b)) {
     const slice = text.slice(0, end);
     if (slice.trim().length >= MIN_CHARS) return slice;
@@ -207,12 +283,13 @@ function cutAtBoundary(text: string): string {
 }
 
 export async function dispatchReply(
-  mode: BridgeConfig['replyMode'],
+  mode: ReplyMode,
   sessionId: string,
   startCursor: number,
   config: BridgeConfig,
   sink: ReplySink
 ): Promise<ReplyResult> {
+  if (mode === 'summary') return replySummary(sessionId, startCursor, config, sink);
   return mode === 'stream'
     ? replyStream(sessionId, startCursor, config, sink)
     : replyComplete(sessionId, startCursor, config, sink);

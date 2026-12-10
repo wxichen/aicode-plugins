@@ -8,7 +8,8 @@ import {
   listMessagesAfter,
   latestTimestamp,
   describeProgress,
-  switchMode
+  switchMode,
+  sessionExists
 } from './aiSession.js';
 import { dispatchReply } from './reply.js';
 import { listApprovals, answerQuestion, resolvePlan } from './interactions.js';
@@ -27,42 +28,73 @@ import {
   removeBinding,
   saveConfig,
   type BridgeConfig,
+  type ChannelKind,
   type PeerBinding
 } from '../store.js';
 
 export interface InboundContext {
   peerId: string;
+  /** 消息来自哪个通道，用于选择该通道的回复方式。 */
+  channel: ChannelKind;
   text: string;
-  send: (text: string) => Promise<void>;
+  send: (text: string, isFinal?: boolean) => Promise<void>;
   typing?: (active: boolean) => Promise<void>;
-  /** 把工作区文件发回 QQ；由通道层注入。 */
+  /** 把工作区文件发回当前通道；由通道层注入。 */
   sendFile?: (path: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const HELP = [
   'AiCode 桥接用法：',
   '直接发文字 → 交给当前绑定的会话执行',
-  '/new [标题] → 新建会话并绑定',
-  '/list → 列出当前工作区会话',
-  '/use <序号> → 绑定到已有会话',
-  '/stop → 停止当前会话正在执行的一轮',
-  '/status → 查看运行状态与待审批',
-  '/allow [序号] / /deny [序号] → 处理工具审批',
-  '/answer <序号[:内容]> → 回答 AI 的提问',
+  '/new [标题] → 新建会话并绑定（也认 /新对话）',
+  '/list → 列出当前工作区会话（也认 /列表）',
+  '/use <序号> → 绑定到已有会话（也认 /用）',
+  '/stop → 停止当前会话正在执行的一轮（也认 /中断）',
+  '/status → 查看运行状态与待审批（也认 /状态）',
+  '/allow [序号] / /deny [序号] → 处理工具审批（也认 /允许 /拒绝）',
+  '/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答）',
   '/approve / /refine → 批准或让 AI 调整执行计划',
   '/mode → 查看或切换回复模式（complete / stream）',
   '/unbind → 解除当前绑定',
-  '/help → 显示本说明',
+  '/help → 显示本说明（也认 /帮助）',
   '',
   '以下为 AiCode 内置指令，会转给当前会话执行：',
   '/plan / /build → 切换执行模式（只出方案 / 直接动手）',
-  '/send <路径> → 把工作区里的文件发回 QQ',
+  '/send <路径> → 把工作区里的文件发回聊天',
   '/compress → 压缩当前会话上下文',
   '/init → 分析代码库并生成/改进项目规则',
   '/usage → 查看调用次数与 token 用量',
   '/goal → 设定/查看当前会话的持续目标',
   '/技能名 → 触发已启用的技能'
 ].join('\n');
+
+/**
+ * 中文别名 → 标准指令。
+ * 手机上敲斜杠英文很别扭，同名中文更好用。
+ */
+const COMMAND_ALIASES: Record<string, string> = {
+  '/新对话': '/new',
+  '/新建': '/new',
+  '/列表': '/list',
+  '/用': '/use',
+  '/中断': '/stop',
+  '/停止': '/stop',
+  '/状态': '/status',
+  '/允许': '/allow',
+  '/拒绝': '/deny',
+  '/回答': '/answer',
+  '/批准': '/approve',
+  '/调整': '/refine',
+  '/模式': '/mode',
+  '/解绑': '/unbind',
+  '/帮助': '/help'
+};
+
+/** 把中文别名归一到标准指令名。 */
+export function normalizeCommand(command: string): string {
+  const lower = command.toLowerCase();
+  return COMMAND_ALIASES[lower] ?? lower;
+}
 
 /**
  * 同一会话的回传串行锁。
@@ -81,9 +113,15 @@ async function withReplyLock(sessionId: string, task: () => Promise<void>): Prom
 
 async function ensureBinding(ctx: InboundContext): Promise<PeerBinding> {
   const existing = await getBinding(ctx.peerId);
-  if (existing) return existing;
 
-  const title = `QQ · ${ctx.peerId.slice(-6)}`;
+  if (existing) {
+    // 会话可能已经被用户在 App 里删了，这种绑定直接丢弃重建，
+    // 否则后面每一条消息都会往一个不存在的会话里发。
+    if (await sessionExists(existing.sessionId)) return existing;
+    await removeBinding(ctx.peerId);
+  }
+
+  const title = bindingTitle(ctx.peerId);
   const sessionId = await createSession(title, 'build');
   const binding: PeerBinding = {
     peerId: ctx.peerId,
@@ -92,8 +130,18 @@ async function ensureBinding(ctx: InboundContext): Promise<PeerBinding> {
     title
   };
   await saveBinding(binding);
-  await ctx.send(`已新建会话「${title}」，后续消息都会交给它执行。`);
+  await ctx.send(
+    existing
+      ? `原来的会话已被删除，已新建「${title}」。`
+      : `已新建会话「${title}」，后续消息都会交给它执行。`
+  );
   return binding;
+}
+
+/** 会话标题带上通道前缀，在 App 的会话列表里能分清来源。 */
+function bindingTitle(peerId: string): string {
+  const prefix = peerId.startsWith('wx:') ? '微信' : 'QQ';
+  return `${prefix} · ${peerId.slice(-6)}`;
 }
 
 async function runPrompt(ctx: InboundContext, binding: PeerBinding, config: BridgeConfig): Promise<void> {
@@ -113,14 +161,20 @@ async function runPrompt(ctx: InboundContext, binding: PeerBinding, config: Brid
   // 正在跑本轮时，后面排队的消息由各自那次调用负责回传，
   // 这里只等本轮自己的结果。
   const sink: ReplySink = {
-    send: (text) => ctx.send(text),
+    send: (text, isFinal) => ctx.send(text, isFinal),
     typing: ctx.typing
   };
 
   try {
     // 回传阶段串行，避免同一会话两轮同时拉取造成重复发送
     await withReplyLock(binding.sessionId, async () => {
-      const result = await dispatchReply(config.replyMode, binding.sessionId, startCursor, config, sink);
+      const result = await dispatchReply(
+        config.replyMode[ctx.channel],
+        binding.sessionId,
+        startCursor,
+        config,
+        sink
+      );
       const latest = await getBinding(ctx.peerId);
       if (latest) {
         latest.cursor = result.lastTimestamp || latest.cursor;
@@ -197,7 +251,7 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
 
   const [command, ...rest] = raw.split(/\s+/);
   const arg = rest.join(' ').trim();
-  const name = command.toLowerCase();
+  const name = normalizeCommand(command);
 
   switch (name) {
     case '/help': {
@@ -424,12 +478,16 @@ async function handleCommand(ctx: InboundContext, config: BridgeConfig): Promise
         return true;
       }
       const next = arg.toLowerCase();
-      if (next !== 'complete' && next !== 'stream') {
-        await ctx.send('只支持 complete 或 stream。');
+      if (next !== 'complete' && next !== 'stream' && next !== 'summary') {
+        await ctx.send('只支持 complete、stream 或 summary。');
         return true;
       }
-      const saved = await saveConfig({ replyMode: next });
-      await ctx.send(`回复模式已切换为 ${saved.replyMode}。`);
+      // 只改当前通道，另一条通道保持自己的设置
+      const current = await loadConfig();
+      const saved = await saveConfig({
+        replyMode: { ...current.replyMode, [ctx.channel]: next }
+      });
+      await ctx.send(`当前通道的回复模式已切换为 ${saved.replyMode[ctx.channel]}。`);
       return true;
     }
     default: {

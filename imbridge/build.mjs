@@ -19,6 +19,9 @@ const options = {
   bundle: true,
   platform: 'node',
   format: 'cjs',
+  // 包内 package.json 声明了 type: module（build.mjs 需要 ESM），
+  // 产物是 CommonJS，只有用 .cjs 扩展名才能让 Node 按 CJS 执行。
+  outExtension: { '.js': '.cjs' },
   target: 'node18',
   minify: args.has('--minify'),
   sourcemap: false,

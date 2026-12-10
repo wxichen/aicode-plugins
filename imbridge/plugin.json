@@ -3,15 +3,13 @@
   "manifestVersion": 1,
   "id": "wxichen.imbridge",
   "name": {
-    "default": "QQ Bot Bridge",
-    "zh-CN": "QQ 机器人桥接"
+    "zh-CN": "QQ / 微信桥接"
   },
-  "version": "1.0.0",
+  "version": "1.4.4",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
-    "default": "Drive AiCode from QQ using the official bot. Fill in AppID and AppSecret from q.qq.com and the plugin connects to the QQ gateway itself - no other program, no public IP, no account-ban risk. Only the owner private chat is handled: send plain text to run AiCode sessions and get results back in the chat.",
-    "zh-CN": "用 QQ 官方机器人驱动 AiCode。在 q.qq.com 创建机器人后，把 AppID 与 AppSecret 填进插件，插件自己连 QQ 网关——不用装任何其它程序、不需要公网 IP、没有封号风险。只响应私聊。可开启智能路由：先由插件模型判断意图，问进度和闲聊直接回答不污染上下文，真要干活才交给 AiCode。"
+    "zh-CN": "把 QQ 与微信变成 AiCode 的输入输出口，两个通道可以同时在线。QQ 走官方机器人：扫码就能绑定（也可以手填 AppID 与 AppSecret），插件自己连 QQ 网关；微信只需手机扫码授权，不用申请、不用公网 IP。在私聊里发文字，内容直接进 AiCode 会话，模型回什么就回传到聊天，图片与文件双向收发。微信边跑边推，模型每段回复都立刻发出；QQ 一条消息最多回 4 条，边跑边推时过程最多占 3 条，第 4 条始终留给最终结论。每条通道可各自选择回传方式：边跑边推、结束后整段回传，或只发最后结论。插件自己不调用任何模型。来源白名单决定谁能驱动 AiCode，默认是空的。"
   },
   "license": "MIT",
   "icon": "chat",
@@ -20,7 +18,7 @@
   },
   "runtime": {
     "type": "javascript",
-    "entry": "dist/main.js",
+    "entry": "dist/main.cjs",
     "resident": true
   },
   "configPage": "dist/pages/bridge.html",
@@ -35,12 +33,10 @@
       {
         "id": "status",
         "title": {
-          "default": "IM Bridge Status",
           "zh-CN": "桥接状态"
         },
         "description": {
-          "default": "Show whether the QQ bot bridge is connected, which robot account is running, and how many tool approvals are waiting.",
-          "zh-CN": "查看 QQ 机器人桥接是否已连接、运行的是哪个机器人账号，以及有多少待审批的请求。"
+          "zh-CN": "查看当前用的是哪个通道（QQ 或微信）、是否已连接、运行的是哪个账号，以及有多少待审批的请求。"
         },
         "inputSchema": "schemas/status.input.json",
         "handler": "tools.status"
@@ -48,11 +44,9 @@
       {
         "id": "send",
         "title": {
-          "default": "Send Chat Message",
           "zh-CN": "发送聊天消息"
         },
         "description": {
-          "default": "Push a text message to the bound chat account. Omit peerId to use the most recently active chat. Use it to report progress or deliver results the user asked for in the chat.",
           "zh-CN": "往已绑定的聊天账号推送一条文本消息。省略 peerId 时发给最近活跃的对话。用于汇报进度或投递用户在聊天里要的结果。"
         },
         "inputSchema": "schemas/send.input.json",
@@ -81,17 +75,12 @@
       {
         "id": "bridge",
         "title": {
-          "default": "QQ Bot Bridge",
-          "zh-CN": "QQ 机器人桥接"
+          "zh-CN": "QQ / 微信桥接"
         },
         "slot": "drawer.footer",
         "page": "dist/pages/bridge.html",
         "icon": "chat"
       }
-    ],
-    "modelAccess": {
-      "purpose": "在 QQ 私聊里先判断用户意图并处理简单问题，只有真正需要执行的任务才交给 AiCode 会话"
-    }
-  },
-  "homepage": "https://github.com/wxichen/aicode-plugins"
+    ]
+  }
 }

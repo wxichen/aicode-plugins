@@ -2,8 +2,8 @@
   <div class="page">
     <header class="hero">
       <div>
-        <h1>QQ 桥接</h1>
-        <p class="sub">在 QQ 私聊里发消息，让 AiCode 执行任务并把结果发回来。</p>
+        <h1>QQ / 微信桥接</h1>
+        <p class="sub">在 QQ 或微信里发消息，让 AiCode 执行任务并把结果发回来。两个通道可以同时连。</p>
       </div>
       <span class="badge" :class="statusClass">
         <span class="dot"></span>{{ statusLabel }}
@@ -11,9 +11,13 @@
     </header>
 
     <section class="statusbar">
-      <div class="stat">
-        <span class="stat-label">机器人</span>
-        <span class="stat-value">{{ status.botName || '—' }}</span>
+      <div class="stat" :class="channelValueClass('qq')">
+        <span class="stat-label">QQ</span>
+        <span class="stat-value">{{ channelValueText('qq') }}</span>
+      </div>
+      <div class="stat" :class="channelValueClass('weixin')">
+        <span class="stat-label">微信</span>
+        <span class="stat-value">{{ channelValueText('weixin') }}</span>
       </div>
       <div class="stat">
         <span class="stat-label">待审批</span>
@@ -21,219 +25,312 @@
           {{ status.pendingApprovals }}
         </span>
       </div>
-      <div class="stat wide">
-        <span class="stat-label">最近来源</span>
-        <span class="stat-value mono">{{ status.lastSenderOpenId || '—' }}</span>
-      </div>
     </section>
 
     <p v-if="status.error" class="error">{{ status.error }}</p>
 
     <section class="card">
-      <button class="card-head" @click="toggle('guide')">
-        <span class="head-left">
-          <h2>怎么弄到 AppID 和 AppSecret</h2>
-          <span class="head-state">{{ status.hasSecret ? '已配置' : '约 3 分钟' }}</span>
-        </span>
-        <span class="chev" :class="{ open: open.guide }">›</span>
-      </button>
+      <h2>通道</h2>
+      <p class="hint">
+        两个通道各自独立，可以同时在线。开启后会立刻连接，也可以在下面单独断开。
+      </p>
 
-      <div v-if="open.guide" class="body">
-        <ol class="steps">
-          <li>
-            <span class="step-title">打开 QQ 开放平台</span>
-            <span class="step-body">
-              浏览器访问 <code>q.qq.com</code>，用手机 QQ 扫码登录。
-              首次登录会自动完成注册并绑定你的 QQ 号。
-            </span>
-          </li>
-          <li>
-            <span class="step-title">创建机器人</span>
-            <span class="step-body">
-              进入「我的机器人」→ 点「创建机器人」→ 填头像、昵称、简介。
-              个人账号可创建 5 个。
-            </span>
-          </li>
-          <li>
-            <span class="step-title">复制凭证</span>
-            <span class="step-body">
-              进机器人管理页 →「开发设置」，复制 <strong>AppID</strong> 和
-              <strong>AppSecret</strong>，填到上面的输入框。
-            </span>
-            <span class="step-warn">
-              AppSecret 只显示一次，关掉页面就看不到了，务必当场保存。
-            </span>
-          </li>
-          <li>
-            <span class="step-title">配置沙箱（否则收不到消息）</span>
-            <span class="step-body">
-              新机器人默认只有沙箱环境可用。到「沙箱配置」→「消息列表配置」→
-              添加你的 QQ 号为测试成员，然后扫码进入对话。
-            </span>
-          </li>
-          <li>
-            <span class="step-title">连上并测试</span>
-            <span class="step-body">
-              回到这里点「连接」，状态变成「已连接」后，
-              在 QQ 里给机器人发一句话试试。
-            </span>
-          </li>
-        </ol>
-
-        <p class="hint">
-          收不到消息时先查两处：沙箱成员有没有加你自己；凭证是不是复制时带了空格。
-        </p>
-        <div class="actions">
-          <button class="btn" @click="openGuide('https://q.qq.com/qqbot')">打开开放平台</button>
-          <button class="btn" @click="openGuide('https://bot.q.qq.com/wiki')">官方文档</button>
+      <div class="channel-row">
+        <div class="channel-info">
+          <strong>QQ 官方机器人</strong>
+          <em>{{ qqSummary }}</em>
         </div>
+        <button
+          class="btn small"
+          :disabled="busy"
+          @click="toggleChannel('qq')"
+        >
+          {{ status.channels.qq.enabled ? '关闭' : '开启' }}
+        </button>
+      </div>
+
+      <div class="channel-row">
+        <div class="channel-info">
+          <strong>微信</strong>
+          <em>{{ weixinSummary }}</em>
+        </div>
+        <button
+          class="btn small"
+          :disabled="busy"
+          @click="toggleChannel('weixin')"
+        >
+          {{ status.channels.weixin.enabled ? '关闭' : '开启' }}
+        </button>
       </div>
     </section>
 
     <section class="card">
-      <h2>连接设置</h2>
+      <h2>来源白名单</h2>
       <p class="hint">
-        在 QQ 开放平台（q.qq.com）创建机器人，填入 AppID 与 AppSecret。
-        插件自己连网关，不需要其它程序，也不需要公网 IP。
+        只有名单里的账号能让 AiCode 开工。默认是空的，也就是谁都不放行——
+        这个插件能让聊天那头的人直接操作你的设备。
       </p>
-      <aicode-field label="AppID">
-        <aicode-input v-model="appId" placeholder="如 102012345" />
+
+      <div class="row-toggle">
+        <span>
+          允许所有来源
+          <em class="row-note">危险：任何能私聊到机器人的账号都能驱动 AiCode</em>
+        </span>
+        <label class="switch">
+          <input v-model="allowAll" type="checkbox" @change="saveAllowList" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+      </div>
+
+      <aicode-field label="QQ 用户 openid">
+        <aicode-textarea v-model="qqUsers" class="id-input" placeholder="逗号或换行分隔" />
       </aicode-field>
-      <aicode-field :label="status.hasSecret ? 'AppSecret（已保存，留空不改）' : 'AppSecret'">
-        <aicode-input
-          v-model="appSecret"
-          type="password"
-          placeholder="开放平台「开发设置」里的 AppSecret"
-        />
+      <aicode-field label="微信用户 id">
+        <aicode-textarea v-model="weixinUsers" class="id-input" placeholder="逗号或换行分隔" />
       </aicode-field>
 
       <div class="actions">
-        <button class="btn primary" :disabled="busy" @click="connect">
-          {{ isConnected ? '重新连接' : '连接' }}
-        </button>
-        <button class="btn" :disabled="busy" @click="saveConnection">仅保存</button>
-        <button v-if="isConnected" class="btn ghost" :disabled="busy" @click="disconnect">
-          断开
-        </button>
+        <button class="btn" :disabled="busy" @click="saveAllowList">保存白名单</button>
       </div>
-      <p class="hint">只处理私聊，群聊消息直接忽略。</p>
+
+      <p v-if="lastSenderHint" class="hint">{{ lastSenderHint }}</p>
     </section>
 
     <section class="card">
-      <button class="card-head" @click="toggle('router')">
-        <span class="head-left">
-          <h2>智能路由</h2>
-          <span class="rec">推荐</span>
-          <span class="head-state" :class="routerEnabled && routerReady ? 'on' : 'off'">
-            {{ routerStateText }}
-          </span>
-        </span>
-        <span class="chev" :class="{ open: open.router }">›</span>
-      </button>
+      <h2>QQ 机器人</h2>
 
-      <div v-if="open.router" class="body">
+      <template v-if="status.channels.qq.hasSecret && status.channels.qq.appId">
         <p class="hint">
-          开启后消息先由插件模型判断：会话管理、问进度、闲聊直接处理，不写进会话上下文；
-          真要干活才交给 AiCode。模型用你已在 AiCode 配置的供应商。
+          已绑定 <span class="mono">{{ status.channels.qq.appId }}</span>
+          <span v-if="status.channels.qq.botName">（{{ status.channels.qq.botName }}）</span>。
+        </p>
+        <div class="actions">
+          <button class="btn primary" :disabled="busy" @click="connect('qq')">
+            {{ qqConnected ? '重新连接' : '连接' }}
+          </button>
+          <button v-if="qqConnected" class="btn ghost" :disabled="busy" @click="disconnect('qq')">
+            断开
+          </button>
+          <button class="btn" :disabled="busy" @click="logoutQq">退出登录</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <button class="card-head inline" @click="toggle('guideQQ')">
+          <span class="head-left">
+            <span class="guide-title">第一次用？看这里的步骤</span>
+            <span class="head-state">约 3 分钟</span>
+          </span>
+          <span class="chev" :class="{ open: open.guideQQ }">›</span>
+        </button>
+
+        <div v-if="open.guideQQ" class="guide">
+          <ol class="steps">
+            <li>
+              <span class="step-title">在 QQ 开放平台建一个机器人</span>
+              <span class="step-body">
+                浏览器打开 <code>q.qq.com</code>，用手机 QQ 扫码登录，进「我的机器人」→「创建机器人」，
+                填个昵称就行。个人账号可以建 5 个。
+              </span>
+            </li>
+            <li>
+              <span class="step-title">点下面的「扫码绑定机器人」</span>
+              <span class="step-body">
+                插件会生成一张绑定二维码，用手机 QQ 扫码并确认授权。
+                AppSecret 由插件自动解密保存，不用手抄。
+              </span>
+            </li>
+            <li>
+              <span class="step-title">配置沙箱（否则收不到消息）</span>
+              <span class="step-body">
+                新机器人默认只能用沙箱环境。到「沙箱配置」→「消息列表配置」，
+                把你的 QQ 号加为测试成员，然后扫码进入对话。
+              </span>
+            </li>
+            <li>
+              <span class="step-title">回本页打开开关，在 QQ 里发一句话</span>
+              <span class="step-body">
+                上面的「通道」里把 QQ 打开，状态变成「已连接」后，
+                在 QQ 私聊里发一条消息试试。
+              </span>
+              <span class="step-warn">
+                第一次发消息会被白名单拦下——这是故意的。本页「来源白名单」会显示你的 openid，
+                把它填进 QQ 那一栏再保存，或者用扫码绑定（会自动加进去）。
+              </span>
+            </li>
+          </ol>
+          <div class="actions">
+            <button class="btn" @click="openGuide('https://q.qq.com/qqbot')">打开 QQ 开放平台</button>
+          </div>
+        </div>
+
+        <p class="hint">
+          不用手抄 AppSecret。点下面的按钮生成二维码，用手机 QQ 扫码就能把机器人绑过来，
+          AppSecret 会由插件自己解密保存。
         </p>
 
-        <div class="row-toggle">
-          <span>启用智能路由</span>
-          <label class="switch">
-            <input v-model="routerEnabled" type="checkbox" @change="saveRouter" />
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-          </label>
+        <div v-if="qqQrImage" class="qr-wrap">
+          <img :src="qqQrImage" alt="QQ 绑定二维码" class="qr" />
+          <p class="hint center">{{ status.qqBind?.message || '用手机 QQ 扫描二维码' }}</p>
         </div>
+        <p v-else-if="qqBindPhase === 'starting'" class="hint">正在向 QQ 申请绑定二维码…</p>
+        <p v-else-if="qqBindPhase === 'error'" class="error">{{ status.qqBind?.message }}</p>
 
-        <div class="picker">
-          <button class="picker-trigger" @click="togglePicker('provider')">
-            <span class="picker-role">供应商</span>
-            <span class="picker-value" :class="{ placeholder: !routerProvider }">
-              {{ providerLabel }}
-            </span>
-            <span class="chev sm" :class="{ open: openPicker === 'provider' }">›</span>
+        <div class="actions">
+          <button v-if="!status.qqBind?.active" class="btn primary" :disabled="busy" @click="startQqBind">
+            {{ qqBindPhase === 'expired' ? '重新生成二维码' : '扫码绑定机器人' }}
           </button>
-          <ul v-if="openPicker === 'provider'" class="picker-list">
-            <li
-              v-for="p in providers"
-              :key="p.id"
-              :class="{ active: p.id === routerProvider }"
-              @click="pickProvider(p.id)"
-            >
-              <span>{{ p.name || p.id }}</span>
-              <span v-if="p.id === routerProvider" class="tick">✓</span>
-            </li>
-            <li v-if="providers.length === 0" class="empty">没有可用供应商</li>
-          </ul>
+          <button v-else class="btn ghost" :disabled="busy" @click="cancelQqBind">取消</button>
         </div>
 
-        <div class="picker">
-          <button
-            class="picker-trigger"
-            :class="{ disabled: models.length === 0 }"
-            @click="models.length > 0 && togglePicker('model')"
-          >
-            <span class="picker-role">模型</span>
-            <span class="picker-value" :class="{ placeholder: !routerModel }">
-              {{ modelDisplay }}
-            </span>
-            <span class="chev sm" :class="{ open: openPicker === 'model' }">›</span>
-          </button>
-          <ul v-if="openPicker === 'model'" class="picker-list">
-            <li
-              v-for="m in models"
-              :key="m.id"
-              :class="{ active: m.id === routerModel }"
-              @click="pickModel(m.id)"
-            >
-              <div class="opt-main">
-                <span class="opt-title">{{ m.displayName || m.id }}</span>
-                <span class="opt-sub">{{ modelMeta(m) }}</span>
-              </div>
-              <span v-if="m.id === routerModel" class="tick">✓</span>
-            </li>
-            <li v-if="models.length === 0" class="empty">请先选择供应商</li>
-          </ul>
+        <div class="divider">或者手填凭证</div>
+
+        <aicode-field label="AppID">
+          <aicode-input v-model="appId" placeholder="如 102012345" />
+        </aicode-field>
+        <aicode-field :label="status.channels.qq.hasSecret ? 'AppSecret（已保存，留空不改）' : 'AppSecret'">
+          <aicode-input
+            v-model="appSecret"
+            type="password"
+            placeholder="开放平台「开发设置」里的 AppSecret"
+          />
+        </aicode-field>
+        <div class="actions">
+          <button class="btn" :disabled="busy" @click="saveConnection">保存凭证</button>
         </div>
 
-        <div v-if="routerEnabled && routerReady" class="status-line ok">
-          已生效：{{ providerLabel }} · {{ modelDisplay }}
+        <p class="hint">
+          扫码绑定走 q.qq.com 的官方绑定页，不需要公网 IP。手填的话 AppSecret 只显示一次，务必当场保存。
+        </p>
+        <div class="actions">
+          <button class="btn" @click="openGuide('https://q.qq.com/qqbot')">打开开放平台</button>
         </div>
-        <div v-else-if="routerEnabled" class="status-line warn">
-          未生效：请选择供应商和模型
-        </div>
-        <p v-if="routerHint" class="hint">{{ routerHint }}</p>
-      </div>
+      </template>
     </section>
+
+    <section class="card">
+      <h2>微信</h2>
+
+      <template v-if="status.channels.weixin.hasCredential">
+        <p class="hint">
+          已登录为 <span class="mono">{{ status.channels.weixin.botId || '—' }}</span>。
+          用微信私聊这个号即可开始。
+        </p>
+        <div class="actions">
+          <button class="btn primary" :disabled="busy" @click="connect('weixin')">
+            {{ weixinConnected ? '重新连接' : '连接' }}
+          </button>
+          <button v-if="weixinConnected" class="btn ghost" :disabled="busy" @click="disconnect('weixin')">
+            断开
+          </button>
+          <button class="btn" :disabled="busy" @click="logoutWeixin">退出登录</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <button class="card-head inline" @click="toggle('guideWeixin')">
+          <span class="head-left">
+            <span class="guide-title">第一次用？看这里的步骤</span>
+            <span class="head-state">约 1 分钟</span>
+          </span>
+          <span class="chev" :class="{ open: open.guideWeixin }">›</span>
+        </button>
+
+        <div v-if="open.guideWeixin" class="guide">
+          <ol class="steps">
+            <li>
+              <span class="step-title">点下面的「生成登录二维码」</span>
+              <span class="step-body">
+                不需要去开放平台申请任何东西，也不需要公网 IP。
+              </span>
+            </li>
+            <li>
+              <span class="step-title">用手机微信扫码并确认授权</span>
+              <span class="step-body">
+                二维码指向 <code>liteapp.weixin.qq.com</code>，是在微信里完成授权的官方页面。
+                扫码后状态会依次变成「已扫码」「登录成功」。
+              </span>
+              <span class="step-warn">
+                如果提示已经绑定过其它客户端，先在手机上解除绑定，再来重新生成二维码。
+              </span>
+            </li>
+            <li>
+              <span class="step-title">回本页把微信开关打开，发一句话试试</span>
+              <span class="step-body">
+                状态变成「已连接」后，在微信里私聊那个机器人即可。
+                登录成功后你自己的 id 会自动进白名单，不需要手动填。
+              </span>
+            </li>
+          </ol>
+        </div>
+
+        <p class="hint">
+          不需要开放平台申请，也不需要公网 IP。点下面的按钮生成二维码，
+          用手机微信扫码授权，插件就能收发消息。
+        </p>
+
+        <div v-if="weixinQrImage" class="qr-wrap">
+          <img :src="weixinQrImage" alt="微信登录二维码" class="qr" />
+          <p class="hint center">{{ status.weixinLogin?.message || '用手机微信扫描二维码' }}</p>
+        </div>
+        <p v-else-if="weixinLoginPhase === 'starting'" class="hint">正在向微信申请二维码…</p>
+        <p v-else-if="weixinLoginPhase === 'error'" class="error">{{ status.weixinLogin?.message }}</p>
+
+        <div class="actions">
+          <button v-if="!status.weixinLogin?.active" class="btn primary" :disabled="busy" @click="startWeixinLogin">
+            {{ weixinLoginPhase === 'expired' ? '重新生成二维码' : '生成登录二维码' }}
+          </button>
+          <button v-else class="btn ghost" :disabled="busy" @click="cancelWeixinLogin">取消</button>
+        </div>
+        <p class="hint">
+          扫码后如果提示已经绑定过其它客户端，先在手机上解除绑定再来。
+        </p>
+      </template>
+    </section>
+
 
     <section class="card">
       <button class="card-head" @click="toggle('reply')">
         <span class="head-left">
           <h2>回传与提示</h2>
-          <span class="head-state">{{ config.replyMode === 'complete' ? '整段回传' : '增量回传' }}</span>
+          <span class="head-tags">
+            <span class="head-tag">QQ {{ replyModeShort(config.replyMode.qq) }}</span>
+            <span class="head-tag">微信 {{ replyModeShort(config.replyMode.weixin) }}</span>
+          </span>
         </span>
         <span class="chev" :class="{ open: open.reply }">›</span>
       </button>
 
       <div v-if="open.reply" class="body">
         <p class="hint">
-          QQ 官方机器人对同一条消息最多只能回 4 条。增量回传会把额度提前用光，
-          长任务可能导致最终结果发不出去，所以推荐整段回传。
+          模型在一轮任务里会有多段回复（「我先看一下」「找到问题了」这种），
+          下面是每条通道各自怎么把它们发出去。
         </p>
-        <label class="opt" :class="{ active: config.replyMode === 'complete' }">
-          <input v-model="config.replyMode" type="radio" value="complete" @change="save" />
-          <span>
-            <strong>完成后整段回传</strong>
-            <em>一轮结束后一次性发出完整结果</em>
-          </span>
-        </label>
-        <label class="opt" :class="{ active: config.replyMode === 'stream' }">
-          <input v-model="config.replyMode" type="radio" value="stream" @change="save" />
-          <span>
-            <strong>增量回传</strong>
-            <em>边跑边推，消耗被动回复额度</em>
-          </span>
-        </label>
+
+        <div v-for="ch in replyChannels" :key="ch.id" class="reply-group">
+          <div class="reply-group-title">
+            {{ ch.label }}
+            <em v-if="ch.note">{{ ch.note }}</em>
+          </div>
+
+          <label
+            v-for="mode in replyModes[ch.id]"
+            :key="mode.id"
+            class="opt"
+            :class="{ active: config.replyMode[ch.id] === mode.id }"
+          >
+            <input
+              v-model="config.replyMode[ch.id]"
+              type="radio"
+              :value="mode.id"
+              @change="save"
+            />
+            <span>
+              <strong>{{ mode.title }}</strong>
+              <em>{{ mode.desc }}</em>
+            </span>
+          </label>
+        </div>
 
         <div class="grid">
           <aicode-field label="单条最大字数">
@@ -248,6 +345,13 @@
               :model-value="String(config.streamIntervalMs)"
               type="number"
               @update:model-value="onIntervalChange"
+            />
+          </aicode-field>
+          <aicode-field label="长段落兜底字数（增量模式）">
+            <aicode-input
+              :model-value="String(config.streamMinChars)"
+              type="number"
+              @update:model-value="onMinCharsChange"
             />
           </aicode-field>
         </div>
@@ -279,7 +383,7 @@
           这些工具不弹审批直接执行。其余工具（写文件、跑命令等）会推到 QQ，
           等你回 <code>/allow</code> 或 <code>/deny</code>。
         </p>
-        <aicode-textarea v-model="allowText" :rows="3" placeholder="readFile, list, search" />
+        <aicode-textarea v-model="allowText" placeholder="readFile, list, search" />
         <div class="actions">
           <button class="btn" :disabled="busy" @click="saveAllow">保存白名单</button>
         </div>
@@ -325,74 +429,208 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import qrcode from 'qrcode-generator';
 
-interface BridgeStatus {
+interface ChannelRuntimeView {
+  enabled: boolean;
   running: boolean;
+  connected: boolean;
   status: string;
   error: string;
+  lastMessageAt: number;
+  lastSenderId: string;
+}
+
+interface QqRuntimeView extends ChannelRuntimeView {
   appId: string;
   botName: string;
   botId: string;
-  lastSenderOpenId?: string;
-  connectedAt: number;
-  lastMessageAt: number;
+  hasSecret: boolean;
+}
+
+interface WeixinRuntimeView extends ChannelRuntimeView {
+  botId: string;
+  userId: string;
+  hasCredential: boolean;
+}
+
+interface QrFlow {
+  active: boolean;
+  qrcode: string;
+  phase: string;
+  message: string;
+}
+
+interface AllowList {
+  allowAll: boolean;
+  qqUsers: string[];
+  weixinUsers: string[];
+}
+
+interface BridgeStatus {
+  status: string;
+  error: string;
+  channels: {
+    qq: QqRuntimeView;
+    weixin: WeixinRuntimeView;
+  };
+  weixinLogin: QrFlow;
+  qqBind: QrFlow;
+  allowList: AllowList;
   pendingApprovals: number;
-  hasSecret?: boolean;
 }
 
 interface BridgeConfig {
-  replyMode: 'complete' | 'stream';
+  channels: { qq: boolean; weixin: boolean };
+  allowList: AllowList;
+  replyMode: { qq: ReplyMode; weixin: ReplyMode };
+  streamMinChars: number;
   autoAllowTools: string[];
   maxChunkChars: number;
   streamIntervalMs: number;
   typingHint: boolean;
 }
 
+function emptyChannelView(): ChannelRuntimeView {
+  return {
+    enabled: false,
+    running: false,
+    connected: false,
+    status: 'idle',
+    error: '',
+    lastMessageAt: 0,
+    lastSenderId: ''
+  };
+}
+
+function emptyQrFlow(): QrFlow {
+  return { active: false, qrcode: '', phase: '', message: '' };
+}
+
 const status = reactive<BridgeStatus>({
-  running: false,
   status: 'idle',
   error: '',
-  appId: '',
-  botName: '',
-  botId: '',
-  lastSenderOpenId: '',
-  connectedAt: 0,
-  lastMessageAt: 0,
+  channels: {
+    qq: { ...emptyChannelView(), appId: '', botName: '', botId: '', hasSecret: false },
+    weixin: { ...emptyChannelView(), botId: '', userId: '', hasCredential: false }
+  },
+  weixinLogin: emptyQrFlow(),
+  qqBind: emptyQrFlow(),
+  allowList: { allowAll: false, qqUsers: [], weixinUsers: [] },
   pendingApprovals: 0
 });
 
 // 初值跟随后端默认，避免接口失败时把旧默认值显示成当前设置
 const config = reactive<BridgeConfig>({
-  replyMode: 'complete',
+  channels: { qq: false, weixin: false },
+  allowList: { allowAll: false, qqUsers: [], weixinUsers: [] },
+  // 与后端默认保持一致：QQ 受 4 条额度限制走整段，微信不限条数走增量
+  replyMode: { qq: 'complete', weixin: 'stream' },
+  streamMinChars: 200,
   autoAllowTools: [],
   maxChunkChars: 1800,
-  streamIntervalMs: 2500,
+  streamIntervalMs: 1200,
   typingHint: false
+});
+
+/** 二维码在页面内本地生成，不把登录/绑定链接发给任何第三方服务。 */
+function renderQr(url: string): string {
+  if (!url) return '';
+  try {
+    const qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    return qr.createDataURL(6, 8);
+  } catch {
+    return '';
+  }
+}
+
+const weixinQrImage = computed(() => renderQr(status.weixinLogin?.qrcode ?? ''));
+const qqQrImage = computed(() => renderQr(status.qqBind?.qrcode ?? ''));
+const weixinLoginPhase = computed(() => status.weixinLogin?.phase ?? '');
+const qqBindPhase = computed(() => status.qqBind?.phase ?? '');
+
+const qqConnected = computed(() => status.channels.qq.status === 'connected');
+const weixinConnected = computed(() => status.channels.weixin.status === 'connected');
+
+const qqSummary = computed(() => {
+  if (!status.channels.qq.enabled) return '未开启';
+  if (status.channels.qq.appId) return `AppID ${status.channels.qq.appId}`;
+  return '已开启，但还没绑定机器人';
+});
+
+const weixinSummary = computed(() => {
+  if (!status.channels.weixin.enabled) return '未开启';
+  if (status.channels.weixin.botId) return `已登录 ${status.channels.weixin.botId}`;
+  return '已开启，但还没扫码登录';
+});
+
+function channelValueText(kind: 'qq' | 'weixin'): string {
+  const view = status.channels[kind];
+  if (!view || !view.enabled) return '未开启';
+  if (view.status === 'connected') return '已连接';
+  if (view.status === 'connecting') return '连接中';
+  if (view.status === 'error') return '出错';
+  return '未连接';
+}
+
+function channelValueClass(kind: 'qq' | 'weixin'): Record<string, boolean> {
+  const view = status.channels[kind];
+  return { ok: view?.status === 'connected', warn: view?.status === 'error' };
+}
+
+const allowAll = ref(false);
+const qqUsers = ref('');
+const weixinUsers = ref('');
+
+/** 把最近来源展示成可以直接抄进白名单的 id。 */
+const lastSenderHint = computed(() => {
+  const parts: string[] = [];
+  if (status.channels.qq.lastSenderId) parts.push(`QQ 最近来源：${status.channels.qq.lastSenderId}`);
+  if (status.channels.weixin.lastSenderId) parts.push(`微信最近来源：${status.channels.weixin.lastSenderId}`);
+  if (parts.length === 0) return '';
+  return `${parts.join('\n')}\n把上面的 id 填进对应白名单就能放行。`;
 });
 
 const appId = ref('');
 const appSecret = ref('');
 const busy = ref(false);
 const allowText = ref('');
-const routerEnabled = ref(false);
-const routerProvider = ref('');
-const routerModel = ref('');
-const routerHint = ref('');
-const providers = ref<Array<{ id: string; name?: string }>>([]);
-const openPicker = ref<'provider' | 'model' | null>(null);
-const routerReady = computed(() => Boolean(routerProvider.value && routerModel.value));
+type ReplyMode = 'complete' | 'stream' | 'summary';
 
-interface ModelInfo {
-  id: string;
-  displayName?: string;
-  contextTokens?: number | null;
-  supportsTools?: boolean;
-  inputCostUsdPerM?: number | null;
-  outputCostUsdPerM?: number | null;
-}
-const models = ref<ModelInfo[]>([]);
+/** 每个通道各自的回传方式。 */
+const replyChannels: Array<{ id: 'qq' | 'weixin'; label: string; note: string }> = [
+  { id: 'qq', label: 'QQ', note: '受同一条消息最多 4 条回复的限制' },
+  { id: 'weixin', label: '微信', note: '不限条数' }
+];
 
-const open = reactive({ guide: false, router: false, reply: false, allow: false, commands: false });
+/**
+ * 选项说明按通道区分：QQ 受 4 条额度限制，边跑边推时过程最多占 3 条，
+ * 第 4 条始终留给最终结论，这一点必须写在用户看得到的地方。
+ */
+const replyModes: Record<'qq' | 'weixin', Array<{ id: ReplyMode; title: string; desc: string }>> = {
+  qq: [
+    {
+      id: 'stream',
+      title: '边跑边推',
+      desc: '过程立刻发出，最多占 3 条；第 4 条始终留给最终结论'
+    },
+    { id: 'complete', title: '结束后整段回传', desc: '等任务跑完，把这一轮所有回复拼起来发' },
+    { id: 'summary', title: '只发最后结论', desc: '只看最后一段回复，过程不发' }
+  ],
+  weixin: [
+    { id: 'stream', title: '边跑边推', desc: '模型每段回复都立刻发出，说完一句就推一句' },
+    { id: 'complete', title: '结束后整段回传', desc: '等任务跑完，把这一轮所有回复拼起来发' },
+    { id: 'summary', title: '只发最后结论', desc: '只看最后一段回复，过程不发' }
+  ]
+};
+
+/** 卡片头上只用两三个字，避免把标题挤成竖排。 */
+const replyModeShort = (mode: ReplyMode): string =>
+  mode === 'stream' ? '边跑边推' : mode === 'summary' ? '只发结论' : '整段回传';
+
+const open = reactive({ guideQQ: false, guideWeixin: false, reply: false, allow: false, commands: false });
 
 function openGuide(url: string): void {
   aicode.ui.openUrl(url);
@@ -402,26 +640,21 @@ function toggle(key: keyof typeof open): void {
   open[key] = !open[key];
 }
 
-const isConnected = computed(() => status.status === 'connected');
-
 const statusLabel = computed(() => {
-  if (status.status === 'connected') return '已连接';
-  if (status.status === 'connecting') return '连接中';
-  if (status.status === 'error') return '连接失败';
-  if (status.status === 'disconnected') return '已断开';
+  const s = status.status;
+  if (s === 'connected') return '已连接';
+  if (s === 'partial') return '部分连接';
+  if (s === 'connecting') return '连接中';
+  if (s === 'error') return '连接失败';
+  if (s === 'stopped') return '已断开';
   return '未连接';
 });
 
 const statusClass = computed(() => {
   if (status.status === 'connected') return 'ok';
-  if (status.status === 'error' || status.status === 'disconnected') return 'warn';
+  if (status.status === 'partial') return 'warn';
+  if (status.status === 'error') return 'warn';
   return 'muted';
-});
-
-const routerStateText = computed(() => {
-  if (!routerEnabled.value) return '关闭';
-  if (!routerReady.value) return '待配置';
-  return '已开启';
 });
 
 const bridgeCommands = [
@@ -454,16 +687,6 @@ const hostCommands = [
 
 const commands = [...bridgeCommands, ...hostCommands];
 
-const currentModel = computed(() => models.value.find((m) => m.id === routerModel.value));
-const providerLabel = computed(() => {
-  const p = providers.value.find((x) => x.id === routerProvider.value);
-  return p ? p.name || p.id : '未选择';
-});
-const modelDisplay = computed(() => {
-  if (!routerModel.value) return models.value.length === 0 ? '请先选择供应商' : '未选择';
-  return currentModel.value?.displayName || routerModel.value;
-});
-
 let timer: number | undefined;
 
 async function invoke<T>(handler: string, args?: Record<string, unknown>): Promise<T> {
@@ -484,19 +707,28 @@ async function loadConfig(): Promise<void> {
     const next = await invoke<
       BridgeConfig & {
         qqbot?: { appId?: string };
-        modelRouter?: { enabled?: boolean; providerId?: string; model?: string };
         hasSecret?: boolean;
+        hasWeixinCredential?: boolean;
       }
     >('ui.getConfig');
     Object.assign(config, next);
+    // 老版本存的是单个字符串，这里兜底成按通道对象
+    const legacyMode = (next as unknown as { replyMode?: unknown }).replyMode;
+    if (typeof legacyMode === 'string') {
+      const mode = legacyMode as ReplyMode;
+      config.replyMode = { qq: mode, weixin: mode };
+    }
+    if (!config.replyMode || typeof config.replyMode !== 'object') {
+      config.replyMode = { qq: 'complete', weixin: 'stream' };
+    }
     allowText.value = (next.autoAllowTools ?? []).join(', ');
     appId.value = next.qqbot?.appId ?? '';
-    routerEnabled.value = next.modelRouter?.enabled === true;
-    routerProvider.value = next.modelRouter?.providerId ?? '';
-    routerModel.value = next.modelRouter?.model ?? '';
-    status.hasSecret = Boolean(next.hasSecret);
-    // 已保存过供应商时补加载模型列表，否则选择器会一直显示为不可用
-    if (routerProvider.value) await loadModelsFor(routerProvider.value);
+
+    const list = next.allowList ?? { allowAll: false, qqUsers: [], weixinUsers: [] };
+    allowAll.value = list.allowAll === true;
+    qqUsers.value = (list.qqUsers ?? []).join(', ');
+    weixinUsers.value = (list.weixinUsers ?? []).join(', ');
+
   } catch {
     // 首次安装还没写入时用默认值
   }
@@ -519,111 +751,93 @@ async function saveConnection(): Promise<void> {
   await withBusy(async () => {
     const payload: Record<string, unknown> = { appId: appId.value };
     if (appSecret.value.trim()) payload.appSecret = appSecret.value.trim();
-    const saved = await invoke<{ hasSecret?: boolean }>('ui.saveConfig', payload);
-    status.hasSecret = Boolean(saved?.hasSecret);
+    await invoke('ui.saveConfig', payload);
     appSecret.value = '';
     aicode.toast('凭证已保存');
   });
 }
 
-function connect(): Promise<void> {
+function connect(kind: 'qq' | 'weixin'): Promise<void> {
   return withBusy(async () => {
-    await invoke('ui.saveConfig', {
-      appId: appId.value,
-      ...(appSecret.value.trim() ? { appSecret: appSecret.value.trim() } : {})
-    });
-    appSecret.value = '';
-    const result = await invoke<{ ok: boolean; message: string }>('ui.connect');
+    if (kind === 'qq') {
+      const payload: Record<string, unknown> = { appId: appId.value };
+      if (appSecret.value.trim()) payload.appSecret = appSecret.value.trim();
+      await invoke('ui.saveConfig', payload);
+      appSecret.value = '';
+    }
+    const result = await invoke<{ ok: boolean; message: string }>('ui.connect', { channel: kind });
     aicode.toast(result.message);
   });
 }
 
-function disconnect(): Promise<void> {
+function disconnect(kind: 'qq' | 'weixin'): Promise<void> {
   return withBusy(async () => {
-    const result = await invoke<{ ok: boolean; message: string }>('ui.disconnect');
+    const result = await invoke<{ ok: boolean; message: string }>('ui.disconnect', { channel: kind });
     aicode.toast(result.message);
   });
 }
 
-function togglePicker(which: 'provider' | 'model'): void {
-  openPicker.value = openPicker.value === which ? null : which;
-}
-
-async function pickProvider(id: string): Promise<void> {
-  routerProvider.value = id;
-  openPicker.value = null;
-  await onProviderChange();
-}
-
-async function pickModel(id: string): Promise<void> {
-  routerModel.value = id;
-  openPicker.value = null;
-  await saveRouter();
-}
-
-function modelMeta(m: ModelInfo): string {
-  const parts: string[] = [];
-  const ctx = formatContext(m.contextTokens);
-  if (ctx) parts.push(ctx);
-  if (m.supportsTools) parts.push('支持工具');
-  if (m.inputCostUsdPerM != null) parts.push(`入 $${m.inputCostUsdPerM}/M`);
-  if (m.outputCostUsdPerM != null) parts.push(`出 $${m.outputCostUsdPerM}/M`);
-  return parts.join(' · ');
-}
-
-function formatContext(tokens?: number | null): string {
-  if (!tokens || tokens <= 0) return '';
-  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M 上下文`;
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K 上下文`;
-  return `${tokens} 上下文`;
-}
-
-async function loadProviders(): Promise<void> {
-  try {
-    const result = await invoke<{ providers: Array<{ id: string; name?: string }> }>(
-      'ui.listProviders'
-    );
-    providers.value = result.providers ?? [];
-    if (providers.value.length === 0) {
-      routerHint.value = 'AiCode 里还没有配置任何模型供应商，请先在设置里添加。';
-    }
-  } catch (error) {
-    routerHint.value = `读取供应商失败：${error instanceof Error ? error.message : ''}`;
-  }
-}
-
-async function loadModelsFor(providerId: string): Promise<void> {
-  try {
-    const result = await invoke<{ models: ModelInfo[] }>('ui.listModels', { providerId });
-    models.value = result.models ?? [];
-    routerHint.value = models.value.length === 0 ? '该供应商下没有可用模型。' : '';
-  } catch (error) {
-    routerHint.value = `读取模型失败：${error instanceof Error ? error.message : ''}`;
-  }
-}
-
-async function onProviderChange(): Promise<void> {
-  routerModel.value = '';
-  models.value = [];
-  if (!routerProvider.value) {
-    routerHint.value = '';
-    await saveRouter();
-    return;
-  }
-  await loadModelsFor(routerProvider.value);
-  await saveRouter();
-}
-
-async function saveRouter(): Promise<void> {
-  await withBusy(async () => {
-    await invoke('ui.saveConfig', {
-      modelRouterEnabled: routerEnabled.value,
-      modelProviderId: routerProvider.value,
-      modelName: routerModel.value
+/** 开/关一个通道；两个通道互不影响。 */
+function toggleChannel(kind: 'qq' | 'weixin'): Promise<void> {
+  return withBusy(async () => {
+    const enabled = !status.channels[kind].enabled;
+    const result = await invoke<{ ok: boolean; message: string }>('ui.setChannelEnabled', {
+      channel: kind,
+      enabled
     });
-    if (routerEnabled.value && (!routerProvider.value || !routerModel.value)) {
-      routerHint.value = '已启用但还没选模型，此时不生效，消息仍直接进会话。';
-    }
+    if (!result.ok && result.message) aicode.toast(result.message);
+    await loadConfig();
+  });
+}
+
+function saveAllowList(): Promise<void> {
+  return withBusy(async () => {
+    await invoke('ui.saveConfig', {
+      allowAll: allowAll.value,
+      qqUsers: qqUsers.value,
+      weixinUsers: weixinUsers.value
+    });
+    aicode.toast('白名单已保存');
+  });
+}
+
+function startWeixinLogin(): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.startWeixinLogin');
+    aicode.toast(result.message);
+  });
+}
+
+function cancelWeixinLogin(): Promise<void> {
+  return withBusy(async () => {
+    await invoke('ui.cancelWeixinLogin');
+  });
+}
+
+function startQqBind(): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.startQqBind');
+    aicode.toast(result.message);
+  });
+}
+
+function cancelQqBind(): Promise<void> {
+  return withBusy(async () => {
+    await invoke('ui.cancelQqBind');
+  });
+}
+
+function logoutQq(): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.logoutQq');
+    aicode.toast(result.message);
+  });
+}
+
+function logoutWeixin(): Promise<void> {
+  return withBusy(async () => {
+    const result = await invoke<{ ok: boolean; message: string }>('ui.logoutWeixin');
+    aicode.toast(result.message);
   });
 }
 
@@ -631,6 +845,14 @@ function onChunkChange(value: string): void {
   const next = Number.parseInt(value, 10);
   if (Number.isFinite(next)) {
     config.maxChunkChars = next;
+    void save();
+  }
+}
+
+function onMinCharsChange(value: string): void {
+  const next = Number.parseInt(value, 10);
+  if (Number.isFinite(next)) {
+    config.streamMinChars = next;
     void save();
   }
 }
@@ -647,6 +869,7 @@ async function save(): Promise<void> {
   try {
     await invoke('ui.saveConfig', {
       replyMode: config.replyMode,
+      streamMinChars: config.streamMinChars,
       maxChunkChars: config.maxChunkChars,
       streamIntervalMs: config.streamIntervalMs,
       typingHint: config.typingHint
@@ -671,7 +894,6 @@ async function saveAllow(): Promise<void> {
 
 onMounted(async () => {
   await Promise.all([refresh(), loadConfig()]);
-  await loadProviders();
   timer = window.setInterval(refresh, 3000);
 });
 
@@ -760,11 +982,13 @@ body {
 
 .statusbar {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
-  background: rgba(128, 128, 128, 0.14);
-  border-radius: 12px;
+  /* 与 .card 保持一致的外观：同一配色、圆角与边框，避免看起来像另一套控件 */
+  background: rgba(128, 128, 128, 0.12);
+  border-radius: 14px;
   overflow: hidden;
+  border: 1px solid rgba(128, 128, 128, 0.12);
 }
 
 .stat {
@@ -774,10 +998,16 @@ body {
   padding: 11px 13px;
   background: var(--aicode-surface);
   min-width: 0;
+  /* 用左侧描边表示状态，不依赖纯文字；未连接时保持中性 */
+  border-left: 2px solid transparent;
 }
 
-.stat.wide {
-  grid-column: 1 / -1;
+.stat.ok {
+  border-left-color: var(--aicode-success);
+}
+
+.stat.warn {
+  border-left-color: var(--aicode-warning);
 }
 
 .stat-label {
@@ -790,6 +1020,21 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stat.ok .stat-value {
+  color: var(--aicode-success);
+}
+
+/* 窄屏三列会挤，降成两列；待审批自适应剩余宽度 */
+@media (max-width: 360px) {
+  .statusbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat:last-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .stat-value.hot {
@@ -952,6 +1197,276 @@ body {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.tab strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.tab em {
+  font-style: normal;
+  font-size: 11.5px;
+  opacity: 0.6;
+}
+
+.tab.active {
+  border-color: var(--aicode-primary, #4d6bfe);
+  background: color-mix(in srgb, var(--aicode-primary, #4d6bfe) 10%, transparent);
+}
+
+.tab:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.qr {
+  width: 220px;
+  height: 220px;
+  border-radius: 12px;
+  background: #fff;
+  padding: 10px;
+}
+
+.center {
+  text-align: center;
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(128, 128, 128, 0.06);
+}
+
+/* 教程折叠块 */
+.card-head.inline {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.guide-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.guide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 11px;
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.steps li {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.step-title {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.step-body {
+  display: block;
+  opacity: 0.72;
+}
+
+.step-body code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+  font-size: 11.5px;
+}
+
+.step-warn {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--aicode-warning);
+  background: color-mix(in srgb, var(--aicode-warning) 10%, transparent);
+}
+
+/* 卡片头左侧允许收缩，但标题本身绝不折行 */
+.head-left {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.card-head h2,
+.head-left h2 {
+  flex: none;
+  white-space: nowrap;
+}
+
+.head-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.head-tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: rgba(128, 128, 128, 0.12);
+  opacity: 0.85;
+}
+
+.reply-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reply-group + .reply-group {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(128, 128, 128, 0.16);
+}
+
+.reply-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.reply-group-title em {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 11px;
+  opacity: 0.55;
+}
+
+/* 宿主的 aicode-field 自带 margin: 8px 16px 12px，和 .card 的 14px 内边距叠加后
+   会让输入框比标题和按钮多缩进一截，看起来没对齐。去掉它的横向 margin。 */
+.card aicode-field,
+.card .aicode-outlined-field {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* 纵向也收紧一点，两个输入框之间不留太大的缝 */
+.card .aicode-outlined-field + .aicode-outlined-field {
+  margin-top: -2px;
+}
+
+/* 多行输入限制在 2 行高，避免长名单把卡片拉得很长。
+   min-height 必须一起覆盖：组件库设了 min-height，只改 height 压不下去。 */
+.card .id-input {
+  height: 62px;
+  min-height: 62px;
+  resize: none;
+}
+
+.channel-row + .channel-row {
+  margin-top: 8px;
+}
+
+.channel-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.channel-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.channel-info em {
+  font-style: normal;
+  font-size: 11.5px;
+  opacity: 0.62;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn.small {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  font-size: 11.5px;
+  opacity: 0.5;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(128, 128, 128, 0.24);
 }
 
 .btn {

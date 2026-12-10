@@ -1,7 +1,18 @@
 import { hostCall } from '@jieapi/plugin-sdk';
 import { DEFAULT_QQBOT_CONFIG, type QQBotConfig } from './channels/qqbot.js';
+import type { WeixinCredential } from './channels/weixin.js';
 
-export type ReplyMode = 'complete' | 'stream';
+/** 插件支持的即时通讯通道。 */
+export type ChannelKind = 'qq' | 'weixin';
+
+export interface WeixinConfig {
+  /** 扫码登录拿到的机器人 id，用于界面展示已登录哪个号。 */
+  botId: string;
+  /** 授权人自己的微信 id。 */
+  userId: string;
+}
+
+export type ReplyMode = 'complete' | 'stream' | 'summary';
 
 export interface PeerBinding {
   /** IM 侧对端标识。 */
@@ -13,22 +24,35 @@ export interface PeerBinding {
   title?: string;
 }
 
-/** 插件模型的意图路由配置。 */
-export interface ModelRouterConfig {
-  /** 是否启用：启用后每条消息先交给插件模型判断。 */
-  enabled: boolean;
-  providerId: string;
-  model: string;
+/** 来源白名单：按通道分别维护，不同通道的 id 不会重名。 */
+export interface AllowList {
+  /** 跳过白名单，任何来源都响应。 */
+  allowAll: boolean;
+  /** QQ 私聊 openid。 */
+  qqUsers: string[];
+  /** 微信 user_id。 */
+  weixinUsers: string[];
 }
 
-export const DEFAULT_MODEL_ROUTER: ModelRouterConfig = {
-  enabled: false,
-  providerId: '',
-  model: ''
+export const DEFAULT_ALLOW_LIST: AllowList = {
+  allowAll: false,
+  qqUsers: [],
+  weixinUsers: []
 };
 
 export interface BridgeConfig {
-  replyMode: ReplyMode;
+  /**
+   * 每个通道自己的回复方式。
+   * QQ 被平台限制（同一条消息最多回 4 条），默认等结束再切分；
+   * 微信不限条数，默认边跑边推。
+   */
+  replyMode: Record<ChannelKind, ReplyMode>;
+  /**
+   * stream 模式下至少攻够这么多字才推一次。
+   * 按内容量节流而不是按时间：一轮任务里模型的回复段落长短不一，
+   * 按时间推会把「好的」「我先看一下」这种短句单独发出去刷屏。
+   */
+  streamMinChars: number;
   /** 只读工具自动放行白名单；命中即 allow。 */
   autoAllowTools: string[];
   /** 单条回复的最大字符数，超出分段发送。 */
@@ -37,22 +61,29 @@ export interface BridgeConfig {
   streamIntervalMs: number;
   /** 是否先回一条「正在处理」。 */
   typingHint: boolean;
+  /** 各通道的启用开关；两个通道可以同时在线。 */
+  channels: { qq: boolean; weixin: boolean };
+  /** 来源白名单。 */
+  allowList: AllowList;
   /** QQ 官方机器人参数。 */
   qqbot: QQBotConfig;
-  /** 插件模型意图路由。 */
-  modelRouter: ModelRouterConfig;
+  /** 微信扫码登录后的账号信息（不含凭证）。 */
+  weixin: WeixinConfig;
 }
 
 export const DEFAULT_CONFIG: BridgeConfig = {
-  replyMode: 'complete',
+  replyMode: { qq: 'complete', weixin: 'stream' },
+  streamMinChars: 200,
   autoAllowTools: ['readFile', 'list', 'search', 'glob', 'todo', 'memory'],
   // 被动回复单聊只有 4 次额度，分段越少越不容易撞上限
   maxChunkChars: 1800,
   streamIntervalMs: 2500,
   // 官方机器人被动回复有条数上限，默认不额外占用一条
   typingHint: false,
+  channels: { qq: true, weixin: false },
+  allowList: { ...DEFAULT_ALLOW_LIST },
   qqbot: { ...DEFAULT_QQBOT_CONFIG },
-  modelRouter: { ...DEFAULT_MODEL_ROUTER }
+  weixin: { botId: '', userId: '' }
 };
 
 /**
@@ -63,14 +94,97 @@ export const DEFAULT_CONFIG: BridgeConfig = {
 const KV_CONFIG = 'bridge-config';
 const KV_BINDINGS = 'bridge-bindings';
 const KV_SECRET = 'qqbot-app-secret';
+const KV_WEIXIN_CREDENTIAL = 'weixin-credential';
 
 function mergeConfig(partial: Partial<BridgeConfig> | undefined): BridgeConfig {
   return {
     ...DEFAULT_CONFIG,
     ...(partial ?? {}),
+    replyMode: normalizeReplyMode((partial as { replyMode?: unknown } | undefined)?.replyMode),
+    streamMinChars: clampNumber((partial as { streamMinChars?: unknown } | undefined)?.streamMinChars, 200, 50, 2000),
+    channels: { ...DEFAULT_CONFIG.channels, ...(partial?.channels ?? {}) },
+    allowList: normalizeAllowList(partial?.allowList),
     qqbot: { ...DEFAULT_QQBOT_CONFIG, ...(partial?.qqbot ?? {}) },
-    modelRouter: { ...DEFAULT_MODEL_ROUTER, ...(partial?.modelRouter ?? {}) }
+    weixin: { botId: '', userId: '', ...(partial?.weixin ?? {}) }
   };
+}
+
+function clampNumber(raw: unknown, fallback: number, min: number, max: number): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function isReplyMode(value: unknown): value is ReplyMode {
+  return value === 'complete' || value === 'stream' || value === 'summary';
+}
+
+/**
+ * replyMode 以前是一个字符串，现在按通道各一份。
+ * 读到旧结构时把同一个值当作两个通道的默认值，避免升级后配置丢失。
+ */
+export function normalizeReplyMode(raw: unknown): Record<ChannelKind, ReplyMode> {
+  if (typeof raw === 'string') {
+    const mode = isReplyMode(raw) ? raw : DEFAULT_CONFIG.replyMode.qq;
+    return { qq: mode, weixin: mode };
+  }
+  const source = (raw ?? {}) as Partial<Record<ChannelKind, unknown>>;
+  return {
+    qq: isReplyMode(source.qq) ? source.qq : DEFAULT_CONFIG.replyMode.qq,
+    weixin: isReplyMode(source.weixin) ? source.weixin : DEFAULT_CONFIG.replyMode.weixin
+  };
+}
+
+/** 只采纳合法值，非法项保持原值，避免一次误传把用户设置重置掉。 */
+export function mergeReplyMode(
+  current: Record<ChannelKind, ReplyMode>,
+  patch: unknown
+): Record<ChannelKind, ReplyMode> {
+  const source = (patch ?? {}) as Partial<Record<ChannelKind, unknown>>;
+  return {
+    qq: isReplyMode(source.qq) ? source.qq : current.qq,
+    weixin: isReplyMode(source.weixin) ? source.weixin : current.weixin
+  };
+}
+
+/** 白名单兼容逗号/顿号分隔的字符串输入，并去空去重。 */
+export function normalizeIdList(raw: unknown): string[] {
+  const source = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，\s\n]+/);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of source) {
+    const value = String(item ?? '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
+export function normalizeAllowList(raw: unknown): AllowList {
+  const source = (raw ?? {}) as Partial<AllowList>;
+  return {
+    allowAll: source.allowAll === true,
+    qqUsers: normalizeIdList(source.qqUsers),
+    weixinUsers: normalizeIdList(source.weixinUsers)
+  };
+}
+
+/**
+ * 判断一个来源是否允许驱动 AiCode。
+ *
+ * 白名单默认是空的，也就是谁都不放行：插件能让 IM 那头的人直接操作
+ * 这台设备上的 agent，宁可让用户先填一次 id，也不要默认敞开。
+ */
+export function isSourceAllowed(
+  kind: ChannelKind,
+  userId: string,
+  list: AllowList
+): boolean {
+  if (list.allowAll) return true;
+  const id = userId.trim();
+  if (!id) return false;
+  return kind === 'weixin' ? list.weixinUsers.includes(id) : list.qqUsers.includes(id);
 }
 
 async function readKey(key: string): Promise<string> {
@@ -150,4 +264,30 @@ export async function loadAppSecret(): Promise<string> {
 
 export async function saveAppSecret(secret: string): Promise<void> {
   await writeKey(KV_SECRET, secret);
+}
+
+/** 微信登录凭证整体存在加密键值库里。 */
+export async function loadWeixinCredential(): Promise<WeixinCredential | undefined> {
+  const raw = await readKey(KV_WEIXIN_CREDENTIAL);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<WeixinCredential>;
+    if (!parsed.botToken || !parsed.botId) return undefined;
+    return {
+      botToken: parsed.botToken,
+      botId: parsed.botId,
+      userId: parsed.userId ?? '',
+      baseUrl: parsed.baseUrl
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveWeixinCredential(credential: WeixinCredential): Promise<void> {
+  await writeKey(KV_WEIXIN_CREDENTIAL, JSON.stringify(credential));
+}
+
+export async function clearWeixinCredential(): Promise<void> {
+  await writeKey(KV_WEIXIN_CREDENTIAL, '');
 }

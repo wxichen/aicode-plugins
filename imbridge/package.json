@@ -5,9 +5,10 @@
   "description": "AiCode 即时通讯桥接插件 wxichen.imbridge",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node check-manifest.mjs && node build.mjs",
     "watch": "node build.mjs --watch",
-    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "check": "node check-manifest.mjs"
   },
   "devDependencies": {
     "@jieapi/plugin-sdk": "^0.1.0",

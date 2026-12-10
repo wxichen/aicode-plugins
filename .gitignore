@@ -16,3 +16,7 @@ yunget/test/.test-bundle.cjs
 yunget/test/.proto-bundle.cjs
 yunget/test/.c115.cjs
 yunget/dist-zip/
+imbridge/dist/
+imbridge/dist-zip/
+imbridge/node_modules/
+imbridge/.manifest-stamp.json

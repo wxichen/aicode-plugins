@@ -115,6 +115,7 @@ declare module '@jieapi/plugin-sdk' {
       params: { title?: string; mode?: ChatMode };
       result: { session: ChatSession };
     };
+    'host.chat.getSession': { params: { sessionId: string }; result: { session: ChatSession } };
     'host.chat.listMessages': {
       params: { sessionId: string; limit?: number; before?: number; after?: number };
       result: { sessionId: string; messages: ChatMessage[]; hasMore: boolean };

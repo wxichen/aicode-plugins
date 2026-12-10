@@ -2,7 +2,7 @@ import { hostCall } from '@jieapi/plugin-sdk';
 import type { QQAttachment } from '../channels/qqbot.js';
 
 /**
- * 把用户在 QQ 里发来的图片/文件落到工作区，供会话引用。
+ * 把用户在 IM 里发来的图片/文件落到工作区，供会话引用。
  *
  * 宿主没有「直接给会话传附件」的接口，但支持在消息文本里用 @相对路径 引用文件，
  * 所以这里先落盘，再把相对路径拼进指令。
@@ -10,6 +10,15 @@ import type { QQAttachment } from '../channels/qqbot.js';
 
 /** 单文件上限与 QQ 富媒体硬限制保持一致。 */
 const MAX_BYTES = 200 * 1024 * 1024;
+
+/**
+ * 两种通道的附件入参：
+ * - QQ 给的是可下载的 url，由本模块自己 fetch
+ * - 微信已经下载并解密完，直接给 buffer
+ */
+export type InboundAttachment =
+  | QQAttachment
+  | { kind: 'image' | 'file'; name: string; buffer: Buffer };
 
 function safeName(raw: string): string {
   const base = raw.split(/[\\/]/).pop() ?? 'file';
@@ -23,20 +32,29 @@ function uniqueName(name: string): string {
   return `${name.slice(0, dot)}-${stamp}${name.slice(dot)}`;
 }
 
+async function fetchAttachment(url: string): Promise<Buffer | undefined> {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return undefined;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_BYTES) return undefined;
+    return buffer;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 下载一个附件到工作区，返回相对工作区的路径。
  * 失败时返回 undefined，由调用方决定是否提示用户。
  */
 export async function saveAttachment(
-  attachment: QQAttachment,
+  attachment: InboundAttachment,
   workspace: string
 ): Promise<{ relPath: string; absPath: string } | undefined> {
   try {
-    const response = await fetch(attachment.url);
-    if (!response.ok) return undefined;
-
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.byteLength === 0 || buffer.byteLength > MAX_BYTES) return undefined;
+    const buffer = 'buffer' in attachment ? attachment.buffer : await fetchAttachment(attachment.url);
+    if (!buffer || buffer.byteLength === 0 || buffer.byteLength > MAX_BYTES) return undefined;
 
     const dir = `${workspace}/.aicode/inbox`;
     const name = uniqueName(safeName(attachment.name));

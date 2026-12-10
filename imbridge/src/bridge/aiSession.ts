@@ -23,6 +23,21 @@ function describeError(error: unknown): string {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 探测会话是否还在。
+ * 用户可能在 App 里把会话删了，而绑定记录还指着它；
+ * 不检查就会一直往一个不存在的会话发消息。
+ */
+export async function sessionExists(sessionId: string): Promise<boolean> {
+  if (!sessionId) return false;
+  try {
+    const result = await hostCall('host.chat.getSession', { sessionId });
+    return Boolean(result?.session?.id);
+  } catch {
+    return false;
+  }
+}
+
 /** 聊天页未就绪时按退避重试，最多 3 次。 */
 export async function createSession(title: string, mode: 'build' | 'plan' = 'build'): Promise<string> {
   const result = await hostCall('host.chat.createSession', { title: title.slice(0, 100), mode });
