@@ -7,7 +7,8 @@
  */
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import { maxActionSize, normalizeCatalog, type AnimationEntry } from '../core';
+import { maxActionSize, normalizeCatalog, workStatusPad, type AnimationEntry } from '../core';
+import type { PetSettings } from '../core/settings';
 import { CATALOG_JSON } from '../catalog-data';
 import { PET_SURFACE, errorCode, getSettings, state, statePayload } from './store';
 
@@ -22,6 +23,17 @@ let launchError = '';
 
 export function currentOverlayId(): string | null {
   return overlayId;
+}
+
+/**
+ * 记下浮层自报的窗口 id。
+ *
+ * 宿主把 `overlayId`（即 `pluginId:surfaceId`）随 `overlay.message` 一起送进进程，
+ * 这是新进程唯一能知道当前窗口的途径：更新插件后进程重启，此前持有的 id 已失效，
+ * 而 `postOverlay` 在 id 为空时会丢弃推送——页面收不到设置也就不会校正尺寸。
+ */
+export function adoptOverlayId(id: string): void {
+  if (id) overlayId = id;
 }
 
 export function lastLaunchError(): string {
@@ -82,6 +94,11 @@ export async function aliveOverlayId(timeoutMs = 600): Promise<string | null> {
   return null;
 }
 
+/** 两个开关都开着才会显示文字，与页面侧同一条件。 */
+function workStatusShown(settings: PetSettings): boolean {
+  return settings.workStatusEnabled && settings.workStatus.textEnabled;
+}
+
 /**
  * 按当前设置算出浮层初始尺寸。
  *
@@ -97,7 +114,10 @@ function createSizeFor(): { width: number; height: number } {
       size: settings.pet.size,
       areaPercent: settings.pet.areaPercent,
       areaFineTune: settings.pet.areaFineTune,
-      areaInset: settings.pet.areaInset
+      areaInset: settings.pet.areaInset,
+      // 与页面用同一条留白：文字开启时给角色上下各留一段，
+      // 否则进程建窗按紧贴算、页面又朝下留，两边会反复 resize。
+      statusPad: workStatusShown(settings) ? workStatusPad(settings.workStatus.textSize) : 0
     });
   } catch {
     return { width: CREATE_WIDTH, height: CREATE_HEIGHT };
@@ -112,18 +132,31 @@ export async function ensureOverlay(
   width = target.width;
   height = target.height;
   const alive = await aliveOverlayId();
-  if (alive) return alive;
+  if (alive) {
+    // 窗口已存在：宿主 create 会直接复用并**忽略**传入的宽高，
+    // 尺寸只能走 update 改。
+    await resizeOverlay(width, height);
+    return alive;
+  }
   if (!overlayPromise) {
-    overlayPromise = hostCall<{ overlayId?: unknown }>('host.overlay.create', {
-      surface: PET_SURFACE,
-      width,
-      height,
-      visibilityPolicy: getSettings().pet.alwaysOnTop ? 'always' : 'foreground'
-    })
-      .then((info) => {
+    overlayPromise = hostCall<{ overlayId?: unknown; width?: unknown; height?: unknown }>(
+      'host.overlay.create',
+      {
+        surface: PET_SURFACE,
+        width,
+        height,
+        visibilityPolicy: getSettings().pet.alwaysOnTop ? 'always' : 'foreground'
+      }
+    )
+      .then(async (info) => {
         const id = info?.overlayId ? String(info.overlayId) : '';
         if (!id) throw new Error('桌宠浮层未返回 overlayId');
         overlayId = id;
+        // 更新插件后宿主可能把旧窗口原尺寸还回来（它按上一版尺寸重建），
+        // 此时创建请求里的宽高被忽略，需要再显式改一次。
+        const gotW = Number(info?.width);
+        const gotH = Number(info?.height);
+        if (gotW !== width || gotH !== height) await resizeOverlay(width, height);
         return id;
       })
       .finally(() => {
@@ -134,9 +167,11 @@ export async function ensureOverlay(
 }
 
 export async function postOverlay(payload: Record<string, unknown>): Promise<void> {
-  if (!overlayId) return;
+  // overlayId 未知时按 surface 投递：宿主对进程侧调用支持这种定位，
+  // 也保证插件更新后（新进程还没拿到 id）设置仍能送达页面。
+  const ref = overlayId ? { overlayId } : { surface: PET_SURFACE };
   try {
-    await hostCall('host.overlay.postMessage', { overlayId, payload });
+    await hostCall('host.overlay.postMessage', { ...ref, payload });
   } catch (error) {
     if (errorCode(error) !== 'OVERLAY_NOT_FOUND') throw error;
     // 窗口被系统回收后重建一次，避免一次失败导致后续所有推送都失效。
@@ -158,6 +193,17 @@ export async function publishState(animation?: string | null): Promise<void> {
     state: statePayload(),
     animation: animation ?? null
   });
+}
+
+/**
+ * 工作状态文字。
+ *
+ * 与动作分开推：文字是给使用者看的进度提示，即使动作没变（例如连续多个工具、
+ * 同一阶段反复刷新）也要更新。`text` 为空表示清掉标签。
+ */
+export async function publishWorkStatus(text: string, finished = false): Promise<void> {
+  state.lastWorkStatus = text;
+  await postOverlay({ type: 'pet.workstatus', text, finished });
 }
 
 export async function closeOverlay(): Promise<void> {

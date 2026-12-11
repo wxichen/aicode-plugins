@@ -15,6 +15,8 @@ import {
   DEFAULT_SETTINGS,
   findEntry,
   normalizeCatalog,
+  resolveWorkText,
+  voiceOutputReady,
   type AnimationEntry
 } from './core';
 import {
@@ -29,6 +31,7 @@ import {
   updateSettings
 } from './host/store';
 import {
+  adoptOverlayId,
   aliveOverlayId,
   closeOverlay,
   notifyPong,
@@ -40,6 +43,7 @@ import {
   postOverlay,
   publishSettings,
   publishState,
+  publishWorkStatus,
 } from './host/overlay';
 import {
   applyMood,
@@ -60,7 +64,7 @@ import {
   saveTtsKey,
   sayLine,
   speakLine,
-  synthesize,
+  synthesizeSpeech,
   ttsKeyPresent
 } from './speech';
 import {
@@ -174,6 +178,21 @@ const handlers: Record<string, PluginHandler> = {
     return { ok: true };
   },
 
+  /**
+   * 替换安装/重装后宿主只派发这一个事件，不会触发 `app.started`。
+   *
+   * 宿主会按**上一版的尺寸**重建窗口（`reloadPlugin`），而新进程手里
+   * 没有 `overlayId`，所以要主动拉起一次：`ensureOverlay` 拿到的就是
+   * 那个旧尺寸的窗口，再用 `update` 改回当前设置的尺寸。
+   * 不先关掉重建——那会白等一整个 WebView 重新加载。
+   */
+  'hooks.installed': async () => {
+    await load();
+    if (!getSettings().pet.enabled) return { ok: true };
+    const result = await startAutomatically();
+    return { ok: true, overlay: currentOverlayId(), error: result.code };
+  },
+
   'hooks.disabled': async () => {
     await shutdown();
     return { ok: true };
@@ -184,19 +203,23 @@ const handlers: Record<string, PluginHandler> = {
     state.runActive = true;
     state.toolsActive = 0;
     if (!currentOverlayId()) return { ok: true };
-    if (getSettings().workStatusEnabled) {
+    const settings = getSettings();
+    if (settings.workStatusEnabled) {
+      await publishWorkStatus(resolveWorkText(settings, 'thinking'));
       await publishState('工作状态-思考冒泡');
     }
     return { ok: true };
   },
 
-  'hooks.toolStarted': async () => {
+  'hooks.toolStarted': async (args: PluginArgs) => {
     await load();
     state.runActive = true;
     state.toolsActive += 1;
     costWorkMood(1);
     if (!currentOverlayId()) return { ok: true };
     if (!getSettings().workStatusEnabled) return { ok: true };
+    const toolName = readString(args, 'toolName');
+    await publishWorkStatus(resolveWorkText(getSettings(), 'tool', toolName));
     const animation = state.toolsActive > 1 ? '工作状态-忙碌点按' : '工作状态-清点归档';
     await publishState(animation);
     return { ok: true };
@@ -207,6 +230,7 @@ const handlers: Record<string, PluginHandler> = {
     state.toolsActive = Math.max(0, state.toolsActive - 1);
     if (!currentOverlayId() || !getSettings().workStatusEnabled) return { ok: true };
     if (readString(args, 'status') === 'error') {
+      await publishWorkStatus(resolveWorkText(getSettings(), 'toolError'));
       await publishState('工作状态-垂头叹气冒汗');
     }
     return { ok: true };
@@ -221,9 +245,14 @@ const handlers: Record<string, PluginHandler> = {
     const settings = getSettings();
     if (currentOverlayId() && settings.workStatusEnabled) {
       applyMood(succeeded ? 6 : -4);
-      const line = await speakLine(succeeded ? 'success' : 'error', state.mood);
+      // 没配语音时台词无处可去（气泡已移除），不白花一次模型调用。
+      const line = voiceOutputReady(settings)
+        ? await speakLine(succeeded ? 'success' : 'error', state.mood)
+        : null;
+      // finished=true 让页面在显示结束文案的同时决定要不要敲一下提示音。
+      await publishWorkStatus(resolveWorkText(settings, succeeded ? 'done' : 'failed'), true);
       await publishState(succeeded ? '工作状态-雀跃庆祝' : '工作状态-垂头叹气冒汗');
-      void sayAloudSafe(line.text);
+      if (line) sayAloudSafe(line.text);
     }
     if (succeeded ? settings.notifyOnRunFinished : settings.notifyOnToolError) {
       await notify(
@@ -238,6 +267,9 @@ const handlers: Record<string, PluginHandler> = {
 
   'overlay.message': async (args: PluginArgs) => {
     await load();
+    // 宿主随消息送来窗口 id。进程重启（插件更新）后自己的 overlayId 是空的，
+    // 不接住这个值，后续 publishSettings 就全都发不出去。
+    adoptOverlayId(readString(args, 'overlayId'));
     const payload =
       args.payload && typeof args.payload === 'object' ? (args.payload as Record<string, unknown>) : {};
     const type = typeof payload.type === 'string' ? payload.type : '';
@@ -261,9 +293,23 @@ const handlers: Record<string, PluginHandler> = {
         return { ok: true };
       }
       case 'pet.ready': {
+        // 同 `pet.hello`：配置没读完就推，页面会照默认值重建窗口。
+        if (!isLoaded()) return { ok: false, reason: 'not-ready' };
         await publishSettings();
         await postOverlay({ type: 'pet.assets', names: installedAssets() });
         await publishState(state.lastAnimation);
+        // 窗口重建后页面是全新的，上一轮的状态文字要补发，否则正在跑的任务会看不到进度。
+        if (state.lastWorkStatus) await publishWorkStatus(state.lastWorkStatus);
+        return { ok: true };
+      }
+      case 'pet.hello': {
+        // 页面启动后主动请求重推。浮层桥没有 `aicode.invoke`，这是页面
+        // 唯一能主动要到设置的方式（旧代码里的 `ui.settings.get` 一直失败）。
+        if (!isLoaded()) return { ok: false, reason: 'not-ready' };
+        await publishSettings();
+        await postOverlay({ type: 'pet.assets', names: installedAssets() });
+        await publishState(state.lastAnimation);
+        if (state.lastWorkStatus) await publishWorkStatus(state.lastWorkStatus);
         return { ok: true };
       }
       case 'pet.tap': {
@@ -351,6 +397,35 @@ const handlers: Record<string, PluginHandler> = {
     const result = await applyEnabledState(after.pet.enabled);
     await publishSettings();
     return { settings: after, ...overlayState(), ...result };
+  },
+
+  /**
+   * 工作状态文字的实时预览。
+   *
+   * 设置页拖滑块时不能每次都落盘（一次拖动会有上百个中间值），
+   * 也不能改内存里的设置（那会把未保存的值当成真实配置）。
+   * 这里只把临时位置/字号/文案推给浮层，让使用者在悬浮窗里看到落点。
+   */
+  'ui.workstatus.preview': async (args: PluginArgs) => {
+    await load();
+    const settings = getSettings();
+    if (!currentOverlayId()) return { ok: false, reason: 'overlay-closed' };
+    await postOverlay({
+      type: 'pet.workstatus.preview',
+      textPosition: readNumber(args, 'textPosition', settings.workStatus.textPosition),
+      textSize: readNumber(args, 'textSize', settings.workStatus.textSize),
+      outline: readNumber(args, 'outline', settings.workStatus.outline),
+      shadow: readNumber(args, 'shadow', settings.workStatus.shadow),
+      sample: readString(args, 'sample')
+    });
+    return { ok: true };
+  },
+
+  /** 结束预览，回到已保存的值。 */
+  'ui.workstatus.previewEnd': async () => {
+    await load();
+    await postOverlay({ type: 'pet.workstatus.previewEnd' });
+    return { ok: true };
   },
 
   'ui.settings.reset': async () => {
@@ -484,8 +559,8 @@ const handlers: Record<string, PluginHandler> = {
     await load();
     const text = readString(args, 'text') || '你好呀，我是' + getSettings().petName + '。';
     try {
-      const audio = await synthesize(getSettings(), text);
-      if (!audio) return { ok: false, reason: 'TTS 未配置或缺少密钥' };
+      const audio = await synthesizeSpeech(getSettings(), text);
+      if (!audio) return { ok: false, reason: '语音未配置或缺少工具/密钥' };
       if (!currentOverlayId()) {
         const opened = await openPet();
         if (!opened.ok) return { ok: false, reason: opened.message || opened.code || '浮层不可用' };

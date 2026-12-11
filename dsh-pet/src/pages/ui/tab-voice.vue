@@ -29,6 +29,11 @@
         @update:model-value="emitToggleVoice"
       />
 
+      <p v-if="!voiceReady" class="sp-warn">
+        对话气泡已移除，台词只能靠语音念出来。当前尚未配置语音，开启后桌宠只会做动作、不会说话。
+        请先在下方配置语音来源。
+      </p>
+
       <template v-if="settings.voice.mode === 'auto'">
         <div class="sp-field">
           <label>供应商</label>
@@ -55,33 +60,66 @@
       <p class="sp-hint">桌宠没有文字气泡，台词一律用语音念出来。不配置语音时桌宠只会做动作，不会说话。</p>
 
       <div class="sp-field">
-        <label>供应商</label>
-        <select class="sp-input" :value="ttsDraft.providerId" @change="onTtsProviderPick">
-          <option v-for="item in ttsProviderOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-        </select>
+        <label>语音来源</label>
+        <div class="sp-choices">
+          <button
+            v-for="item in ttsProviderOptions"
+            :key="item.value"
+            class="sp-choice"
+            :class="{ active: ttsDraft.provider === item.value }"
+            @click="pickTtsKind(item.value as TtsProvider)"
+          >
+            <span class="sp-choice-title">{{ item.label }}</span>
+            <span class="sp-choice-sub">{{ item.hint }}</span>
+          </button>
+        </div>
       </div>
-      <div class="sp-field">
-        <label>模型</label>
-        <input v-model="ttsDraft.model" class="sp-input" placeholder="gpt-4o-mini-tts" />
-      </div>
-      <div class="sp-field">
-        <label>音色</label>
-        <input v-model="ttsDraft.voice" class="sp-input" placeholder="alloy" />
-      </div>
-      <div class="sp-field">
-        <label>API 地址（可留空）</label>
-        <input v-model="ttsDraft.baseUrl" class="sp-input" placeholder="https://api.openai.com/v1" />
-      </div>
-      <div class="sp-field">
-        <label>API Key</label>
-        <input
-          v-model="ttsKeyInputValue"
-          class="sp-input"
-          type="password"
-          :placeholder="ttsHasKey ? '已保存，留空则不修改' : '填入后保存'"
-        />
-        <p class="sp-hint">{{ ttsHasKey ? '已保存密钥，不会在界面上回显。' : '未保存密钥。' }}</p>
-      </div>
+
+      <template v-if="ttsDraft.provider === 'mcp'">
+        <div class="sp-field">
+          <label>MCP 工具名</label>
+          <input v-model="ttsDraft.mcpTool" class="sp-input" placeholder="speak" />
+          <p class="sp-hint">
+            需由已连接的 MCP 服务器提供「文字进、音频 base64 出」的工具，参数名按 <code>input</code> 与 <code>voice</code> 传递。
+          </p>
+        </div>
+        <div class="sp-field">
+          <label>音色（可留空）</label>
+          <input v-model="ttsDraft.mcpVoice" class="sp-input" placeholder="工具默认音色" />
+        </div>
+        <p class="sp-hint">
+          MCP 单次回包上限 256 KiB，音频会以 base64 返回，因此每句台词要比直连 TTS 更短；超长的句子会被跳过朗读。
+          首次调用可能需要你在确认框里批准该工具。
+        </p>
+      </template>
+
+      <template v-else-if="ttsDraft.provider !== 'none'">
+        <div class="sp-field">
+          <label>模型</label>
+          <input v-model="ttsDraft.model" class="sp-input" placeholder="gpt-4o-mini-tts" />
+        </div>
+        <div class="sp-field">
+          <label>音色</label>
+          <input v-model="ttsDraft.voice" class="sp-input" placeholder="alloy" />
+        </div>
+        <div class="sp-field">
+          <label>API 地址{{ ttsDraft.provider === 'custom' ? '（必填）' : '（可留空）' }}</label>
+          <input v-model="ttsDraft.baseUrl" class="sp-input" placeholder="https://api.openai.com/v1" />
+          <p v-if="ttsDraft.provider === 'custom'" class="sp-hint">
+            填到 <code>/v1</code> 为止，请求会发到 <code>基址/audio/speech</code>。
+          </p>
+        </div>
+        <div class="sp-field">
+          <label>API Key</label>
+          <input
+            v-model="ttsKeyInputValue"
+            class="sp-input"
+            type="password"
+            :placeholder="ttsHasKey ? '已保存，留空则不修改' : '填入后保存'"
+          />
+          <p class="sp-hint">{{ ttsHasKey ? '已保存密钥，不会在界面上回显。' : '未保存密钥。' }}</p>
+        </div>
+      </template>
 
       <div class="sp-actions">
         <button class="sp-btn primary" :disabled="saving" @click="emitSaveTts">保存语音设置</button>
@@ -111,22 +149,27 @@
  * 两步顺序不能被打乱，放在父组件能保证一次点击只有一条保存链。
  */
 import { computed } from 'vue';
-import type { PetSettings } from '../../core/settings';
+import type { PetSettings, TtsProvider } from '../../core/settings';
+import { voiceOutputReady } from '../../core/settings';
 import SwitchRow from './switch-row.vue';
 
 export interface ProviderOption {
   label: string;
   value: string;
+  /** 卡片式多选一时的一行说明。 */
+  hint?: string;
 }
 
 export interface TtsDraft {
-  provider: 'none' | 'openai' | 'gemini';
+  provider: TtsProvider;
   providerId: string;
   baseUrl: string;
   model: string;
   voice: string;
   hasKey: boolean;
   speed: number;
+  mcpTool: string;
+  mcpVoice: string;
 }
 
 const props = defineProps<{
@@ -143,6 +186,9 @@ const props = defineProps<{
   busy: boolean;
   sleeping: boolean;
 }>();
+
+/** 语音能否出声；不能时台词与碎碎念都要给提示。 */
+const voiceReady = computed(() => voiceOutputReady(props.settings));
 
 const emit = defineEmits<{
   (event: 'save'): void;
@@ -228,9 +274,12 @@ function onModelPick(event: Event): void {
   emit('pickModel', (event.target as HTMLSelectElement).value);
 }
 
-function onTtsProviderPick(event: Event): void {
-  // 供应商切换走同一套草稿，父组件负责把它落进设置。
-  const value = (event.target as HTMLSelectElement).value;
-  props.ttsDraft.providerId = value;
+/** 选择语音来源（不启用 / 直连 / 自定义服务 / MCP）。 */
+function pickTtsKind(value: TtsProvider): void {
+  props.ttsDraft.provider = value;
+  // 切到自定义时给个可见的默认协议，否则用户不知道填哪种地址。
+  if (value === 'custom' && !props.ttsDraft.baseUrl.trim()) {
+    props.ttsDraft.baseUrl = 'https://api.openai.com/v1';
+  }
 }
 </script>

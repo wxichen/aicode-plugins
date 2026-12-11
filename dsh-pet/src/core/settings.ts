@@ -11,7 +11,7 @@
 
 
 export type VoiceMode = 'auto' | 'canned';
-export type TtsProvider = 'none' | 'openai' | 'gemini';
+export type TtsProvider = 'none' | 'openai' | 'gemini' | 'custom' | 'mcp';
 
 export interface TtsSettings {
   provider: TtsProvider;
@@ -23,6 +23,15 @@ export interface TtsSettings {
   hasKey: boolean;
   /** 0.5–2.0，1.0 为正常语速。 */
   speed: number;
+  /**
+   * `provider = 'mcp'` 时调用的工具名。
+   *
+   * MCP 工具只收文本，返回也必须是文本，约定把音频 base64 放在结果里
+   * （例如 WorkBuddy 的 `speak`）。参数名固定为 `input`，音色用 `voice`。
+   */
+  mcpTool: string;
+  /** MCP 语音工具的音色名；留空表示工具默认。 */
+  mcpVoice: string;
 }
 
 export interface VoiceSettings {
@@ -79,6 +88,62 @@ export interface PetSettings {
   };
   /** AI 运行状态联动。 */
   workStatusEnabled: boolean;
+  /** 桌宠身上显示的工作状态文字。 */
+  workStatus: {
+    /** 是否在桌宠头部或脚底显示当前工作状态。 */
+    textEnabled: boolean;
+    /**
+     * 文字纵向位置：0 为窗口顶端，100 为底端（百分比）。
+     * 连续可调，避免固定"头顶/脚底"时遮住脸或踩到动作。
+     */
+    textPosition: number;
+    /** 文字大小（dp）。 */
+    textSize: number;
+    /**
+     * 描边强度 0–100。
+     *
+     * 文字直接叠在角色与壁纸上，没有背景板，全靠描边保证可读；
+     * 但描边重了会发脏。开成可调，让使用者自己找平衡。
+     * 0 表示不要描边（只留很淡的投影）。
+     */
+    outline: number;
+    /**
+     * 投影强度 0–100。
+     *
+     * 描边负责“别被背景吃掉”，投影负责“浮在桌面上”的层次感。
+     * 两者分开调，才能既要干净又要可读。
+     */
+    shadow: number;
+    /** 是否常驻显示文字区域的虚线框（不只是拖动时）。 */
+    outlineBox: boolean;
+    /**
+     * 文字颜色。
+     *
+     * 描边调小后白字会在浅色壁纸上“消失”，颜色可调才是根本解法：
+     * 壁纸偏浅就选深色字。
+     */
+    color: string;
+    /**
+     * 描边颜色。
+     *
+     * 留空表示自动：根据文字颜色取反差色（亮字配黑边、暗字配白边）。
+     * 想用品牌色或其他色可自行指定。
+     */
+    outlineColor: string;
+    /** 各阶段显示的文字；留空则用该阶段的默认文案。 */
+    texts: {
+      /** 一轮对话开始（思考中）。 */
+      thinking: string;
+      /** 正在执行工具。`{tool}` 会被替换成工具名。 */
+      tool: string;
+      /** 工具执行失败。 */
+      toolError: string;
+      /** 一轮成功结束。 */
+      done: string;
+      /** 一轮失败或取消。 */
+      failed: string;
+    };
+  };
   notifyOnRunFinished: boolean;
   notifyOnToolError: boolean;
   /** 素材包下载源；留空使用内置默认地址。 */
@@ -113,6 +178,33 @@ export const SIZE_MAX = 100;
 /** 显示面积下限：0 表示只保留角色本体，不再容纳任何特效范围。 */
 export const AREA_MIN = 0;
 
+/** 工作状态文字字号范围（dp）。 */
+export const WORK_STATUS_TEXT_MIN = 5;
+export const WORK_STATUS_TEXT_MAX = 15;
+/** 描边强度范围（0 = 不要描边）。 */
+export const WORK_STATUS_OUTLINE_MIN = 0;
+export const WORK_STATUS_OUTLINE_MAX = 100;
+/** 投影强度范围（0 = 不要投影）。 */
+export const WORK_STATUS_SHADOW_MIN = 0;
+export const WORK_STATUS_SHADOW_MAX = 100;
+/** 工作状态文字纵向位置范围（窗口高度的百分比）。 */
+/**
+ * 位置范围允许超出 0–100：窗口虽已为文字留白，
+ * 但不同动作的包围盒高度差很大，留一点余量才能把文字推到角色之外。
+ */
+export const WORK_STATUS_POS_MIN = -30;
+export const WORK_STATUS_POS_MAX = 130;
+
+/**
+ * 纵向位置。旧配置存的是 `'head'` / `'foot'` 字符串，这里按语义折算，
+ * 否则升级后旧用户的位置会静默跳到默认值。
+ */
+function readWorkPosition(value: unknown, fallback: number): number {
+  if (value === 'head') return 6;
+  if (value === 'foot') return 88;
+  return clamp(readNumber(value, fallback), WORK_STATUS_POS_MIN, WORK_STATUS_POS_MAX);
+}
+
 export const DEFAULT_SETTINGS: PetSettings = {
   pet: {
     enabled: true,
@@ -140,7 +232,9 @@ export const DEFAULT_SETTINGS: PetSettings = {
       model: '',
       voice: '',
       hasKey: false,
-      speed: 1
+      speed: 1,
+      mcpTool: '',
+      mcpVoice: ''
     }
   },
   behavior: {
@@ -154,6 +248,24 @@ export const DEFAULT_SETTINGS: PetSettings = {
     tapQuietMs: 8000
   },
   workStatusEnabled: true,
+  workStatus: {
+    textEnabled: false,
+    textPosition: 88,
+    textSize: 11,
+    // 默认比上一版轻：旧版固定的满强度描边看着发脏。
+    outline: 35,
+    shadow: 45,
+    outlineBox: false,
+    color: '#000000',
+    outlineColor: '',
+    texts: {
+      thinking: '',
+      tool: '',
+      toolError: '',
+      done: '',
+      failed: ''
+    }
+  },
   notifyOnRunFinished: true,
   notifyOnToolError: true,
   assetSource: {
@@ -175,6 +287,20 @@ function readBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+/** 只接受 `#rgb` / `#rrggbb`；其他一律回退，避免把脏值塞进 CSS。 */
+function readColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(value.trim())
+    ? value.trim()
+    : fallback;
+}
+
+/** 可选颜色：空串或非法值都返回空串，表示「自动」。 */
+function readOptionalColor(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(text) ? text : '';
+}
+
 function readText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
@@ -183,8 +309,30 @@ function clamp(value: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, value));
 }
 
+/**
+ * 工作状态文字：每个字段限 1–40 字，超长截断。
+ * 留空表示用内置默认文案，不写死在配置里，便于以后改文案。
+ */
+const WORK_TEXT_KEYS = ['thinking', 'tool', 'toolError', 'done', 'failed'] as const;
+
+function normalizeWorkTexts(raw: unknown): PetSettings['workStatus']['texts'] {
+  const input = isRecord(raw) ? raw : {};
+  const out = { ...DEFAULT_SETTINGS.workStatus.texts };
+  for (const key of WORK_TEXT_KEYS) {
+    const value = input[key];
+    out[key] = typeof value === 'string' ? value.trim().slice(0, 40) : '';
+  }
+  return out;
+}
+
 function readTtsProvider(value: unknown, fallback: TtsProvider): TtsProvider {
-  return value === 'openai' || value === 'gemini' || value === 'none' ? value : fallback;
+  return value === 'openai' ||
+    value === 'gemini' ||
+    value === 'custom' ||
+    value === 'mcp' ||
+    value === 'none'
+    ? value
+    : fallback;
 }
 
 function normalizeTts(raw: unknown): TtsSettings {
@@ -196,7 +344,9 @@ function normalizeTts(raw: unknown): TtsSettings {
     model: typeof input.model === 'string' ? input.model.trim() : '',
     voice: typeof input.voice === 'string' ? input.voice.trim() : '',
     hasKey: readBoolean(input.hasKey, false),
-    speed: clamp(readNumber(input.speed, 1), 0.5, 2)
+    speed: clamp(readNumber(input.speed, 1), 0.5, 2),
+    mcpTool: typeof input.mcpTool === 'string' ? input.mcpTool.trim() : '',
+    mcpVoice: typeof input.mcpVoice === 'string' ? input.mcpVoice.trim() : ''
   };
 }
 
@@ -226,6 +376,7 @@ export function normalizeSettings(raw: unknown): PetSettings {
   const petRaw = isRecord(input.pet) ? input.pet : {};
   const voiceRaw = isRecord(input.voice) ? input.voice : {};
   const behaviorRaw = isRecord(input.behavior) ? input.behavior : {};
+  const wsRaw = isRecord(input.workStatus) ? input.workStatus : {};
   const assetRaw = isRecord(input.assetSource) ? input.assetSource : {};
 
   // 旧版把空闲设置平铺在顶层，这里兼容读取。
@@ -291,6 +442,30 @@ export function normalizeSettings(raw: unknown): PetSettings {
       )
     },
     workStatusEnabled: readBoolean(input.workStatusEnabled, DEFAULT_SETTINGS.workStatusEnabled),
+    workStatus: {
+      textEnabled: readBoolean(wsRaw.textEnabled, DEFAULT_SETTINGS.workStatus.textEnabled),
+      textPosition: readWorkPosition(wsRaw.textPosition, DEFAULT_SETTINGS.workStatus.textPosition),
+      textSize: clamp(
+        readNumber(wsRaw.textSize, DEFAULT_SETTINGS.workStatus.textSize),
+        WORK_STATUS_TEXT_MIN,
+        WORK_STATUS_TEXT_MAX
+      ),
+      outline: clamp(
+        readNumber(wsRaw.outline, DEFAULT_SETTINGS.workStatus.outline),
+        WORK_STATUS_OUTLINE_MIN,
+        WORK_STATUS_OUTLINE_MAX
+      ),
+      shadow: clamp(
+        readNumber(wsRaw.shadow, DEFAULT_SETTINGS.workStatus.shadow),
+        WORK_STATUS_SHADOW_MIN,
+        WORK_STATUS_SHADOW_MAX
+      ),
+      outlineBox: readBoolean(wsRaw.outlineBox, DEFAULT_SETTINGS.workStatus.outlineBox),
+      color: readColor(wsRaw.color, DEFAULT_SETTINGS.workStatus.color),
+      // 空字符串保留为「自动反色」；非法值也当作自动。
+      outlineColor: readOptionalColor(wsRaw.outlineColor),
+      texts: normalizeWorkTexts(wsRaw.texts)
+    },
     notifyOnRunFinished: readBoolean(input.notifyOnRunFinished, DEFAULT_SETTINGS.notifyOnRunFinished),
     notifyOnToolError: readBoolean(input.notifyOnToolError, DEFAULT_SETTINGS.notifyOnToolError),
     assetSource: {
@@ -300,6 +475,70 @@ export function normalizeSettings(raw: unknown): PetSettings {
       mirror: readBoolean(assetRaw.mirror, true)
     }
   };
+}
+
+/** 工作状态文案的默认值；用户留空时用这里的。`{tool}` 会替换成工具名。 */
+export const DEFAULT_WORK_TEXTS = {
+  thinking: '思考中…',
+  tool: '执行 {tool}',
+  toolError: '出错了，正在处理…',
+  done: '完成',
+  failed: '已结束'
+} as const;
+
+export type WorkTextKey = keyof typeof DEFAULT_WORK_TEXTS;
+
+/**
+ * 取某个阶段实际要显示的文字。
+ *
+ * 用户配置优先，空字符串回退到默认；`tool` 文案支持 `{tool}` 占位符，
+ * 没有占位符时直接显示用户写的那句（需不需要工具名由使用者决定）。
+ */
+export function resolveWorkText(
+  settings: PetSettings,
+  key: WorkTextKey,
+  toolName?: string
+): string {
+  const configured = settings.workStatus.texts[key];
+  const template = configured || DEFAULT_WORK_TEXTS[key];
+  if (key === 'tool') {
+    if (!template.includes('{tool}')) return template;
+    return template.replace(/\{tool\}/g, toolName || '工具');
+  }
+  return template;
+}
+
+/**
+ * 台词有没有出口。
+ *
+ * 气泡已移除，语音是台词的唯一通道：没配语音时，模型生成的台词与碎碎念
+ * 都只是白花一次模型调用。设置页据此给提示，进程据此跳过生成。
+ */
+/**
+ * 与文字颜色成反差的描边色。
+ *
+ * 描边负责把字从背景里“抠”出来，必须与字色反差：亮字配黑边、暗字配白边。
+ * 页面渲染与设置页预览共用这一条，避免两处判断不一致。
+ */
+export function autoOutlineColor(textColor: string): string {
+  const hex = textColor.replace('#', '');
+  const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+  const r = parseInt(full.slice(0, 2), 16) || 0;
+  const g = parseInt(full.slice(2, 4), 16) || 0;
+  const b = parseInt(full.slice(4, 6), 16) || 0;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  // 返回 hex 而不是 rgba：设置页用 <input type="color"> 回显，它只吃 hex。
+  return luminance > 0.55 ? '#000000' : '#ffffff';
+}
+
+export function voiceOutputReady(settings: PetSettings): boolean {
+  const tts = settings.voice.tts;
+  if (tts.provider === 'none') return false;
+  if (tts.provider === 'mcp') return Boolean(tts.mcpTool);
+  // `custom` 必须自己填地址，否则不知道该请求哪里。
+  if (tts.provider === 'custom') return Boolean(tts.baseUrl) && tts.hasKey;
+  // 直连靠配置里回的 hasKey 判断（密钥本身只有进程能读）。
+  return tts.hasKey;
 }
 
 export function clampMood(value: number): number {

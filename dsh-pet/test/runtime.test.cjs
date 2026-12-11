@@ -82,6 +82,8 @@ hostHandlers.set('host.fs.stat', async (params) => ({ exists: files.has(String(p
 let overlayAlive = true;
 hostHandlers.set('host.overlay.create', async (params) => {
   calls.push({ created: params });
+  // 模拟宿主行为：同名 surface 已有窗口时直接复用，忽略传入宽高。
+  if (overlayAlive) return { overlayId: 'overlay-1', width: 240, height: 300 };
   overlayAlive = true;
   return { overlayId: 'overlay-1', width: params.width, height: params.height };
 });
@@ -106,8 +108,27 @@ hostHandlers.set('host.overlay.postMessage', async (params) => {
   }
   return { ok: true };
 });
-hostHandlers.set('host.overlay.update', async () => ({ ok: true }));
-hostHandlers.set('host.overlay.close', async () => ({ ok: true }));
+hostHandlers.set('host.overlay.update', async (params) => {
+  calls.push({ updated: params });
+  return { ok: true };
+});
+hostHandlers.set('host.overlay.close', async (params) => {
+  calls.push({ closed: params });
+  return { ok: true };
+});
+
+// MCP 语音：返回一段可解码的 base64（RIFF 头 + 少量负载）。
+const FAKE_WAV_BASE64 = Buffer.concat([
+  Buffer.from('RIFF'),
+  Buffer.alloc(64, 7)
+]).toString('base64');
+hostHandlers.set('host.tools.execute', async (params) => {
+  calls.push({ toolExec: params });
+  return {
+    status: 'success',
+    data: { content: [{ type: 'text', text: '已合成 wav 音频：\n' + FAKE_WAV_BASE64 }] }
+  };
+});
 hostHandlers.set('host.notify', async (params) => {
   calls.push({ notify: params });
   return { ok: true };
@@ -264,6 +285,10 @@ function lastState() {
   return null;
 }
 
+function workStatuses() {
+  return calls.filter((item) => item.overlay && item.overlay.type === 'pet.workstatus');
+}
+
 async function run() {
   const failures = [];
   const check = (condition, message) => {
@@ -338,6 +363,11 @@ async function run() {
   check(thinking, '运行开始未切到思考动画');
 
   await invokeHandler('hooks.toolStarted', { sessionId: 's1', callId: 'c1', toolName: 'readFile' });
+  // 工具名要进状态文字，使用者才知道当前在跑什么。
+  const toolText = await waitFor(() =>
+    workStatuses().some((item) => String(item.overlay.text).includes('readFile'))
+  );
+  check(toolText, '工具开始时未推送带工具名的状态文字');
   await invokeHandler('hooks.toolStarted', { sessionId: 's1', callId: 'c2', toolName: 'writeFile' });
   const busy = await waitFor(() => {
     const last = lastState();
@@ -355,6 +385,9 @@ async function run() {
 
   const runFinish = await invokeHandler('hooks.runFinished', { sessionId: 's1', status: 'success' });
   check(runFinish && runFinish.ok === true, 'hooks.runFinished 失败');
+  // 结束文案必须带 finished 标记，页面据此敲一下提示音。
+  const finishedText = workStatuses().find((item) => item.overlay.finished === true);
+  check(Boolean(finishedText), '工作结束未推送带 finished 标记的状态文字');
   const notified = await waitFor(() => calls.some((item) => item.notify));
   check(notified, 'run.finished 未发通知');
   const celebrated = await waitFor(() => {
@@ -460,9 +493,86 @@ async function run() {
   const preview = await invokeHandler('ui.tts.preview', { text: '测试朗读' });
   check(preview && typeof preview.ok === 'boolean', 'TTS 试听未返回结果');
 
+  // MCP 语音：把来源改成 mcp 后，合成应走 host.tools.execute。
+  const beforeMcp = calls.filter((item) => item.toolExec).length;
+  const mcpSettings = JSON.parse(JSON.stringify(settings));
+  mcpSettings.voice.tts = {
+    ...mcpSettings.voice.tts,
+    provider: 'mcp',
+    mcpTool: 'speak',
+    mcpVoice: 'alloy'
+  };
+  await invokeHandler('ui.settings.save', { settings: mcpSettings });
+  const mcpPreview = await invokeHandler('ui.tts.preview', { text: 'MCP 测试' });
+  check(mcpPreview && mcpPreview.ok === true, 'MCP 语音试听失败：' + (mcpPreview && mcpPreview.reason));
+  const mcpCall = calls.filter((item) => item.toolExec)[beforeMcp];
+  check(Boolean(mcpCall), 'MCP 语音未调用 host.tools.execute');
+  check(mcpCall && mcpCall.toolExec.name === 'speak', 'MCP 语音未使用配置的工具名');
+  check(
+    mcpCall && mcpCall.toolExec.arguments && mcpCall.toolExec.arguments.input === 'MCP 测试',
+    'MCP 语音未按 input 传文本'
+  );
+
+  // 工作状态文字可自定义：{tool} 要替换成工具名。
+  const customSettings = JSON.parse(JSON.stringify(settings));
+  customSettings.voice.tts.provider = 'openai';
+  customSettings.workStatus = {
+    ...customSettings.workStatus,
+    textEnabled: true,
+    texts: { thinking: '想想想', tool: '调用 {tool}', toolError: '', done: '好啦', failed: '' }
+  };
+  await invokeHandler('ui.settings.save', { settings: customSettings });
+  await invokeHandler('hooks.runStarted', { sessionId: 's3' });
+  await invokeHandler('hooks.toolStarted', { sessionId: 's3', callId: 'c9', toolName: 'grep' });
+  const customToolText = workStatuses().some((item) => item.overlay.text === '调用 grep');
+  check(customToolText, '自定义文案未生效或 {tool} 未替换');
+  const customThink = workStatuses().some((item) => item.overlay.text === '想想想');
+  check(customThink, '自定义思考文案未生效');
+  await invokeHandler('hooks.runFinished', { sessionId: 's3', status: 'success' });
+  const customDone = workStatuses().some((item) => item.overlay.text === '好啦');
+  check(customDone, '自定义完成文案未生效');
+
   // 恢复默认
   const reset = await invokeHandler('ui.settings.reset');
   check(reset && reset.settings && reset.settings.petName !== '保存后的桌宠', '恢复默认失败');
+
+  // 预览接口只推临时值，不能落盘、也不能改进程内存里的设置。
+  const beforePreview = String(files.get('data://config.json') || '');
+  const previewRes = await invokeHandler('ui.workstatus.preview', {
+    textPosition: 25,
+    textSize: 16,
+    outline: 0,
+    shadow: 90
+  });
+  check(previewRes && previewRes.ok === true, '预览接口失败');
+  const previewMsg = calls.filter((item) => item.overlay && item.overlay.type === 'pet.workstatus.preview').pop();
+  check(Boolean(previewMsg), '预览未推送到浮层');
+  check(
+    previewMsg && previewMsg.overlay.textPosition === 25 && previewMsg.overlay.outline === 0,
+    '预览参数未原样送达'
+  );
+  check(
+    String(files.get('data://config.json') || '') === beforePreview,
+    '预览不应写入配置文件'
+  );
+  const afterPreviewState = await invokeHandler('ui.settings.get');
+  check(
+    afterPreviewState && afterPreviewState.settings.workStatus.textPosition !== 25,
+    '预览不应改进程内存里的设置'
+  );
+
+  // 插件被替换安装：宿主已按上一版尺寸重建了窗口，只派发 plugin.installed。
+  // 这里要求用 update 把尺寸改回来，而不是关掉重建（那要重载整个 WebView）。
+  overlayAlive = true;
+  const createdBefore = calls.filter((item) => item.created).length;
+  const installed = await invokeHandler('hooks.installed');
+  check(installed && installed.ok === true, 'hooks.installed 失败');
+  const resized = await waitFor(() => calls.some((item) => item.updated), 3000);
+  check(resized, 'hooks.installed 没用 overlay.update 校正尺寸');
+  const detail = calls.find((item) => item.updated)?.updated;
+  check(detail && detail.overlayId === 'overlay-1', 'update 未指定已有窗口');
+  const rebuiltCount = calls.filter((item) => item.created).length - createdBefore;
+  check(rebuiltCount === 0, 'hooks.installed 重建了窗口，应复用旧窗口只改尺寸');
 
   // 插件停用要清理
   const disabled = await invokeHandler('hooks.disabled');

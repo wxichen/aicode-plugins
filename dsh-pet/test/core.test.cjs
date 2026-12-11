@@ -883,3 +883,167 @@ test('regression: 只有文件不存在才用默认值，读取异常要保留�
   assert.ok(body.includes('FILE_NOT_FOUND'), '应区分文件不存在');
   assert.ok(body.includes('ok: false'), '读取异常应返回 ok:false 以便重试');
 });
+
+// 语音是台词唯一出口：没配好时不该认为能出声，否则设置页不提示、
+// 生命周期还会白跑一次模型调用。
+test('voiceOutputReady 只在语音真的能出声时为真', () => {
+  const base = core.normalizeSettings({});
+  const withTts = (patch) => core.normalizeSettings({
+    ...base,
+    voice: { ...base.voice, tts: { ...base.voice.tts, ...patch } }
+  });
+
+  assert.equal(core.voiceOutputReady(base), false, '默认不启用，应为 false');
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'openai', hasKey: false })),
+    false,
+    '直连没有 Key 时不能算可用'
+  );
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'openai', hasKey: true })),
+    true,
+    '直连配好 Key 应可用'
+  );
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'mcp', mcpTool: '', hasKey: true })),
+    false,
+    'MCP 没填工具名应算不可用'
+  );
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'mcp', mcpTool: 'speak', hasKey: false })),
+    true,
+    'MCP 填了工具名即可用，不依赖 Key'
+  );
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'custom', baseUrl: '', hasKey: true })),
+    false,
+    '自定义服务缺地址应算不可用'
+  );
+  assert.equal(
+    core.voiceOutputReady(withTts({ provider: 'custom', baseUrl: 'https://x/v1', hasKey: true })),
+    true,
+    '自定义服务地址与 Key 齐备应可用'
+  );
+});
+
+// 工作状态文案：用户留空回退默认，{tool} 按工具名替换。
+test('工作状态文案支持自定义与 {tool} 占位符', () => {
+  const def = core.normalizeSettings({});
+  assert.equal(core.resolveWorkText(def, 'thinking'), '思考中…', '留空应回退默认');
+  assert.equal(
+    core.resolveWorkText(def, 'tool', 'readFile'),
+    '执行 readFile',
+    '默认模板应替换工具名'
+  );
+
+  const custom = core.normalizeSettings({
+    workStatus: { textEnabled: true, texts: { thinking: '想想想', tool: '调用 {tool}' } }
+  });
+  assert.equal(core.resolveWorkText(custom, 'thinking'), '想想想');
+  assert.equal(core.resolveWorkText(custom, 'tool', 'grep'), '调用 grep');
+  assert.equal(core.resolveWorkText(custom, 'done'), '完成', '未填的项仍用默认');
+
+  // 不写占位符时应原样显示，由使用者决定是否带工具名。
+  const plain = core.normalizeSettings({ workStatus: { texts: { tool: '忙着呢' } } });
+  assert.equal(core.resolveWorkText(plain, 'tool', 'grep'), '忙着呢');
+});
+
+// 位置从「头顶/脚底」改成连续百分比：旧配置不能被静默丢成默认值。
+test('工作状态文字位置支持百分比并兼容旧值', () => {
+  const num = core.normalizeSettings({ workStatus: { textPosition: 42 } });
+  assert.equal(num.workStatus.textPosition, 42, '数值应原样保留');
+
+  const head = core.normalizeSettings({ workStatus: { textPosition: 'head' } });
+  assert.equal(head.workStatus.textPosition, 6, '旧 head 应折算到上方');
+  const foot = core.normalizeSettings({ workStatus: { textPosition: 'foot' } });
+  assert.equal(foot.workStatus.textPosition, 88, '旧 foot 应折算到下方');
+
+  // 范围允许越界：窗口虽为文字留了空白，不同动作包围盒差异大，需要余量。
+  const low = core.normalizeSettings({ workStatus: { textPosition: -20 } });
+  assert.equal(low.workStatus.textPosition, -20, '负值应原样保留');
+  const beyond = core.normalizeSettings({ workStatus: { textPosition: 300 } });
+  assert.equal(beyond.workStatus.textPosition, 130, '过大应钳到上限');
+  const under = core.normalizeSettings({ workStatus: { textPosition: -300 } });
+  assert.equal(under.workStatus.textPosition, -30, '过小应钳到下限');
+});
+
+// 留白要随字号变化：字大了还按旧值留，文字会重新压到角色上。
+test('状态文字留白随字号增长', () => {
+  const small = core.workStatusPad(8);
+  const large = core.workStatusPad(24);
+  assert.ok(large > small, '字号变大应留更多空白');
+  assert.ok(small > 0, '最小字号也要有留白');
+});
+
+// 描边与投影分开可调：0 要能真的关掉，越界要钳住。
+test('工作状态文字的描边与投影强度可调且钳制', () => {
+  const def = core.normalizeSettings({});
+  assert.equal(def.workStatus.outline, 35, '默认描边应偏轻');
+  assert.equal(def.workStatus.shadow, 45, '默认投影应适中');
+
+  const none = core.normalizeSettings({ workStatus: { outline: 0, shadow: 0 } });
+  assert.equal(none.workStatus.outline, 0, '描边应能关到 0');
+  assert.equal(none.workStatus.shadow, 0, '投影应能关到 0');
+
+  const high = core.normalizeSettings({ workStatus: { outline: 300, shadow: -50 } });
+  assert.equal(high.workStatus.outline, 100, '描边应钳到上限');
+  assert.equal(high.workStatus.shadow, 0, '投影应钳到下限');
+});
+
+// 虚线框是常驻开关，不是「仅拖动时」。默认关闭，避免第一眼多出一圈框。
+test('文字区域虚线框是常驻开关且默认关闭', () => {
+  const def = core.normalizeSettings({});
+  assert.equal(def.workStatus.outlineBox, false, '默认应关闭');
+  const on = core.normalizeSettings({ workStatus: { outlineBox: true } });
+  assert.equal(on.workStatus.outlineBox, true, '开启后应保留');
+});
+
+// 文字颜色：壁纸浅时要能改成深色字，颜色非法时不能把脏值塞进 CSS。
+test('工作状态文字颜色可设置且校验格式', () => {
+  assert.equal(core.normalizeSettings({}).workStatus.color, '#000000', '默认黑字');
+  assert.equal(
+    core.normalizeSettings({ workStatus: { color: '#16324f' } }).workStatus.color,
+    '#16324f',
+    '深色字应保留'
+  );
+  assert.equal(
+    core.normalizeSettings({ workStatus: { color: '#abc' } }).workStatus.color,
+    '#abc',
+    '三位简写也应接受'
+  );
+  assert.equal(
+    core.normalizeSettings({ workStatus: { color: 'red; background:url(x)' } }).workStatus.color,
+    '#000000',
+    '非法颜色应回退默认'
+  );
+});
+
+// 字号范围改为 5–15，越界要钳住。
+test('状态文字字号范围是 5-15', () => {
+  assert.equal(core.WORK_STATUS_TEXT_MIN, 5, '下限应为 5');
+  assert.equal(core.WORK_STATUS_TEXT_MAX, 15, '上限应为 15');
+
+  assert.equal(core.normalizeSettings({ workStatus: { textSize: 3 } }).workStatus.textSize, 5);
+  assert.equal(core.normalizeSettings({ workStatus: { textSize: 30 } }).workStatus.textSize, 15);
+  assert.equal(core.normalizeSettings({ workStatus: { textSize: 11 } }).workStatus.textSize, 11);
+});
+
+// 留白要跟着新下限走：字号 5 时也要留出正数空白。
+test('小字号也要有留白', () => {
+  assert.ok(core.workStatusPad(5) > 0, '最小字号也许有留白');
+  assert.ok(core.workStatusPad(15) > core.workStatusPad(5), '字号变大留白应变多');
+});
+
+// 描边色自动取反差：亮字配黑边、暗字配白边，否则黑字会等于没有描边。
+test('描边色自动反色且可手动覆盖', () => {
+  const def = core.normalizeSettings({});
+  assert.equal(def.workStatus.color, '#000000', '默认应为黑字');
+  assert.equal(def.workStatus.outlineColor, '', '默认应为自动（空串）');
+  assert.equal(core.autoOutlineColor('#000000'), '#ffffff', '黑字应配白边');
+  assert.equal(core.autoOutlineColor('#ffffff'), '#000000', '白字应配黑边');
+
+  const manual = core.normalizeSettings({ workStatus: { outlineColor: '#ff0000' } });
+  assert.equal(manual.workStatus.outlineColor, '#ff0000', '手动色应保留');
+  const bad = core.normalizeSettings({ workStatus: { outlineColor: 'red' } });
+  assert.equal(bad.workStatus.outlineColor, '', '非法色应回落为自动');
+});

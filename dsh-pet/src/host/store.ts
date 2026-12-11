@@ -30,6 +30,8 @@ export interface PetRuntimeState {
   mood: number;
   /** 最近一次推给页面的动作名（素材名，不是阶段名）。 */
   lastAnimation: string | null;
+  /** 当前工作状态文字；窗口重建后要靠它补发。 */
+  lastWorkStatus: string;
   updatedAt: number;
 }
 
@@ -39,6 +41,7 @@ export const state: PetRuntimeState = {
   toolsActive: 0,
   mood: MOOD_DEFAULT,
   lastAnimation: null,
+  lastWorkStatus: '',
   updatedAt: Date.now()
 };
 

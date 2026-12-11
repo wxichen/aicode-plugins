@@ -6,10 +6,12 @@
  */
 
 import { log } from '@jieapi/plugin-sdk';
-import type { PetSettings } from '../core/settings';
+import type { PetSettings, SpeechAudio } from '../core/settings';
 import { getSettings } from '../host/store';
+import { voiceOutputReady } from '../core/settings';
 import { currentOverlayId, postOverlay } from '../host/overlay';
 import { speak as generateLine } from './generate';
+import { synthesizeViaMcp } from './mcp-tts';
 import { synthesize } from './tts';
 import type { VoiceKind } from './lines-data';
 
@@ -42,10 +44,12 @@ export async function speakLine(kind: VoiceKind, mood: number): Promise<LineResu
  */
 export async function speakAloud(text: string): Promise<void> {
   const settings = getSettings();
-  if (settings.voice.tts.provider === 'none') return;
+  if (!voiceOutputReady(settings)) return;
   if (!currentOverlayId()) return;
   try {
-    const audio = await synthesize(settings, text);
+    // MCP 工具只能收文本、回文本，音频以 base64 夹在结果里，
+    // 单句长度受宿主 256 KiB 结果上限约束，因此走单独的合成路径。
+    const audio = await synthesizeSpeech(settings, text);
     if (!audio) return;
     await postOverlay({ type: 'pet.speech', audio });
   } catch (error) {
@@ -58,6 +62,22 @@ export async function sayLine(kind: VoiceKind, mood: number): Promise<LineResult
   const line = await speakLine(kind, mood);
   void speakAloud(line.text);
   return line;
+}
+
+/**
+ * 按当前语音来源合成一句语音。
+ *
+ * MCP 工具只能收文本、只能回文本，音频以 base64 夹在结果里，
+ * 单句长度受宿主 256 KiB 结果上限约束，因此走单独的合成路径。
+ * 调用方（朗读与试听）都用这一个入口，避免两处行为不一致。
+ */
+export async function synthesizeSpeech(
+  settings: PetSettings,
+  text: string
+): Promise<SpeechAudio | null> {
+  return settings.voice.tts.provider === 'mcp'
+    ? synthesizeViaMcp(settings, text)
+    : synthesize(settings, text);
 }
 
 export { listVoiceOptions } from './generate';

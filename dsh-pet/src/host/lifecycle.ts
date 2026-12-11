@@ -6,7 +6,7 @@
  */
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import { clampMood } from '../core/settings';
+import { clampMood, voiceOutputReady } from '../core/settings';
 import { getSettings, state, persistState } from './store';
 import { closeOverlay, currentOverlayId, openPet, postOverlay, publishState } from './overlay';
 import { speakAloud, speakLine } from '../speech';
@@ -34,6 +34,9 @@ function canPoke(): boolean {
 
 export async function whisper(): Promise<void> {
   if (!canPoke()) return;
+  // 气泡已移除，没配语音时台词无处可去；这里直接跳过，
+  // 否则每次碎碎念都白花一次模型调用。
+  if (!voiceOutputReady(getSettings())) return;
   const line = await speakLine('idle', state.mood);
   // 碎碎念改为语音输出（气泡已移除）。
   void speakAloud(line.text);

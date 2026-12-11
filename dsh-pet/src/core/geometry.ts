@@ -117,6 +117,14 @@ export function maxActionSize(
     areaPercent: number;
     areaFineTune: boolean;
     areaInset: { top: number; bottom: number; left: number; right: number };
+    /**
+     * 上下各额外留的空白（dp），用于把状态文字放在角色之外。
+     *
+     * 窗口高度原本紧贴角色包围盒，头顶就是 0%、脚底就是 100%，
+     * 所以文字拖到两头也只能压在角色身上。留出这段空白后，
+     * 0% 在角色头顶上方、100% 在脚底下方。
+     */
+    statusPad?: number;
   }
 ): { width: number; height: number } {
   const size = Math.max(32, Math.round(options.size));
@@ -180,5 +188,21 @@ export function maxActionSize(
     w = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio);
     h = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio);
   }
-  return { width: Math.max(48, w), height: Math.max(48, h) };
+  const pad = Math.max(0, Math.round(options.statusPad ?? 0));
+  return { width: Math.max(48, w), height: Math.max(48, h + pad * 2) };
+}
+
+/**
+ * 状态文字需要额外预留的上下留白（dp）。
+ *
+ * 窗口原本紧贴角色包围盒，文字只能在角色身上移动。要让 0% 落在头顶上方、
+ * 100% 落在脚底下方，就得按文字自身高度预先留出两段空白；
+ * 同时允许位置取负值或超过 100，进一步把文字挪到窗口之外。
+ *
+ * 留白随字号变化，保证「字号调大也不会压到角色」。
+ */
+export function workStatusPad(textSize: number, lineHeight = 1.3): number {
+  const size = Math.max(5, textSize);
+  // 文字自身高度 + 一点呼吸空间；上下各一份。
+  return Math.ceil(size * lineHeight) + 4;
 }

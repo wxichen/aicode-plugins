@@ -1,18 +1,52 @@
 <template>
-  <div ref="rootEl" class="pet-root" :class="{ dragging: dragActive }">
+  <div
+    ref="rootEl"
+    class="pet-root"
+    :class="{ dragging: dragActive }"
+    :style="{
+      '--work-status-size': workStatusSize + 'px',
+      '--work-status-scale': workStatusScale,
+      '--work-status-top': workStatusPosition + '%',
+      '--work-status-viewport': workStatusViewport + 'px',
+      '--work-status-outline': workStatusOutline / 100,
+      '--work-status-outline-w': workStatusOutlineWidth + 'px',
+      '--work-status-outline-c': workStatusOutlineColor,
+      '--work-status-shadow-blur': workStatusShadow / 100,
+      '--work-status-shadow-y': workStatusShadowY + 'px',
+      '--work-status-shadow-r': workStatusShadowRadius + 'px',
+      '--work-status-color': settings.workStatus.color
+    }"
+  >
     <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDownEvent" @pointermove="onPointerMoveEvent"></canvas>
+
+    <!--
+      文字不挂背景板：深色底在透明窗上很显眼，且会盖住角色。
+      改用描边 + 轻投影，在深色/浅色壁纸上都能看清。
+      内容放在内层：超长时需要平移内层，外层负责裁切。
+    -->
+    <div
+      v-if="workStatusShown"
+      ref="workStatusEl"
+      class="work-status"
+      :class="{ outline: settings.workStatus.outlineBox }"
+    >
+      <span class="work-status-inner" :class="{ scrolling: workStatusScrolling }">
+        {{ workStatusShown }}
+      </span>
+    </div>
 
     <div v-if="notice" class="notice">{{ notice }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { OverlayMessage } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
   MOOD_DEFAULT,
   BOTTOM_GAP_DP,
+  autoOutlineColor,
   findEntry,
   isLooping,
   normalizeSettings,
@@ -27,7 +61,7 @@ import {
   type PetSettings,
   type TrailSample
 } from '../core';
-import { maxActionSize as coreMaxActionSize } from '../core/geometry';
+import { maxActionSize as coreMaxActionSize, workStatusPad } from '../core/geometry';
 import type { PetState, SpeechAudio } from '../core/settings';
 import { AnimationEngine } from './engine';
 import {
@@ -44,6 +78,9 @@ const rootEl = ref<HTMLElement | null>(null);
 const canvasEl = ref<HTMLCanvasElement | null>(null);
 
 const settings = ref<PetSettings>(DEFAULT_SETTINGS);
+
+/** 已经应用过的配置签名；pullSettings 据此判断是否还要继续请求。 */
+let pulledSignature = '';
 const state = ref<PetState>({
   sleeping: false,
   runActive: false,
@@ -71,6 +108,106 @@ let layoutPending = false;
 const dragActive = ref(false);
 const notice = ref('');
 
+/** 当前工作状态文字；空字符串表示不显示。 */
+const workStatusText = ref('');
+
+/**
+ * 设置页的实时预览覆盖值。
+ *
+ * 拖滑块时还没有保存，不能让临时值污染真实设置，
+ * 所以单独存一份覆盖量；预览结束后清空，自然回落到已保存的设置。
+ */
+const previewPos = ref<number | null>(null);
+const previewSize = ref<number | null>(null);
+const previewOutline = ref<number | null>(null);
+const previewShadow = ref<number | null>(null);
+const previewSample = ref('');
+
+/** 文字纵向位置（窗口高度的百分比），预览优先。 */
+const workStatusPosition = computed(() =>
+  previewPos.value ?? settings.value.workStatus.textPosition
+);
+/** 文字字号，预览优先。 */
+const workStatusSize = computed(() => previewSize.value ?? settings.value.workStatus.textSize);
+
+/**
+ * 实际字号靠缩放实现，基准 20px。
+ *
+ * WebView 有最小字号（实测 8px），直接写 font-size: 5px 会被强制拉回 8px，
+ * 所以统一用 20px 排字再缩到目标比例，5 与 8 的差别才看得出来。
+ */
+const WORK_STATUS_BASE_FONT = 20;
+const workStatusScale = computed(
+  () => (workStatusSize.value / WORK_STATUS_BASE_FONT).toFixed(4)
+);
+/**
+ * 投影的偏移与模糊半径。
+ *
+ * 注意字是一层 `scale()` 缩小的，投影也会跟着缩。
+ * 若按字号算好再用，字 5（缩放 0.25）时半径 3px 实际只剩 0.75px，
+ * 拖到 100 也看不出来。所以这里先按字号定比例，再除回缩放比，
+ * 让屏幕上看到的强度与滑块档位一致。
+ */
+const workStatusShadowY = computed(() => {
+  const base = Math.max(1, Math.round(workStatusSize.value * 0.15));
+  return Math.max(1, Math.round(base / (workStatusSize.value / WORK_STATUS_BASE_FONT)));
+});
+const workStatusShadowRadius = computed(() => {
+  const base = Math.max(2, Math.round(workStatusSize.value * 0.5));
+  return Math.max(2, Math.round(base / (workStatusSize.value / WORK_STATUS_BASE_FONT)));
+});
+const workStatusOutline = computed(
+  () => previewOutline.value ?? settings.value.workStatus.outline
+);
+
+/**
+ * 描边颜色：自动取与文字相反的明暗。
+ *
+ * 描边的作用是把字从背景里“抠”出来，必须与字色成反差：
+ * 黑字配白边、白字配黑边。写死黑色时，黑字就等于没有描边。
+ */
+const workStatusOutlineColor = computed(() => {
+  // 用户指定了就用手动色；空串表示自动反色。
+  const manual = settings.value.workStatus.outlineColor;
+  if (manual) return manual;
+  /*
+   * 自动色在核心层给的是纯黑白 hex（设置页取色器只能回显 hex），
+   * 这里转成带透明度的 rgba：纯黑边在浅底上太生硬，略微透明更像阴影过渡。
+   */
+  const hex = autoOutlineColor(settings.value.workStatus.color);
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, 0.9)`;
+});
+
+/**
+ * 描边粗细：滑块 0–100 映射到 0–0.9px，再除回缩放比。
+ *
+ * `-webkit-text-stroke` 是沿字形内外各半描边，同样数值看上去比四向阴影细，
+ * 所以上限取 0.9px 而不是 1.2px。补偿缩放的原因不变：
+ * 字被 scale 缩小后描边也会跟着缩，不除回来的话小字号下就看不见了。
+ */
+const workStatusOutlineWidth = computed(() => {
+  const base = (workStatusOutline.value / 100) * 0.9;
+  if (base <= 0) return 0;
+  return Math.max(0.2, base / (workStatusSize.value / WORK_STATUS_BASE_FONT));
+});
+/** 投影强度（0–100），预览优先。 */
+const workStatusShadow = computed(
+  () => previewShadow.value ?? settings.value.workStatus.shadow
+);
+/** 预览时若没有真实任务在跑，用一句示意文字让位置可见。 */
+const workStatusShown = computed(
+  () => workStatusText.value || (previewPos.value !== null ? previewSample.value : '')
+);
+/** 文字过长时是否滚动（由实测宽度决定）；短文字直接居中显示。 */
+const workStatusScrolling = ref(false);
+/** 工作状态文本节点，用于测量是否溢出。 */
+const workStatusEl = ref<HTMLElement | null>(null);
+/** 容器可视宽度（px），滚动动画据此算位移终点。 */
+const workStatusViewport = ref(0);
+
 const engine = shallowRef<AnimationEngine | null>(null);
 /** 角色朝向：1 朝右，-1 朝左。 */
 const facing = ref(1);
@@ -79,6 +216,8 @@ const originX = ref(0);
 const originY = ref(0);
 const windowWidth = ref(240);
 const windowHeight = ref(260);
+/** 是否已至少向宿主下发过一次尺寸校正；用于 `layout()` 的短路判断。 */
+let sizedOnce = false;
 
 let ctx2d: CanvasRenderingContext2D | null = null;
 let lastFrameAt = 0;
@@ -187,6 +326,18 @@ function layout(): void {
   }
   const base = maxActionSize(settings.value.pet.size);
   reportDiag('layout 触发 | want=' + base.width + 'x' + base.height);
+  // 尺寸已经对就不发 resize：设置推送、启动报到的场景里窗口多半早已合适，
+  // 白跑一次 resize + self() 往返只会把画面往后拖。
+  // 但必须等至少校正过一次（sizedOnce）才敢短路：windowWidth 的初值是常量，
+  // 巧合等于目标值时短路，旧窗口就会被误当成已调好。
+  if (
+    sizedOnce &&
+    base.width === windowWidth.value &&
+    base.height === windowHeight.value
+  ) {
+    mountCanvas();
+    return;
+  }
   void applyWindowSize(base.width, base.height);
 }
 
@@ -202,6 +353,7 @@ function layout(): void {
  */
 async function applyWindowSize(targetW: number, targetH: number): Promise<void> {
   const applied = await resizeTo(targetW, targetH);
+  sizedOnce = true;
   if (applied.width === targetW && applied.height === targetH) {
     windowWidth.value = targetW;
     windowHeight.value = targetH;
@@ -262,7 +414,9 @@ function maxActionSize(size: number): { width: number; height: number } {
     size,
     areaPercent: pet.areaPercent,
     areaFineTune: pet.areaFineTune,
-    areaInset: pet.areaInset
+    areaInset: pet.areaInset,
+    // 文字开启时要给它在角色之外留出上下空间，否则 0% 与 100% 都贴在角色身上。
+    statusPad: showWorkStatus.value ? workStatusPad(workStatusSize.value) : 0
   });
 }
 
@@ -373,9 +527,15 @@ function paint(now: number): void {
   // 脚底留白：精细模式下用用户设的底边内缩，否则随显示面积收缩。
   const areaRatio = Math.max(0, Math.min(100, settings.value.pet.areaPercent)) / 100;
   const fine = settings.value.pet.areaFineTune;
-  const gapPx = fine
+  const baseGapPx = fine
     ? Math.max(0, settings.value.pet.areaInset.bottom) * dpr
     : BOTTOM_GAP_DP * dpr * areaRatio;
+  //
+  // 窗口为了给状态文字腾位置，上下各多留了 statusPad；
+  // paintRect 是“脚底贴画布底部”定位，不补偿的话角色会整体下沉，
+  // 留白全堆到上方，0% 依然压在头顶。把这段补回底部间距，角色就居中。
+  const statusPadPx = showWorkStatus.value ? workStatusPad(workStatusSize.value) * dpr : 0;
+  const gapPx = baseGapPx + statusPadPx;
   // 按当前动作的包围盒收缩到画布内，避免窗口偏小时被裁。
   const bodyPx = fitBodyToCanvas(
     entry,
@@ -631,6 +791,9 @@ function playClickSound(): void {
   if (!settings.value.pet.clickSound) return;
   try {
     audioCtx = audioCtx ?? new AudioContext();
+    // 工作结束的提示音是自动触发的，没有用户手势；AudioContext 可能仍是
+    // suspended，直接 start 会静默无声。能 resume 就 resume，不能就等下次手势。
+    if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
     const now = audioCtx.currentTime;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
@@ -811,8 +974,20 @@ function parse(raw: OverlayMessage): Record<string, unknown> {
   return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 }
 
+/** 两个开关都开着才显示工作状态文字。 */
+const showWorkStatus = computed(
+  () => settings.value.workStatusEnabled && settings.value.workStatus.textEnabled
+);
+
 function applySettings(raw: unknown): void {
   settings.value = normalizeSettings(raw);
+  // 记下「已经拿到真实配置」，pullSettings 的轮询据此结束。
+  pulledSignature = JSON.stringify(settings.value);
+  // 开关关掉或跟随运行状态被关闭时，旧文字不应该继续挂着。
+  // 但预览期间例外：使用者在调位置，正要看着它，不能因为开关状态把它抹掉。
+  if (!showWorkStatus.value && previewPos.value === null) workStatusText.value = '';
+  // 字号变了会影响是否溢出，重新量一次。
+  scheduleWorkStatusMeasure();
   void aicode.overlay
     .setVisibilityPolicy(settings.value.pet.alwaysOnTop ? 'always' : 'foreground')
     .catch(() => {});
@@ -821,6 +996,125 @@ function applySettings(raw: unknown): void {
   // 一旦漏掉这次调整，画面就会一直按旧窗口渲染。
   layout();
   reportDiag('设置已应用');
+}
+
+/**
+ * 渲染进程推来的工作状态文字。
+ *
+ * `finished` 表示这一轮工作结束：除了显示文字，还要在点击音效打开时
+ * 敲一下提示音——使用者往往不在看屏幕，声音是提醒。
+ */
+function applyWorkStatus(message: Record<string, unknown>): void {
+  const text = typeof message.text === 'string' ? message.text : '';
+  workStatusText.value = showWorkStatus.value ? text : '';
+  scheduleWorkStatusMeasure();
+  if (message.finished === true && settings.value.pet.clickSound) {
+    playClickSound();
+  }
+}
+
+/**
+ * 设置页拖滑块时的实时预览。
+ *
+ * 只看数字看不出文字落在角色哪里，把临时位置/字号推过来直接渲染，
+ * 使用者能一边拖一边看。没有真实任务在跑时用一句示意文字占位。
+ */
+function applyWorkStatusPreview(message: Record<string, unknown>): void {
+  const pos = Number(message.textPosition);
+  const size = Number(message.textSize);
+  const outline = Number(message.outline);
+  const shadow = Number(message.shadow);
+  if (Number.isFinite(pos)) previewPos.value = pos;
+  if (Number.isFinite(size)) previewSize.value = size;
+  if (Number.isFinite(outline)) previewOutline.value = outline;
+  if (Number.isFinite(shadow)) previewShadow.value = shadow;
+  const sample = typeof message.sample === 'string' ? message.sample : '';
+  previewSample.value = sample || '工作状态示例';
+  armPreviewTimeout();
+  scheduleWorkStatusMeasure();
+}
+
+/**
+ * 预览兜底超时。
+ *
+ * 预览结束原本完全依赖 `previewEnd` 消息；只要那条消息没送到（页面被回收、
+ * 通道重启、页面切走时定时器被清），示例文字就会一直挂在浮层上。
+ * 这里自己计时：超过 watchdog 没再收到预览请求，就自动退出预览。
+ */
+const PREVIEW_WATCHDOG_MS = 12_000;
+let previewWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+function armPreviewTimeout(): void {
+  if (previewWatchdog) clearTimeout(previewWatchdog);
+  previewWatchdog = setTimeout(() => {
+    previewWatchdog = null;
+    endWorkStatusPreview();
+  }, PREVIEW_WATCHDOG_MS);
+}
+
+function endWorkStatusPreview(): void {
+  if (previewWatchdog) {
+    clearTimeout(previewWatchdog);
+    previewWatchdog = null;
+  }
+  previewPos.value = null;
+  previewSize.value = null;
+  previewOutline.value = null;
+  previewShadow.value = null;
+  previewSample.value = '';
+  scheduleWorkStatusMeasure();
+}
+
+/**
+ * 量一下文字是否比容器宽，决定要不要滚动。
+ *
+ * 必须在未滚动状态下量：滚动会把内层改成 `width: max-content`，
+ * 那时再量永远“没溢出”，一旦开了就再也关不掉。
+ * 因此先清掉滚动类，量完再根据结果决定是否加回。
+ */
+function scheduleWorkStatusMeasure(): void {
+  void nextTick(() => {
+    const el = workStatusEl.value;
+    if (!el) {
+      workStatusScrolling.value = false;
+      workStatusViewport.value = 0;
+      return;
+    }
+    const inner = el.firstElementChild as HTMLElement | null;
+    if (!inner) {
+      workStatusScrolling.value = false;
+      return;
+    }
+    // clientWidth 含左右 padding，文字实际可用的宽度要扣掉它。
+    const style = window.getComputedStyle(el);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const available = Math.max(1, el.clientWidth - padX);
+    workStatusViewport.value = available;
+    if (workStatusScrolling.value) {
+      // 先退回普通排版，下一帧再量，否则读到的是滚动布局。
+      workStatusScrolling.value = false;
+      void nextTick(() => finalizeMeasure(inner, available));
+      return;
+    }
+    finalizeMeasure(inner, available);
+  });
+}
+
+function finalizeMeasure(inner: HTMLElement, available: number): void {
+  /*
+   * 整块字被 `scale()` 缩小过，测出来的是「视觉宽度」，而容器宽度是未缩放的像素。
+   * 两者量纲不同，直接比较会让大字号明明溢出却不滚动、小字号明明不溢出却滚动。
+   * 把容器宽度换算到同一坐标系（布局像素）再比。
+   */
+  const scale = workStatusSize.value / WORK_STATUS_BASE_FONT;
+  const availableLayout = scale > 0 ? available / scale : available;
+  const range = document.createRange();
+  range.selectNodeContents(inner);
+  // 同样换回布局坐标：getBoundingClientRect 给的是缩放后的视觉宽度。
+  const neededVisual = range.getBoundingClientRect().width;
+  range.detach();
+  const neededLayout = scale > 0 ? neededVisual / scale : neededVisual;
+  workStatusScrolling.value = availableLayout > 0 && neededLayout > availableLayout + 1;
 }
 
 function applyState(raw: Record<string, unknown>): void {
@@ -869,6 +1163,15 @@ function onMessage(raw: OverlayMessage): void {
       if (message.state && typeof message.state === 'object') {
         applyState(message.state as Record<string, unknown>);
       }
+      break;
+    case 'pet.workstatus':
+      applyWorkStatus(message);
+      break;
+    case 'pet.workstatus.preview':
+      applyWorkStatusPreview(message);
+      break;
+    case 'pet.workstatus.previewEnd':
+      endWorkStatusPreview();
       break;
     case 'pet.speech':
       playSpeech((message.audio as SpeechAudio) ?? null);
@@ -1045,26 +1348,23 @@ async function boot(): Promise<void> {
 
   await syncOverlayGeometry();
 
-  // 先把拖拽素材解析好并交给引擎缓存，再继续启动。
-  // 这个必须 await：否则用户刚进来就长按/拖动时，素材还在加载，
-  // 表现为「按住了但没被拎起来」。
-  await primeDragClip();
-  void warmUp();
-
   dispatch({ type: 'ready' });
   startFrameLoop();
   window.addEventListener('resize', mountCanvas);
 
-  // 公告板：让进程知道页面准备好了。
+  // 先报到、再加载素材。
+  // 窗口尺寸由进程推送的设置直接决定，与素材无关；
+  // 原先把 pet.ready / 主动拉设置放在拖拽素材预载之后，
+  // 等于让尺寸校正白等一次素材解码，表现为「更新后过一会儿才变回正常大小」。
   void aicode.overlay.postMessage({ type: 'pet.ready' }).catch(() => {});
+  void pullSettings();
+
+  // 预载拖拽素材保手感，但不再阻塞上报。
+  // 若用户此时就按下，ensureDragClip / 按需加载仍会触发，只是第一下可能略有延迟。
+  void primeDragClip();
+  void warmUp();
 
   reportDiag('boot 完成');
-
-  // 主动拉一次设置并校正窗口，不依赖进程推送。
-  // 更新插件后 overlayId 可能失配，`pet.ready` 会因 id 对不上被丢弃，
-  // 页面就永远收不到设置、也不会触发 layout，窗口一直是旧的（裁剪）。
-  // 窗口尺寸错了是用户直接可见的问题，值得走一条不依赖消息通道的退路。
-  void pullSettings();
 }
 
 /**
@@ -1072,19 +1372,6 @@ async function boot(): Promise<void> {
  *
  * 走 `ui.settings.get`（宿主 RPC），不经过 overlay 消息通道，
  * 因此不受 overlayId 失配影响。
- */
-/**
- * 主动拉取设置，失败则持续重试。
- *
- * 插件更新后进程可能还没读完配置文件：`ui.settings.get` 返回的仍是默认值
- * （size=200）。此时页面若照单全收并按 200 建窗口、画角色，
- * 就会「更新后尺寸明显不对」，必须重启插件或进一次配置页才好。
- *
- * 因此这里不是拉一次就完，而是**比对到与上次不同值为止**：
- * 进程稍后读到真实配置时，页面会再拿一次并纠正。
- */
-let pulledSignature = '';
-
 /**
  * 把关键时刻的真实数值回报给进程，由进程写入应用日志。
  *
@@ -1112,27 +1399,25 @@ function reportDiag(tag: string): void {
     .catch(() => {});
 }
 
+/**
+ * 请进程重推一次设置。
+ *
+ * 浮层页面的桥只有 `overlay.*`，没有 `aicode.invoke`，所以此前这里
+ * 调 `ui.settings.get` 每次都是 `METHOD_UNKNOWN`，被 catch 吞掉——
+ * 「页面自拉配置」从来没有真正生效过。改走 `overlay.postMessage`，
+ * 由进程在收到 `pet.hello` 后回推 `pet.settings`。
+ *
+ * 仍然要等：插件更新后进程刚启动，配置可能还没读完，此时回推的是默认值；
+ * 进程侧在未就绪时会直接跳过，页面下一轮会再问。
+ */
 async function pullSettings(): Promise<void> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
-      const result = await aicode.invoke<{ settings?: unknown; ready?: boolean }>('ui.settings.get');
-      // 只有进程确认「配置已真正读取」才采用。
-      // 更新后进程可能还没读完配置文件，此时返回的是默认值（size=200），
-      // 照此建窗口会让角色显得很小；必须等 ready 为真。
-      if (result?.ready === true && result.settings) {
-        const signature = JSON.stringify(result.settings);
-        if (signature !== pulledSignature) {
-          pulledSignature = signature;
-          applySettings(result.settings);
-          // 拿到真实配置后不必再轮询。
-          return;
-        }
-        // 与上次一致：说明已经不是默认值，可以停了。
-        return;
-      }
+      await aicode.overlay.postMessage({ type: 'pet.hello' });
     } catch {
       // 单次失败继续重试。
     }
+    if (pulledSignature) return;
     // 间隔递增，累计约 4 秒。
     await new Promise((resolve) => window.setTimeout(resolve, 200 + attempt * 100));
   }
@@ -1263,6 +1548,134 @@ button {
 .bubble-text.scrolling {
   text-overflow: clip;
   will-change: transform;
+}
+
+.work-status {
+  position: absolute;
+  left: 50%;
+  /*
+   * 不夹取：位置本身已允许 -30%–130%，窗口也为文字留了上下留白，
+   * 再夹一次会把超出窗口的位置重新按回角色身上。
+   */
+  top: var(--work-status-top, 88%);
+  transform: translate(-50%, -50%);
+  /*
+   * 宽度必须固定：外层是绝对定位，宽度由内容决定，
+   * 那样 clientWidth 永远等于 scrollWidth，溢出检测会完全失效。
+   */
+  width: 92%;
+  /*
+   * 用 flex 居中而不靠 margin: 0 auto。
+   * 内层是按 20px 排字再 scale 缩小的，布局宽度远大于视觉宽度；
+   * 靠 auto 外边距时居中发生在**布局宽度**上，缩放后视觉中心会偏左（实测偏 30px）。
+   * flex 会把缩放后的盒子居中，实测中点与容器中点一致。
+   */
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  /* 只裁横向：纵向裁切会切掉字的上半/下半（基准字号 20px 高于行高）。 */
+  overflow-x: hidden;
+  overflow-y: visible;
+  /*
+   * 两侧留内边距：矢量描边和 paint-order 都会让描边向外扩张，
+   * 紧贴容器边缘时最左/最右那笔的描边会被 overflow-x 裁掉。
+   * 6px 覆盖最大描边（字号 5 时 CSS 值约 3.6px）。
+   */
+  padding: 0 6px;
+  box-sizing: border-box;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* 文字区域的常驻虚线框：开关打开就一直显示，框住文字本身的占位。 */
+.work-status.outline .work-status-inner {
+  outline: 1px dashed rgba(74, 91, 214, 0.7);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/*
+ * 不画背景板：深色底在透明悬浮窗上很抢眼，也会盖住角色。
+ *
+ * 可读性由两层阴影叠出来，强度分开控制：
+ * - 描边（--work-status-outline）：四向阴影把字从背景里“抠”出来，
+ *   强度 0 时完全去掉，字就只剩白字。
+ * - 投影（--work-status-shadow）：向下的柔化投影，作用是让字在
+ *   浅色壁纸上也有凹下去的一层，不参与描边的“重”感。
+ */
+.work-status-inner {
+  /* 贴合内容宽度：短文字不在 92% 宽的外层里占满整行，
+     虚线框才能框住文字本身。溢出时由 scrolling 覆盖为 max-content。 */
+  display: block;
+  width: fit-content;
+  /* 居中由外层的 flex 负责，这里不再用 auto 外边距（会在布局宽度上居中）。 */
+  /*
+   * 字号必须写成固定的基准值，实际大小靠 scale 变换。
+   * Android WebView 有最小字号（实测 8px）：直接写 font-size: 5px 仍按 8px 渲染，
+   * 于是 5–8 档位看起来完全不变。放大基准字号就不会碰到那个下限。
+   */
+  font-size: 20px;
+  transform: scale(var(--work-status-scale, 0.55));
+  transform-origin: center center;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--work-status-color, #fff);
+  text-align: center;
+  /*
+   * 描边用矢量描边（-webkit-text-stroke），不用四向 text-shadow。
+   *
+   * 四向阴影在基准字号 20px 下要把偏移放大 4–5 倍才能抵消缩放，
+   * 但阴影模糊只有 1px，放大后的偏移就成了硬边——缩回原尺寸后就是锯齿和毛边，
+   * 强度越高越明显。矢量描边跟着字形轮廓走，由渲染器抗锯齿，粗细变大也不会毛。
+   *
+   * `paint-order: stroke fill` 是关键：默认顺序是 fill stroke，描边画在填充**之上**，
+   * 且 stroke 向字形内外各占一半，于是黑色从边缘向内吃掉白色，
+   * 强度越高字越细、看上去像在调文字粗细甚至变透明。
+   * 改成先画 stroke 再画 fill，描边只留在字形外侧。
+   */
+  -webkit-text-stroke-width: var(--work-status-outline-w, 0px);
+  -webkit-text-stroke-color: var(--work-status-outline-c, rgba(255, 255, 255, 0.92));
+  paint-order: stroke fill;
+  /*
+   * 投影单独用 text-shadow：它是向内/向下扩散的柔化暗影，
+   * 与描边职责不同，并且靠模糊打出层次，不会形生硬边。
+   */
+  text-shadow:
+    0 calc(var(--work-status-shadow-y, 2px))
+      calc(var(--work-status-shadow-r, 6px))
+      rgba(0, 0, 0, calc(0.9 * var(--work-status-shadow-blur, 0.4)));
+}
+
+/*
+ * 超长文字滚动：来回平移，比截断好读。
+ * 终点为 `-100% + 可视宽度`：-100% 相对内层自身宽度，
+ * 正好让文字尾部停在容器右缘。
+ */
+.work-status-inner.scrolling {
+  /* 滚动时必须按内容宽度排，否则被外层夹住无法平移。 */
+  width: max-content;
+  animation: work-status-marquee 9s linear infinite alternate;
+  padding-right: 12px;
+}
+
+@keyframes work-status-marquee {
+  /*
+   * 缩放必须写进关键帧：animation 里的 transform 会整体覆盖元素上的 scale，
+   * 而位移量是未缩放的布局坐标，需要乘回缩放比才能对上视觉宽度。
+   */
+  from {
+    transform: scale(var(--work-status-scale, 0.55)) translateX(0);
+  }
+  to {
+    transform: scale(var(--work-status-scale, 0.55))
+      translateX(calc((-100% + var(--work-status-viewport, 100px)) / var(--work-status-scale, 0.55)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-status-inner.scrolling {
+    animation: none;
+  }
 }
 
 .notice {

@@ -381,6 +381,100 @@
   color: var(--aicode-error, #c62828);
 }
 
+/* 收起/展开次级配置，避免长表单把重要项推下去。 */
+.sp-toggle {
+  margin-top: 6px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--aicode-primary, #4a5bd6);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.sp-texts {
+  margin-top: 2px;
+}
+
+.sp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.sp-row-label {
+  flex: 0 0 auto;
+  min-width: 72px;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+
+.sp-row .sp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 语音来源等多选一：带说明的卡片，比原生下拉看得清区别。 */
+.sp-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.sp-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sp-choice.active {
+  border-color: var(--aicode-primary, #4a5bd6);
+  background: rgba(74, 91, 214, 0.08);
+}
+
+.sp-choice-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.sp-choice-sub {
+  font-size: 0.72rem;
+  opacity: 0.6;
+  line-height: 1.4;
+}
+
+/* 配置缺项的提醒：需要被看见但不能看着像报错。 */
+.sp-warn {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 3px solid var(--aicode-primary, #4a5bd6);
+  background: rgba(74, 91, 214, 0.1);
+  font-size: 0.78rem;
+  line-height: 1.6;
+}
+
+.sp-link {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aicode-primary, #4a5bd6);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .sp-code {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 0.78rem;
@@ -426,4 +520,20 @@
   .sp-bar > i {
     transition: none;
   }
+}
+
+/* 颜色选择：限宽，避免安卓原生色盘拉满整行。 */
+.sp-color {
+  width: 48px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.sp-color-value {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  font-family: ui-monospace, Menlo, monospace;
 }

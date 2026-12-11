@@ -18,6 +18,11 @@
       >{{ item.label }}</button>
     </div>
 
+    <p v-if="voiceMissingHint" class="sp-warn">
+      {{ voiceMissingHint }}
+      <button class="sp-link" @click="tab = 'voice'">去配置语音</button>
+    </p>
+
     <div class="sp-grid">
       <div class="sp-card">
         <span class="sp-k">动作</span>
@@ -42,7 +47,14 @@
       @save-area="saveArea"
     />
 
-    <TabBehavior v-else-if="tab === 'behavior'" :settings="settings" @save="save" />
+    <TabBehavior
+      v-else-if="tab === 'behavior'"
+      :settings="settings"
+      @save="save"
+      @preview-work-status="previewWorkStatus"
+      @settle-preview="settleWorkStatusPreview"
+      @end-preview="endWorkStatusPreview"
+    />
 
     <TabVoice
       v-else-if="tab === 'voice'"
@@ -110,16 +122,17 @@
  * 只负责：页签切换、加载一次全量状态、把保存/下载等动作转给进程。
  * 各页签拆成独立组件（ui/tab-*.vue），互不影响，也避免单个文件膨胀到难以维护。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
   MOOD_DEFAULT,
   normalizeSettings,
+  voiceOutputReady,
   type PetSettings
 } from '../core/settings';
 import TabLook from './ui/tab-look.vue';
-import TabBehavior from './ui/tab-behavior.vue';
+import TabBehavior, { type WorkStatusPreview } from './ui/tab-behavior.vue';
 import TabVoice, { type ProviderOption, type TtsDraft } from './ui/tab-voice.vue';
 import TabAssets, { type AnimationGroup, type AssetProgress, type AnimationRow } from './ui/tab-assets.vue';
 
@@ -183,12 +196,16 @@ const ttsDraft = ref<TtsDraft>({
   model: '',
   voice: '',
   hasKey: false,
-  speed: 1
+  speed: 1,
+  mcpTool: '',
+  mcpVoice: ''
 });
-const ttsProviderOptions: ProviderOption[] = [
-  { label: '不启用', value: 'none' },
-  { label: 'OpenAI 兼容', value: 'openai' },
-  { label: 'Gemini', value: 'gemini' }
+const ttsProviderOptions: Array<ProviderOption & { hint: string }> = [
+  { label: '不启用', value: 'none', hint: '只做动作，不说话' },
+  { label: 'OpenAI 兼容', value: 'openai', hint: '官方接口地址，用官方 Key' },
+  { label: 'Gemini', value: 'gemini', hint: 'Google 的语音合成' },
+  { label: '自定义服务', value: 'custom', hint: '自建或其他兼容站点，地址与 Key 自己填' },
+  { label: 'MCP 语音工具', value: 'mcp', hint: '调用已连接的 MCP 工具合成' }
 ];
 
 const assetSources = [
@@ -245,7 +262,20 @@ const statusKind = computed(() => {
 
 const subtitle = computed(() => (version.value ? `v${version.value}` : '外观、行为、台词与角色'));
 
-const ttsReady = computed(() => ttsHasKey.value && settings.value.voice.tts.provider !== 'none');
+const ttsReady = computed(() => voiceOutputReady(settings.value));
+
+/**
+ * 台词与碎碎念都没有文字气泡可用了，语音是唯一出口。
+ *
+ * 这里的提示跟着它俩走：只要某项开着而语音没配，就明确告诉使用者
+ * 「开了也不会说话」，否则他们会以为功能坏了。
+ */
+const voiceMissingHint = computed(() => {
+  if (voiceOutputReady(settings.value)) return '';
+  const wantsVoice = settings.value.voice.mode === 'auto' || settings.value.behavior.idleWhisper;
+  if (!wantsVoice) return '';
+  return '已开启依赖台词的选项（模型台词 / 碎碎念），但还没配置语音。桌宠没有文字气泡，这些内容不会显出来。';
+});
 
 const providerOptions = computed<ProviderOption[]>(() => [
   { label: '自动选择', value: '' },
@@ -369,6 +399,71 @@ async function saveArea(): Promise<void> {
   await save();
 }
 
+/**
+ * 工作状态文字的实时预览。
+ *
+ * 拖滑块时连续触发，每帧都调会把通道塞满；这里只保留最新一个值，
+ * 16ms 内的后续调用直接覆盖。预览不落盘，也不改进程内存里的设置。
+ */
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPreview: WorkStatusPreview | null = null;
+
+function previewWorkStatus(payload: WorkStatusPreview): void {
+  pendingPreview = payload;
+  if (previewTimer) return;
+  previewTimer = setTimeout(() => {
+    previewTimer = null;
+    const next = pendingPreview;
+    pendingPreview = null;
+    if (!next) return;
+    void aicode
+      .invoke('ui.workstatus.preview', { ...next })
+      .catch(() => {
+        // 浮层未打开时预览不可用，不影响保存。
+      });
+  }, 16);
+}
+
+function endWorkStatusPreview(): void {
+  pendingPreview = null;
+  if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+  if (previewLingerTimer) {
+    clearTimeout(previewLingerTimer);
+    previewLingerTimer = null;
+  }
+  void aicode.invoke('ui.workstatus.previewEnd').catch(() => {});
+}
+
+/**
+ * 松手后的收尾：**不要**立刻关掉预览。
+ *
+ * 拖动结束的一瞬就抹掉文字，人来不及看清自己刚调到了哪，
+ * 尤其滑块只在 0–130 之间挪几个点时更难确认。
+ * 这里只保存，预览保留几秒再自动关闭；切页或离开页面时立即关闭。
+ */
+function settleWorkStatusPreview(): void {
+  // 清掉还未发出的预览：否则保存后它会把预览状态重新点亮，
+  // 表现为“松手很久了示例还在”。
+  pendingPreview = null;
+  if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+  void aicode.invoke('ui.settings.save', { settings: settings.value }).catch(() => {});
+  if (previewLingerTimer) clearTimeout(previewLingerTimer);
+  previewLingerTimer = setTimeout(() => {
+    previewLingerTimer = null;
+    endWorkStatusPreview();
+  }, PREVIEW_LINGER_MS);
+}
+
+/** 松手后预览保留的时长。 */
+const PREVIEW_LINGER_MS = 4000;
+let previewLingerTimer: ReturnType<typeof setTimeout> | null = null;
+
 function toggleVoice(enabled: boolean): void {
   settings.value.voice = { ...settings.value.voice, mode: enabled ? 'auto' : 'canned' };
   void save();
@@ -417,7 +512,9 @@ async function saveTts(): Promise<void> {
         model: ttsDraft.value.model.trim(),
         voice: ttsDraft.value.voice.trim(),
         hasKey: ttsHasKey.value,
-        speed: ttsDraft.value.speed
+        speed: ttsDraft.value.speed,
+        mcpTool: ttsDraft.value.mcpTool.trim(),
+        mcpVoice: ttsDraft.value.mcpVoice.trim()
       }
     };
     await save();
@@ -569,6 +666,11 @@ async function reset(): Promise<void> {
 
 onMounted(() => {
   void load();
+});
+
+// 页面关闭时立刻收回预览：常驻示例会把浮层一直占着。
+onBeforeUnmount(() => {
+  endWorkStatusPreview();
 });
 </script>
 
