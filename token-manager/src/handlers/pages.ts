@@ -70,8 +70,10 @@ async function gitVerify(args: PluginArgs) {
 
 // ── 加密密钥库（逻辑在 secrets.ts，与 AI 工具共用） ─────
 
-async function secretList() {
-  return { keys: await listSecrets(true) };
+async function secretList(args: PluginArgs) {
+  // 默认只给掩码；页面点「显示密钥」时才传 reveal=true
+  const reveal = args.reveal === true || args.reveal === 'true';
+  return { keys: await listSecrets(reveal) };
 }
 
 async function secretSave(args: PluginArgs) {

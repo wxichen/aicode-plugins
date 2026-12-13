@@ -1,7 +1,14 @@
 {
   "type": "object",
   "properties": {
-    "index": { "type": "integer", "minimum": 0, "description": "要删除的凭据序号，来自 list 返回的 index。" }
-  },
-  "required": ["index"]
+    "id": {
+      "type": "string",
+      "description": "要删除的凭据 id，来自 list 返回的 git[].id，形如 https://username@host。推荐用它，index 会随列表变化。"
+    },
+    "index": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "要删除的凭据序号，来自 list 返回的 git[].index。仅在无法确定 id 时使用。"
+    }
+  }
 }

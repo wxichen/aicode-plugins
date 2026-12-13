@@ -6,12 +6,12 @@
     "default": "Token Manager",
     "zh-CN": "令牌管理"
   },
-  "version": "1.2.0",
+  "version": "1.2.3",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
-    "default": "One place to inspect and maintain the credentials AiCode and your projects rely on: Git credentials (masked list, reveal, verify, replace, add, delete), a Keystore-encrypted key store of your own, MCP server request headers, and a read-only view of which model providers have a key configured.",
-    "zh-CN": "集中查看与维护 AiCode 和你项目用到的各类凭据：Git 凭据（脱敏列表、显隐、校验、替换、新增、删除）、插件自己的 Keystore 加密密钥库、MCP 服务器的请求头，以及模型供应商中哪些已配置 Key 的只读状态。"
+    "default": "One place to inspect and maintain the credentials AiCode and your projects rely on: Git credentials (masked list with stable ids and token type, reveal, verify, replace, add, delete), a Keystore-encrypted key store of your own, and MCP server request headers.",
+    "zh-CN": "集中查看与维护 AiCode 和你项目用到的各类凭据：Git 凭据（带稳定 id 与 token 类型前缀的脱敏列表、显隐、校验、替换、新增、删除）、插件自己的 Keystore 加密密钥库，以及 MCP 服务器的请求头。"
   },
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -43,8 +43,8 @@
           "zh-CN": "列出凭据"
         },
         "description": {
-          "default": "List Git credentials and MCP request headers with secrets masked. Pass reveal=true only when the user explicitly asks to see a secret.",
-          "zh-CN": "列出 Git 凭据与 MCP 请求头，密钥默认打码。只有用户明确要求查看时才传 reveal=true。"
+          "default": "List every Git credential, keystore entry and MCP header, masked by default. Each Git credential carries a stable id (https://user@host) and tokenType (ghp_/ghu_ prefix). Use id and tokenType to tell apart multiple credentials on the same host; never assume two are identical because their masks look similar. Masks are always 24 asterisks plus the last 4 characters, so length is not the real length. Pass reveal=true only when the user explicitly asks for plaintext.",
+          "zh-CN": "列出全部 Git 凭据、密钥库条目与 MCP 请求头，默认只给掩码。返回的每条 Git 凭据都带稳定 id（形如 https://用户名@主机）和 tokenType（ghp_/ghu_ 等前缀），同主机的多条凭据请用 id 与 tokenType 区分，不要因为掩码看起来相近就判断为同一条。掩码固定为 24 个星号加末 4 位，长度不代表真实长度。只有用户明确要求查看明文时才传 reveal=true。"
         },
         "inputSchema": "schemas/list.input.json",
         "handler": "tools.list"
@@ -56,8 +56,8 @@
           "zh-CN": "保存 Git 凭据"
         },
         "description": {
-          "default": "Create or replace a Git credential (host + token). Same host and username replaces the token; no duplicate entry is created.",
-          "zh-CN": "新增或替换一条 Git 凭据（主机 + 令牌）。同主机同用户名会替换口令，不会重复新增。"
+          "default": "Add or replace a Git credential (host + token). Same host and username replaces the existing password. Returns the full git list with ids and masks; never echoes plaintext.",
+          "zh-CN": "新增或替换一条 Git 凭据（主机 + 令牌）。同主机同用户名会替换口令，不会重复新增。返回完整的 git 列表，含 id 与掩码，不回显明文。"
         },
         "inputSchema": "schemas/gitSave.input.json",
         "handler": "tools.gitSave"
@@ -69,8 +69,8 @@
           "zh-CN": "删除 Git 凭据"
         },
         "description": {
-          "default": "Delete a Git credential by its index from the list tool. Destructive: confirm the host with the user first.",
-          "zh-CN": "按列表返回的序号删除一条 Git 凭据。这是破坏性操作：先向用户确认主机再删。"
+          "default": "Delete a Git credential. Prefer id from list (git[].id); use index only when the id is unknown. Destructive: confirm host and username with the user first.",
+          "zh-CN": "删除一条 Git 凭据。优先传 id（来自 list 的 git[].id），只有在无法确定 id 时才用 index。这是破坏性操作：先向用户确认主机与用户名再删。"
         },
         "inputSchema": "schemas/gitRemove.input.json",
         "handler": "tools.gitRemove"
@@ -108,8 +108,8 @@
           "zh-CN": "保存密钥"
         },
         "description": {
-          "default": "Store a secret in the plugin's Keystore-encrypted key store. Same key overwrites. The value is never echoed back in plain text.",
-          "zh-CN": "把一条密钥存入插件自己的 Keystore 加密密钥库，同名覆盖。写入后不会回显明文。"
+          "default": "Store a secret in the plugin Keystore, overwriting the same key. Key allows letters, digits, dot, underscore and hyphen only. Only a mask is echoed back.",
+          "zh-CN": "把一条密钥存入插件自己的 Keystore 加密密钥库，同名覆盖。键名只允许字母、数字、点、下划线与连字符。写入后只回显掩码。"
         },
         "inputSchema": "schemas/secretSave.input.json",
         "handler": "tools.secretSave"

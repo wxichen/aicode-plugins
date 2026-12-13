@@ -10,7 +10,8 @@ import {
   readCredentials,
   upsertCredential,
   deleteCredential,
-  maskSecret
+  deleteCredentialById,
+  toView
 } from './git';
 import { aicodeRoot } from './paths';
 import { listServers, setHeader, clearHeaders } from './mcp';
@@ -38,14 +39,12 @@ function scopeOf(value: unknown): 'global' | 'project' {
 async function list(args: PluginArgs) {
   const reveal = truthy(args.reveal);
   const root = aicodeRoot();
-  const git = readCredentials(root).map((entry, index) => ({
-    index,
-    host: entry.host,
-    scheme: entry.scheme,
-    username: entry.username,
-    // 只有显式 reveal 才给明文，否则永远是掩码。
-    value: reveal ? entry.password : maskSecret(entry.password)
-  }));
+  // 统一用 toView：带稳定 id 与 token 类型，AI 不会把同主机的两条看成一模一样
+  const git = readCredentials(root).map((entry, index) =>
+    reveal
+      ? { ...toView(entry, index), value: entry.password }
+      : toView(entry, index)
+  );
   // 密钥库：默认只返回掩码，reveal 时才给明文
   const secrets = await listSecrets(reveal);
 
@@ -62,7 +61,13 @@ async function list(args: PluginArgs) {
         }))
       }))
     : [];
-  return { git, secrets, mcp };
+  return {
+    // 明确告诉调用方每条用 id 区分，不要用「看起来一样」来判断
+    hint: '同主机的多条凭据用 id 区分；masked 只保留末 4 位，长度固定不代表 token 相同或不同',
+    git,
+    secrets,
+    mcp
+  };
 }
 
 /** 写入或替换一条 Git 凭据。 */
@@ -79,16 +84,20 @@ async function saveGit(args: PluginArgs) {
   });
   return {
     saved: { host: host.toLowerCase(), username: text(args.username) },
-    // 回给 AI 的只有掩码，不回显刚写入的明文
-    git: entries.map((item) => ({ host: item.host, username: item.username, value: item.masked }))
+    // 与其它工具统一：都用 git 数组，带着稳定 id 与掩码，不回显明文
+    git: entries
   };
 }
 
 async function removeGit(args: PluginArgs) {
+  const root = aicodeRoot();
+  const id = text(args.id);
+  if (id) {
+    return { git: deleteCredentialById(root, id) };
+  }
   const index = Number(args.index);
-  if (!Number.isInteger(index) || index < 0) throw new Error('index 需为非负整数');
-  const entries = deleteCredential(aicodeRoot(), index);
-  return { git: entries.map((item) => ({ host: item.host, username: item.username, value: item.masked })) };
+  if (!Number.isInteger(index) || index < 0) throw new Error('需要提供 id（推荐）或非负整数 index');
+  return { git: deleteCredential(root, index) };
 }
 
 /** 设置或删除某个 MCP 服务器的请求头。 */

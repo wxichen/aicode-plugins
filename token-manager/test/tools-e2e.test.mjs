@@ -17,9 +17,22 @@ const child = spawn(process.execPath, [path.resolve('dist/main.js')], {
 });
 const rl = createInterface({ input: child.stdout });
 let seq = 0; const pend = new Map();
+// 插件会先向宿主发 host.secrets.* 请求，本地无宿主，这里用内存表充当应答器
+const secretStore = new Map();
 rl.on('line', (l) => {
   if (!l.trim()) return;
-  const m = JSON.parse(l); const w = pend.get(m.id); if (!w) return; pend.delete(m.id);
+  const m = JSON.parse(l);
+  if (m.method && m.id !== undefined && String(m.id).startsWith('host-')) {
+    let result;
+    if (m.method === 'host.secrets.list') result = { keys: [...secretStore.keys()] };
+    else if (m.method === 'host.secrets.get') result = { value: secretStore.get(m.params.key) ?? '' };
+    else if (m.method === 'host.secrets.set') { secretStore.set(m.params.key, m.params.value); result = { ok: true }; }
+    else if (m.method === 'host.secrets.delete') { secretStore.delete(m.params.key); result = { ok: true }; }
+    else result = { ok: true };
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\n');
+    return;
+  }
+  const w = pend.get(m.id); if (!w) return; pend.delete(m.id);
   m.error ? w.reject(new Error(m.error.code + ': ' + m.error.message)) : w.resolve(m.result);
 });
 const call = (handler, args) => new Promise((res, rej) => {
@@ -38,7 +51,9 @@ try {
   assert.equal(r.git.length, 1);
   assert.equal(r.git[0].host, 'github.com');
   assert.ok(!JSON.stringify(r).includes('ghp_secret_value_123'), '默认列表不得含明文');
-  assert.ok(r.git[0].value.endsWith('_123') || r.git[0].value.includes('*'), '应返回掩码');
+  assert.equal(r.git[0].masked, '************************_123', '掩码固定 24 星 + 末 4 位');
+  assert.equal(r.git[0].id, 'https://u@github.com', '应给出稳定 id');
+  assert.equal(r.git[0].tokenType, 'ghp_', '应识别 token 类型前缀');
 
   // 显式 reveal 才给明文
   r = await call('tools.list', { reveal: true });

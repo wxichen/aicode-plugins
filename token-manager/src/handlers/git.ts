@@ -17,6 +17,7 @@ import {
   writeFileSync
 } from 'node:fs';
 import path from 'node:path';
+import { maskSecret } from './secrets';
 
 export interface CredentialEntry {
   /** 协议，https 或 http。 */
@@ -119,30 +120,50 @@ function writeCredentials(aicodeRoot: string, entries: CredentialEntry[]): void 
 }
 
 export interface CredentialView {
+  /** 稳定标识：`scheme://username@host`，跨次调用不变，用它区分同主机的多条凭据。 */
+  id: string;
   index: number;
   scheme: string;
   host: string;
   username: string;
-  /** 口令掩码：仅保留末 4 位，其余替换为 *。 */
+  /** 口令掩码：固定 24 个 * 加末 4 位，不透出真实长度。 */
   masked: string;
-  /** 口令长度，用于判断是否为空。 */
-  length: number;
+  /** 可识别的 token 类型前缀，如 ghu_、ghp_、glpat-；无法识别时为空串。 */
+  tokenType: string;
 }
 
-export function maskSecret(value: string): string {
-  if (!value) return '';
-  if (value.length <= 4) return '*'.repeat(value.length);
-  return '*'.repeat(Math.min(value.length - 4, 24)) + value.slice(-4);
+/** 常见平台 token 前缀，用来在列表里快速区分凭据来源与权限级别。 */
+const TOKEN_PREFIXES = [
+  'ghp_',
+  'gho_',
+  'ghu_',
+  'ghs_',
+  'ghr_',
+  'github_pat_',
+  'glpat-',
+  'xoxb-',
+  'xoxp-',
+  'sk-'
+];
+
+export function tokenTypeOf(value: string): string {
+  return TOKEN_PREFIXES.find((prefix) => value.startsWith(prefix)) ?? '';
+}
+
+/** 凭据的稳定标识，用于在多次 list 之间引用同一条记录。 */
+export function credentialId(entry: Pick<CredentialEntry, 'scheme' | 'host' | 'username'>): string {
+  return `${entry.scheme}://${entry.username}@${entry.host}`;
 }
 
 export function toView(entry: CredentialEntry, index: number): CredentialView {
   return {
+    id: credentialId(entry),
     index,
     scheme: entry.scheme,
     host: entry.host,
     username: entry.username,
     masked: maskSecret(entry.password),
-    length: entry.password.length
+    tokenType: tokenTypeOf(entry.password)
   };
 }
 
@@ -170,10 +191,21 @@ export function upsertCredential(
 
 export function deleteCredential(aicodeRoot: string, index: number): CredentialView[] {
   const entries = readCredentials(aicodeRoot);
-  if (index < 0 || index >= entries.length) throw new Error('凭据不存在');
+  if (index < 0 || index >= entries.length) throw new Error(`凭据不存在：index=${index}，当前共 ${entries.length} 条`);
   entries.splice(index, 1);
   writeCredentials(aicodeRoot, entries);
   return readCredentials(aicodeRoot).map(toView);
+}
+
+/** 按稳定 id 删除；比 index 更耐得住列表顺序变化。 */
+export function deleteCredentialById(aicodeRoot: string, id: string): CredentialView[] {
+  const entries = readCredentials(aicodeRoot);
+  const index = entries.findIndex((entry) => credentialId(entry) === id);
+  if (index < 0) {
+    const known = entries.map(credentialId).join(', ') || '（无凭据）';
+    throw new Error(`未找到凭据「${id}」。现有：${known}`);
+  }
+  return deleteCredential(aicodeRoot, index);
 }
 
 /** 校验一条凭据能否通过 git 认证：只做 HTTPS 请求探测，不改动仓库。 */

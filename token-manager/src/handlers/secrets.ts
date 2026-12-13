@@ -27,22 +27,18 @@ export async function listSecrets(reveal: boolean): Promise<SecretItem[]> {
   const { keys } = await hostCall<{ keys: string[] }>('host.secrets.list');
   const items: SecretItem[] = [];
   for (const key of keys) {
-    if (reveal) {
-      const { value } = await hostCall<{ value: string }>('host.secrets.get', { key });
-      items.push({ key, value });
-    } else {
-      // 不读明文也能给出长度提示，够判断是否为空。
-      const { value } = await hostCall<{ value: string }>('host.secrets.get', { key });
-      items.push({ key, value: maskSecret(value) });
-    }
+    const { value } = await hostCall<{ value: string }>('host.secrets.get', { key });
+    // 只读一次：reveal 给明文，否则只把末尾几位带出函数，完整值不留引用。
+    items.push({ key, value: reveal ? value : maskSecret(value) });
   }
   return items.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 export function maskSecret(value: string): string {
   if (!value) return '';
-  if (value.length <= 4) return '*'.repeat(value.length);
-  return '*'.repeat(Math.min(value.length - 4, 24)) + value.slice(-4);
+  // 固定 24 个 *：不透出真实长度，避免靠长度推断不同密钥是否相同
+  const tail = value.length > 4 ? value.slice(-4) : '';
+  return '*'.repeat(24) + tail;
 }
 
 export async function saveSecret(key: string, value: string): Promise<SecretItem[]> {

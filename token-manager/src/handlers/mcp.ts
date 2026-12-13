@@ -38,9 +38,9 @@ export function maskSecret(value: string): string {
   // Bearer 这类前缀保留，方便辨认，剩下的打码。
   const match = /^(Bearer|Basic|Token)\s+(.+)$/i.exec(value);
   const prefix = match ? `${match[1]} ` : '';
-  const secret = match ? match[2] : value;
-  if (secret.length <= 4) return prefix + '*'.repeat(secret.length);
-  return prefix + '*'.repeat(Math.min(secret.length - 4, 24)) + secret.slice(-4);
+  // 固定 24 个 *，不透出真实长度；值太短时不留末位，否则会把整个密钥暴露
+  const tail = value.length > 4 ? value.slice(-4) : '';
+  return prefix + '*'.repeat(24) + tail;
 }
 
 function readConfig(file: string): RawConfig {

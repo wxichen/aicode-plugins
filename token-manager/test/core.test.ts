@@ -10,13 +10,13 @@ import path from 'node:path';
 import {
   decodeCredentialsFile,
   encodeCredentialsFile,
-  maskSecret,
   parseCredentialLine,
   readCredentials,
   toView,
   upsertCredential,
   deleteCredential
 } from '../src/handlers/git';
+import { maskSecret } from '../src/handlers/secrets';
 import { listServers, setHeader, clearHeaders } from '../src/handlers/mcp';
 
 // ── 编解码往返 ──
@@ -38,7 +38,9 @@ assert.equal(parseCredentialLine('https://u:a%2Fb%40c@github.com')!.password, 'a
 // 掩码只露末 4 位
 assert.ok(maskSecret('ghp_1234567890abcdef').endsWith('cdef'));
 assert.ok(!maskSecret('ghp_1234567890abcdef').includes('1234'));
-assert.equal(maskSecret('ab'), '**');
+// 固定 24 星：短值与长值掩码长度一致，不向外透露真实长度
+assert.equal(maskSecret('ab'), '*'.repeat(24));
+assert.equal(maskSecret('a'.repeat(80)).length, 28);
 assert.equal(maskSecret(''), '');
 
 // ── 文件读写 ──
@@ -49,7 +51,9 @@ try {
   assert.equal(views.length, 1);
   assert.equal(views[0].host, 'github.com');
   assert.equal(views[0].masked.endsWith('one'), true);
-  assert.equal(views[0].length, 7);
+  assert.equal(views[0].id, 'https://wxichen@github.com', '每条凭据都要有稳定 id');
+  assert.equal(views[0].tokenType, 'ghp_', '识别 token 前缀');
+  assert.equal(views[0].masked.length, 28, '掩码固定长度，不透出真实长度');
 
   const file = path.join(root, 'git-credentials');
   assert.ok(existsSync(file));

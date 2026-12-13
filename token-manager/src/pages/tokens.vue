@@ -74,7 +74,9 @@
           <aicode-info-row v-for="row in detailRows" :key="row.label" :label="row.label" :value="row.value" />
         </aicode-group>
         <aicode-group v-if="revealed" title="明文" :collapsible="false">
-          <p class="secret-value">{{ revealed }}</p>
+          <div class="secret-block">
+            <p class="secret-value">{{ revealed }}</p>
+          </div>
         </aicode-group>
         <div class="actions">
           <aicode-button v-if="canReveal" compact :disabled="busy" @click="reveal">{{ revealed ? '隐藏' : '显示密钥' }}</aicode-button>
@@ -103,12 +105,13 @@
 import { defineComponent } from 'vue';
 
 interface GitEntry {
+  id: string;
   index: number;
   scheme: string;
   host: string;
   username: string;
   masked: string;
-  length: number;
+  tokenType: string;
 }
 
 interface SecretEntry {
@@ -207,7 +210,7 @@ export default defineComponent({
           { label: '主机', value: this.currentGit.host },
           { label: '用户名', value: this.currentGit.username },
           { label: '协议', value: this.currentGit.scheme },
-          { label: '口令', value: this.revealed || this.currentGit.masked }
+          { label: '口令', value: this.currentGit.masked }
         ];
       }
       if (this.currentSecret) {
@@ -225,7 +228,7 @@ export default defineComponent({
       return [];
     },
     canReveal(): boolean {
-      return !!(this.currentGit || this.currentMcp);
+      return !!(this.currentGit || this.currentMcp || this.currentSecret);
     },
     canVerify(): boolean {
       return !!this.currentGit;
@@ -274,13 +277,11 @@ export default defineComponent({
   },
 
   methods: {
-    mask(value: string): string {
-      if (!value) return '（空）';
-      if (value.length <= 4) return '*'.repeat(value.length);
-      return '*'.repeat(Math.min(value.length - 4, 24)) + value.slice(-4);
-    },
     secretMask(value: string): string {
-      return this.mask(value);
+      // 与后端一致：固定 24 个星号 + 末 4 位，不透出真实长度
+      if (!value) return '（空）';
+      const tail = value.length > 4 ? value.slice(-4) : '';
+      return '*'.repeat(24) + tail;
     },
     handleBack(): boolean {
       if (this.view === 'list') {
@@ -299,6 +300,7 @@ export default defineComponent({
           const r = await aicode.invoke<{ entries: GitEntry[] }>('pages.git.list');
           this.git = r.entries;
         } else if (this.activeTab === 'secret') {
+          // 列表只取掩码，需要明文时再单独 reveal
           const r = await aicode.invoke<{ keys: SecretEntry[] }>('pages.secret.list');
           this.secrets = r.keys;
         } else if (this.activeTab === 'mcp') {
@@ -356,8 +358,9 @@ export default defineComponent({
       } else if (this.currentSecret) {
         this.editingSecretKey = this.currentSecret.key;
         this.form.key = this.currentSecret.key;
-        this.form.value = this.currentSecret.value;
-        this.editNote = '';
+        // 列表里给的是掩码，不能回填为内容，否则保存会把星号当成新密钥写回
+        this.form.value = '';
+        this.editNote = '留空则保持原密钥不变。';
       } else if (this.currentMcp) {
         this.currentMcp = this.currentMcp;
         this.form.server = this.currentMcp.name;
@@ -377,6 +380,11 @@ export default defineComponent({
         if (this.currentGit) {
           const r = await aicode.invoke<{ password: string }>('pages.git.reveal', { index: this.currentGit.index });
           this.revealed = r.password;
+        } else if (this.currentSecret) {
+          // 密钥库没有单独的 reveal handler：用列表接口带 reveal 取出该键
+          const r = await aicode.invoke<{ keys: SecretEntry[] }>('pages.secret.list', { reveal: true });
+          const hit = r.keys.find((item) => item.key === this.currentSecret?.key);
+          this.revealed = hit?.value ?? '';
         } else if (this.currentMcp) {
           const r = await aicode.invoke<{ headers: McpHeader[] }>('pages.mcp.reveal', {
             server: this.currentMcp.name,
@@ -423,6 +431,12 @@ export default defineComponent({
           this.git = r.entries;
           this.notice = '已保存 Git 凭据';
         } else if (this.activeTab === 'secret') {
+          // 内容留空时表示不修改，不能把空串写成新密钥
+          if (!this.form.value) {
+            this.notice = '内容为空，未修改';
+            this.view = 'detail';
+            return;
+          }
           const r = await aicode.invoke<{ keys: SecretEntry[] }>('pages.secret.save', {
             key: this.form.key,
             value: this.form.value
@@ -502,12 +516,22 @@ export default defineComponent({
   padding: 0 16px;
 }
 
+.secret-block {
+  /* 宿主的 aicode-group 已给内容区基础内边距，这里只补足与信息行对齐的余量 */
+  padding: 8px 12px 12px;
+  box-sizing: border-box;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .secret-value {
   font-family: var(--aicode-font-mono);
   font-size: calc(13px * var(--aicode-font-scale));
   word-break: break-all;
   white-space: pre-wrap;
   margin: 0;
+  line-height: 1.5;
+  max-width: 100%;
 }
 
 .actions {
