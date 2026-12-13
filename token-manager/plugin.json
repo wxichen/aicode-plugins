@@ -6,7 +6,7 @@
     "default": "Token Manager",
     "zh-CN": "令牌管理"
   },
-  "version": "1.2.3",
+  "version": "1.2.4",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
