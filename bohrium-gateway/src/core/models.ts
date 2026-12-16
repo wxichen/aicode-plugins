@@ -216,7 +216,24 @@ export async function fetchModelsFromUpstream(accounts: Account[]): Promise<Mode
   throw new Error(`模型目录拉取失败：${lastError || '未知原因'}`);
 }
 
-export async function ensureProviderAuth(token: string): Promise<void> {
+export async function ensureProviderRegistered(baseUrl: string): Promise<void> {
+  try {
+    await hostCall('host.providers.register', {
+      providerId: PROVIDER_ID,
+      name: 'Bohrium 网关',
+      format: 'openai',
+      baseUrl,
+      options: { useResponseApi: false, useResponseWebSocket: false }
+    });
+  } catch (e) {
+    // 旧宿主根据清单 contributes.providers 自动建提供商，没有 register 方法
+    if ((e as { code?: string })?.code === 'METHOD_UNKNOWN') return;
+    throw e;
+  }
+}
+
+export async function ensureProviderAuth(token: string, baseUrl: string): Promise<void> {
+  await ensureProviderRegistered(baseUrl);
   await hostCall('host.providers.setApiKey', { providerId: PROVIDER_ID, apiKey: token });
 }
 

@@ -1076,9 +1076,13 @@ async function syncProvider(): Promise<void> {
   if (syncingProvider.value) return;
   syncingProvider.value = true;
   try {
-    await invoke('page.syncProvider');
-    aicode.toast('提供商配置已同步').catch(() => undefined);
-    pageError.value = '';
+    const result = await invoke<{ providerReady: boolean; providerError: string }>('page.syncProvider');
+    if (result.providerReady) {
+      aicode.toast('提供商配置已同步').catch(() => undefined);
+      pageError.value = '';
+    } else {
+      pageError.value = result.providerError || '提供商配置同步失败';
+    }
     await refresh();
   } catch (error) {
     pageError.value = error instanceof Error ? error.message : String(error);

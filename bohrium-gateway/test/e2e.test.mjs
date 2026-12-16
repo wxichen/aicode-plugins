@@ -101,6 +101,18 @@ rl.on('line', (line) => {
       secrets.delete(params.key);
     } else if (message.method === 'host.secrets.list') {
       result = { keys: [...secrets.keys()] };
+    } else if (message.method === 'host.providers.register') {
+      assert.equal(params.providerId, 'bohrium');
+      assert.equal(params.format, 'openai');
+      assert.match(params.baseUrl, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+      result = {
+        providerId: 'plugin:wxichen.bohrium-gateway:bohrium',
+        format: 'openai',
+        baseUrl: params.baseUrl,
+        useResponseApi: false,
+        useResponseWebSocket: false,
+        created: true
+      };
     } else if (message.method === 'host.providers.setApiKey') {
       assert.equal(params.providerId, 'bohrium');
       provider.apiKey = params.apiKey;
@@ -245,6 +257,10 @@ try {
   assert.equal(state.accounts.length, 0);
 
   const providerCalls = hostCalls.filter((c) => c.method.startsWith('host.providers.'));
+  const registerAt = hostCalls.findIndex((c) => c.method === 'host.providers.register');
+  const apiKeyAt = hostCalls.findIndex((c) => c.method === 'host.providers.setApiKey');
+  assert.ok(registerAt >= 0, '新版宿主应先调用 host.providers.register');
+  assert.ok(apiKeyAt > registerAt, 'register 必须在 setApiKey 之前');
   assert.ok(providerCalls.some((c) => c.method === 'host.providers.setApiKey'));
   assert.ok(provider.apiKey.length === 48);
   console.log('bohrium-gateway 宿主模拟端到端通过');

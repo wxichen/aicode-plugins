@@ -246,7 +246,7 @@ export class BohriumApp {
 
   private async trySyncProvider(): Promise<void> {
     try {
-      await ensureProviderAuth(this.store.getSettings().gatewayToken);
+      await ensureProviderAuth(this.store.getSettings().gatewayToken, this.gateway.baseUrl);
       await syncCachedModels(this.store);
       this.providerReady = true;
       this.providerError = '';
@@ -325,7 +325,7 @@ export class BohriumApp {
     this.modelsSyncing = true;
     this.lastModelAttempt = Date.now();
     try {
-      await ensureProviderAuth(this.store.getSettings().gatewayToken);
+      await ensureProviderAuth(this.store.getSettings().gatewayToken, this.gateway.baseUrl);
       const result = await refreshModelCatalog(this.store);
       this.modelError = '';
       this.providerReady = true;
