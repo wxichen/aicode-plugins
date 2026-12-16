@@ -2,7 +2,6 @@ import { hostCall } from '@jieapi/plugin-sdk';
 import {
   acceptToken,
   createQr,
-  ensureAccountApiKey,
   isAccountExpired,
   isAccountUsable,
   parseImportAccounts,
@@ -173,7 +172,6 @@ export class BohriumApp {
       accounts: () => this.store.getAccounts(),
       models: () => this.store.getSettings().models,
       authToken: () => this.store.getSettings().gatewayToken,
-      ensureApiKey: (id) => ensureAccountApiKey(this.store, id),
       log: (message, level = 'info') => addLog(level, message),
       onCall: (entry) => {
         this.calls.push(entry);
@@ -220,8 +218,8 @@ export class BohriumApp {
     await this.trySyncProvider();
     this.startScheduler();
     const settings = this.store.getSettings();
-    const hasKey = this.store.getAccounts().some((a) => Boolean(a.apiKey));
-    if (hasKey && (settings.models.length === 0 || Date.now() - settings.modelsAt > 6 * 3600_000)) {
+    const hasAccount = this.store.getAccounts().some((a) => !a.disabled && Boolean(a.token));
+    if (hasAccount && (settings.models.length === 0 || Date.now() - settings.modelsAt > 6 * 3600_000)) {
       this.lastModelAttempt = Date.now();
       void this.refreshModels().catch(() => undefined);
     }
@@ -283,7 +281,7 @@ export class BohriumApp {
         settings.models.length === 0 &&
         !this.modelsSyncing &&
         Date.now() - this.lastModelAttempt > 60_000 &&
-        this.store.getAccounts().some((a) => Boolean(a.apiKey))
+        this.store.getAccounts().some((a) => !a.disabled && Boolean(a.token))
       ) {
         this.lastModelAttempt = Date.now();
         void this.refreshModels().catch(() => undefined);
@@ -357,7 +355,7 @@ export class BohriumApp {
   private async afterAccountChanged(account: Account): Promise<void> {
     if (!this.providerReady) await this.trySyncProvider();
     const settings = this.store.getSettings();
-    if (settings.models.length === 0 && account.apiKey) {
+    if (settings.models.length === 0 && account.token) {
       void this.refreshModels().catch(() => undefined);
     }
     void this.runAction(account.id, 'all', { source: 'login', markAutoDate: true });
@@ -428,9 +426,6 @@ export class BohriumApp {
         novice: null,
         error: '登录态已过期，请重新登录'
       };
-    }
-    if (!account.apiKey) {
-      await ensureAccountApiKey(this.store, accountId).catch(() => '');
     }
     const refreshed = this.store.getAccount(accountId) ?? account;
     const profile = await refreshProfile(this.store, accountId).catch(() => refreshed);

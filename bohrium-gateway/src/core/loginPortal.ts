@@ -249,7 +249,7 @@ export class LoginPortal {
       sendHtml(res, 200, renderLoginPage(id));
       return true;
     }
-    const match = /^\/api\/auth\/([0-9a-f]{16,64})\/(captcha|phone\/send|phone\/login|email\/send|email\/login|password\/login)$/.exec(
+    const match = /^\/api\/auth\/([0-9a-f]{16,64})\/(captcha|phone\/send|phone\/login|email\/send|email\/login|password\/login|accept-token)$/.exec(
       url.pathname
     );
     if (!match) return false;
@@ -277,6 +277,7 @@ export class LoginPortal {
       else if (action === 'phone/login') result = await this.handlePhoneLogin(session, body);
       else if (action === 'email/send') result = await this.handleEmailSend(session, body);
       else if (action === 'email/login') result = await this.handleEmailLogin(session, body);
+      else if (action === 'accept-token') result = await this.handleAcceptToken(session, body);
       else result = await this.handlePasswordLogin(session, body);
       sendJson(res, 200, result);
     } catch (e) {
@@ -357,66 +358,47 @@ export class LoginPortal {
     return this.finishLogin(session, r, `手机号 ${maskPhone(phone)}`);
   }
 
-  private async handleEmailSend(
-    session: LoginSession,
-    body: Record<string, unknown>
-  ): Promise<{ ok: boolean; message?: string; error?: string }> {
-    if (Date.now() - session.lastSendAt < SEND_INTERVAL_MS) {
-      return { ok: false, error: '发送过于频繁，请稍后再试' };
-    }
-    const email = asString(body.email).trim();
-    if (!email || !email.includes('@')) return { ok: false, error: '请输入正确的邮箱' };
-    const ticket = asString(body.ticket);
-    const randstr = asString(body.randstr) || asString(body.randStr);
-    if (!ticket) return { ok: false, error: '请先完成安全验证' };
-    const r = await platformPost('/api/account/code/send_by_email_v3', {
-      email,
-      channel: 'scix-desktop',
-      sceneType: 2,
-      tokenKey: session.tokenKey || '',
-      businessLine: 'bohrium',
-      isOversea: false,
-      ticket,
-      randStr: randstr,
-      captchaAppId: CAPTCHA_APP_ID
-    });
-    const obj = asObject(r.json);
-    if (!obj || asNumber(obj.code) !== 0) {
-      return { ok: false, error: apiErrorText(r.json, '发送验证码失败') };
-    }
-    const tokenKey = asString(asObject(obj.data)?.tokenKey);
-    if (tokenKey) session.tokenKey = tokenKey;
-    session.lastSendAt = Date.now();
-    session.email = email;
-    session.status = 'code_sent';
-    session.message = '验证码已发送';
-    session.error = undefined;
-    this.host.log(`[login] 已向 ${maskEmail(email)} 发送邮箱验证码`);
-    return { ok: true, message: '邮箱验证码已发送' };
-  }
-
-  private async handleEmailLogin(
+  private async handleAcceptToken(
     session: LoginSession,
     body: Record<string, unknown>
   ): Promise<{ ok: boolean; nickname?: string; uid?: string; message?: string; error?: string }> {
-    const email = asString(body.email).trim();
-    const code = asString(body.code).trim();
-    if (!email || !email.includes('@')) return { ok: false, error: '请输入正确的邮箱' };
-    if (!code) return { ok: false, error: '请输入邮箱验证码' };
-    const r = await platformPost('/api/account/v2/login/email_code', {
-      email,
-      code,
-      device: makeLoginDevice(),
-      channel: 'scix-desktop',
-      sceneType: 2,
-      autoRegist: true,
-      isOversea: false,
-      businessLine: 'bohrium',
-      tokenKey: session.tokenKey || '',
-      refer: {},
-      bizCode: ''
-    });
-    return this.finishLogin(session, r, `邮箱 ${maskEmail(email)}`);
+    const token = asString(body.token).trim();
+    if (!token) return { ok: false, error: '未收到登录凭证' };
+    try {
+      const account = await this.host.acceptLoginToken(token);
+      session.status = 'logged_in';
+      session.account = account;
+      session.message = `登录成功：${account.nickname || account.uid}`;
+      session.error = undefined;
+      this.host.log(`邮箱登录成功${account.nickname ? `：${account.nickname}` : ''}`);
+      return {
+        ok: true,
+        nickname: account.nickname,
+        uid: account.uid,
+        message: '登录成功，请返回 AiCode 插件页面'
+      };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      session.status = 'error';
+      session.error = error;
+      session.message = error;
+      return { ok: false, error };
+    }
+  }
+
+  private async handleEmailSend(
+    _session: LoginSession,
+    _body: Record<string, unknown>
+  ): Promise<{ ok: boolean; message?: string; error?: string }> {
+    // 官方邮箱发码接口在服务器出口会被 WAF 拦截，登录页已改为浏览器端直连官方；保留此端点仅作提示。
+    return { ok: false, error: '邮箱验证码由登录页在浏览器端直接向官方发送，请刷新登录页后重试' };
+  }
+
+  private async handleEmailLogin(
+    _session: LoginSession,
+    _body: Record<string, unknown>
+  ): Promise<{ ok: boolean; nickname?: string; uid?: string; message?: string; error?: string }> {
+    return { ok: false, error: '邮箱登录由登录页在浏览器端直接完成，请刷新登录页后重试' };
   }
 
   private async handlePasswordLogin(

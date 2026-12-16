@@ -1,13 +1,13 @@
 import { hostCall } from '@jieapi/plugin-sdk';
 import {
-  MODEL_GATEWAY,
+  BROWSER_UA,
+  SIGMA_MODELS_URL,
   asArray,
   asNumber,
   asObject,
   asString,
   parseJson
 } from './bohriumApi';
-import { BROWSER_UA } from './bohriumApi';
 import { httpRequest } from './http';
 import { info, warn } from './log';
 import type { Store } from './store';
@@ -29,15 +29,19 @@ const EFFORT_RANK: Record<string, number> = {
 
 const OFF_EFFORTS = new Set(['none', 'off', 'disabled', 'false', '0']);
 
+/** 解析 Sigma LLM 目录（网页登录态直调模型路径）。 */
 function normalizeModel(raw: unknown): ModelInfo | null {
   const obj = asObject(raw);
   if (!obj) return null;
   const id = asString(obj.id).trim();
   if (!id) return null;
   const protocols = asArray(obj.protocols).map((x) => asString(x)).filter(Boolean);
-  const lifecycle = asString(obj.lifecycle).toLowerCase();
   if (protocols.length > 0 && !protocols.includes('chat')) return null;
+  const lifecycle = asString(obj.lifecycle).toLowerCase();
   if (lifecycle && lifecycle !== 'active') return null;
+  // Sigma 条目带 `api` 字段：仅 chat_completions 可用于对话
+  const api = asString(obj.api).trim().toLowerCase();
+  if (api && api !== 'chat_completions' && api !== 'chat') return null;
   if (obj.hidden === true) return null;
   const presentation = asObject(obj.presentation);
   if (presentation && presentation.visible === false) return null;
@@ -71,7 +75,8 @@ function normalizeModel(raw: unknown): ModelInfo | null {
     legacyInput.includes('image');
   const reasoning =
     obj.supports_reasoning === true || reasoningObj?.supported === true || efforts.length > 0;
-  const name = asString(obj.display_name) || asString(obj.name) || id;
+  const name =
+    asString(presentation?.name) || asString(obj.display_name) || asString(obj.name) || id;
   return {
     id,
     name,
@@ -110,7 +115,7 @@ export function parseModelList(payload: unknown): ModelInfo[] {
 }
 
 export function defaultModel(models: ModelInfo[]): string {
-  return models[0]?.id || 'deepseek-v4.1-flash-1214';
+  return models[0]?.id || 'dsflash-high';
 }
 
 export function resolveModelName(raw: string, models: ModelInfo[]): string {
@@ -159,16 +164,17 @@ export interface ModelsFetchResult {
 }
 
 export async function fetchModelsFromUpstream(accounts: Account[]): Promise<ModelsFetchResult> {
-  const candidates = accounts.filter((a) => !a.disabled && a.apiKey);
-  if (candidates.length === 0) throw new Error('没有带 API Key 的可用账号');
+  const candidates = accounts.filter((a) => !a.disabled && a.token);
+  if (candidates.length === 0) throw new Error('没有可用的 Bohrium 登录账号');
   let lastError = '';
   for (const account of candidates) {
     try {
-      const r = await httpRequest(`${MODEL_GATEWAY}/models`, {
+      const r = await httpRequest(SIGMA_MODELS_URL, {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${account.apiKey}`,
+          Authorization: `Bearer ${account.token}`,
           Accept: 'application/json',
+          'X-Bohrium-Platform': 'web',
           'User-Agent': BROWSER_UA
         },
         timeoutMs: 30_000

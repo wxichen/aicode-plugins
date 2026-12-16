@@ -2,7 +2,7 @@
   <div class="page">
     <header class="head">
       <div class="head-main">
-        <h1>Bohrium 网关</h1>
+        <h1>Bohrium 网关（修）</h1>
         <p class="sub">账号池 · 本地 OpenAI 兼容网关 · 光子福利与任务</p>
       </div>
       <span class="pill" :class="overallPillClass">
@@ -12,8 +12,9 @@
 
     <div v-if="showNotice" class="notice-banner" role="note">
       <div class="notice-text">
-        <strong>官方公告：</strong>邀请活动和 7 项新手任务活动已被官方暂时关闭，需等待官方后续开放。
-        本插件不提供邀请码绑定；新手任务活动重新开放后会自动恢复执行。
+        <strong>官方调整公告：</strong>Bohrium 官方近期调整了接口策略，插件内大部分依赖旧接口的能力已失效或受限，
+        包括官方模型网关 API Key（现仅能使用账户余额，已改为网页登录态直连会话模型）、
+        邀请活动与 7 项新手任务活动暂时关闭。本插件不提供邀请码绑定；请等待官方后续恢复或更新。
       </div>
       <button class="notice-close" aria-label="关闭官方公告" title="关闭公告" @click="dismissNotice">×</button>
     </div>
@@ -127,7 +128,7 @@
         <div class="stat-grid">
           <div class="stat"><span>光子</span><b>{{ formatNumber(account.photon) }}</b></div>
           <div class="stat"><span>有效期</span><b>{{ account.expired ? '已过期' : account.daysLeft + ' 天' }}</b></div>
-          <div class="stat"><span>API Key</span><b :class="account.hasApiKey ? 'ok' : 'bad'">{{ account.hasApiKey ? '已配置' : '未配置' }}</b></div>
+          <div class="stat"><span>模型直连</span><b :class="account.expired ? 'bad' : 'ok'">{{ account.expired ? '不可用' : '登录态直调' }}</b></div>
         </div>
 
         <div class="status-lines">
@@ -317,7 +318,8 @@
         </div>
         <p v-if="state.models.error" class="error-line">{{ state.models.error }}</p>
         <p class="muted">
-          在「设置 → 提供商」中选择「Bohrium 网关」即可使用；模型会自动同步为 Bohrium 官方模型网关目录。
+          在「设置 → 提供商」中选择「Bohrium 网关」即可使用；官方模型网关 API Key 现仅能使用账户余额，
+          插件已改为用网页登录态直连会话模型（scix/llm）；模型目录会自动同步。
         </p>
         <div class="actions">
           <button class="btn primary" :disabled="syncingModels" @click="syncModels">
@@ -355,11 +357,12 @@
       <section class="card">
         <div class="card-title">说明与隐私</div>
         <p class="muted">
-          登录凭证（brmToken）与官方 API Key 仅保存在本机插件的加密存储中，只在请求 Bohrium 官方接口时使用。
+          登录凭证（brmToken）仅保存在本机插件的加密存储中，只在请求 Bohrium 官方接口时使用。
           本地网关只监听 127.0.0.1，不对局域网或外网开放。
         </p>
         <p class="muted">
-          官方当前已暂时关闭邀请活动和 7 项新手任务活动，等待官方后续开放；本插件不包含邀请码绑定。
+          Bohrium 官方近期调整接口策略，插件内大部分依赖旧接口的能力已失效或受限：邀请活动与 7 项新手任务活动暂时关闭，
+          官方模型网关 API Key 现仅能使用账户余额（插件已改为登录态直调会话模型）。本插件不包含邀请码绑定。
         </p>
         <button v-if="!showNotice" class="link-btn" @click="restoreNotice">重新显示官方公告</button>
       </section>
@@ -379,7 +382,6 @@ interface PublicAccount {
   expiresAt: number;
   daysLeft: number;
   expired: boolean;
-  hasApiKey: boolean;
   addedAt: number;
   photon?: number;
   claimState?: string;

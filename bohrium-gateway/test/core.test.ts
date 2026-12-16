@@ -146,7 +146,6 @@ function testAccountsModel(): void {
   const pub = publicAccount(account);
   assert.equal((pub as unknown as Record<string, unknown>).token, undefined);
   assert.equal((pub as unknown as Record<string, unknown>).apiKey, undefined);
-  assert.equal(pub.hasApiKey, true);
 }
 
 function testModels(): void {
@@ -306,7 +305,15 @@ function testStore(): Promise<void> {
 }
 
 async function testGateway(): Promise<void> {
-  const seen: Array<{ auth: string; model: string; stream: boolean; effort?: string }> = [];
+  const seen: Array<{
+    auth: string;
+    model: string;
+    stream: boolean;
+    effort?: string;
+    execution: string;
+    system?: string;
+    url: string;
+  }> = [];
   const upstream = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -318,31 +325,47 @@ async function testGateway(): Promise<void> {
         body = {};
       }
       const auth = String(req.headers.authorization ?? '');
+      const messages = Array.isArray(body.messages)
+        ? (body.messages as Record<string, unknown>[])
+        : [];
       seen.push({
         auth,
         model: String(body.model ?? ''),
         stream: body.stream === true,
-        effort: typeof body.reasoning_effort === 'string' ? body.reasoning_effort : undefined
+        effort: typeof body.reasoning_effort === 'string' ? body.reasoning_effort : undefined,
+        execution: String(req.headers['x-scix-execution'] ?? ''),
+        system: typeof messages[0]?.role === 'string' ? String(messages[0].role) : undefined,
+        url: String(req.url ?? '')
       });
-      if (auth === 'Bearer keyA') {
+      if (auth === 'Bearer token-a') {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'bad key' } }));
+        res.end(JSON.stringify({ code: 401, error: { message: 'unauthenticated' } }));
         return;
       }
-      if (body.stream === true) {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '你好' }, finish_reason: null }] })}\n\n`);
-        res.end('data: [DONE]\n\n');
-        return;
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(
+        `data: ${JSON.stringify({
           id: 'chatcmpl-test',
-          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 1, completion_tokens: 1 }
-        })
+          model: body.model,
+          choices: [{ index: 0, delta: { role: 'assistant', content: null }, finish_reason: null }]
+        })}\n\n`
       );
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-test',
+          model: body.model,
+          choices: [{ index: 0, delta: { content: '你好' }, finish_reason: null }]
+        })}\n\n`
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-test',
+          model: body.model,
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 3, completion_tokens: 2 }
+        })}\n\n`
+      );
+      res.end('data: [DONE]\n\n');
     });
   });
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
@@ -357,8 +380,8 @@ async function testGateway(): Promise<void> {
       nickname: 'A',
       token: 'token-a',
       expiresAt: now + 86400000,
-      apiKey: 'keyA',
-      apiKeyId: '1',
+      apiKey: '',
+      apiKeyId: '',
       addedAt: 1,
       disabled: false
     },
@@ -369,23 +392,23 @@ async function testGateway(): Promise<void> {
       nickname: 'B',
       token: 'token-b',
       expiresAt: now + 86400000,
-      apiKey: 'keyB',
-      apiKeyId: '2',
+      apiKey: '',
+      apiKeyId: '',
       addedAt: 2,
       disabled: false
     }
   ];
   const models: ModelInfo[] = [
     {
-      id: 'deepseek-v4.1-flash-1214',
+      id: 'dsflash-high',
       name: 'DeepSeek V4.1 Flash 1214',
       ctx: 1000000,
       maxOut: 384000,
-      vision: true,
+      vision: false,
       reasoning: true,
       efforts: ['low', 'high', 'max'],
       protocols: ['chat'],
-      vendor: 'model-gateway'
+      vendor: 'sigma'
     }
   ];
   const calls: GatewayCallEntry[] = [];
@@ -395,7 +418,6 @@ async function testGateway(): Promise<void> {
       accounts: () => accounts,
       models: () => models,
       authToken: () => 'local-token',
-      ensureApiKey: async () => '',
       log: (message) => logs.push(message),
       onCall: (entry) => calls.push(entry),
       upstreamBase: `http://127.0.0.1:${upstreamPort}`
@@ -418,7 +440,7 @@ async function testGateway(): Promise<void> {
       headers: { Authorization: 'Bearer local-token' }
     });
     assert.equal(modelsResp.status, 200);
-    assert.equal(JSON.parse(modelsResp.text).data[0].id, 'deepseek-v4.1-flash-1214');
+    assert.equal(JSON.parse(modelsResp.text).data[0].id, 'dsflash-high');
 
     const streamResp = await httpRequest(`${base}/chat/completions`, {
       method: 'POST',
@@ -436,12 +458,22 @@ async function testGateway(): Promise<void> {
     });
     assert.equal(streamResp.status, 200);
     assert.ok(streamResp.text.includes('你好'));
+    assert.ok(streamResp.text.includes('[DONE]'));
     assert.equal(seen.length, 2);
-    assert.equal(seen[0].auth, 'Bearer keyA');
-    assert.equal(seen[1].auth, 'Bearer keyB');
-    assert.equal(seen[1].model, 'deepseek-v4.1-flash-1214');
+    assert.equal(seen[0].auth, 'Bearer token-a');
+    assert.equal(seen[1].auth, 'Bearer token-b');
+    assert.equal(seen[1].model, 'dsflash-high');
     assert.equal(seen[1].stream, true);
     assert.equal(seen[1].effort, 'low');
+    assert.equal(seen[1].system, 'system');
+    assert.equal(seen[1].url, '/chat/completions?tag=shrimp-brain-v2');
+    assert.ok(seen[1].execution.length > 20);
+    const execPayload = JSON.parse(
+      Buffer.from(seen[1].execution, 'base64url').toString('utf8')
+    ) as Record<string, unknown>;
+    assert.equal(execPayload.purpose, 'agent');
+    assert.equal(execPayload.scenario, 'local_agent');
+    assert.ok(typeof execPayload.rootRunId === 'string' && execPayload.rootRunId);
     assert.equal(calls.length, 2);
     assert.equal(calls[0].status, 401);
     assert.equal(calls[1].status, 200);
@@ -455,16 +487,36 @@ async function testGateway(): Promise<void> {
         'X-AiCode-Session-Id': 'session-1'
       },
       body: JSON.stringify({
-        model: 'cn:deepseek-v4.1-flash-1214',
+        model: 'cn:dsflash-high',
         messages: [{ role: 'user', content: 'hi again' }],
         stream: false
       })
     });
     assert.equal(jsonResp.status, 200);
-    assert.equal(JSON.parse(jsonResp.text).choices[0].message.content, 'ok');
+    assert.equal(JSON.parse(jsonResp.text).choices[0].message.content, '你好');
     assert.equal(seen.length, beforeSticky + 1);
-    assert.equal(seen[seen.length - 1].auth, 'Bearer keyB');
-    assert.equal(seen[seen.length - 1].model, 'deepseek-v4.1-flash-1214');
+    assert.equal(seen[seen.length - 1].auth, 'Bearer token-b');
+    assert.equal(seen[seen.length - 1].model, 'dsflash-high');
+
+    const responsesResp = await httpRequest(`${base}/responses`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer local-token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ model: 'dsflash-high', input: 'hi', stream: false })
+    });
+    assert.equal(responsesResp.status, 200);
+    const respJson = JSON.parse(responsesResp.text) as {
+      object: string;
+      output: Array<{ type: string; content?: Array<{ text?: string }> }>;
+      usage: { input_tokens: number; output_tokens: number };
+    };
+    assert.equal(respJson.object, 'response');
+    assert.equal(respJson.output[0].type, 'message');
+    assert.equal(respJson.output[0].content?.[0]?.text, '你好');
+    assert.equal(respJson.usage.input_tokens, 3);
+    assert.equal(respJson.usage.output_tokens, 2);
 
     const badJson = await httpRequest(`${base}/chat/completions`, {
       method: 'POST',
@@ -490,6 +542,7 @@ async function testGateway(): Promise<void> {
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 }
+
 
 async function main(): Promise<void> {
   testJwt();

@@ -6,15 +6,16 @@ export const WWW_BASE = 'https://www.bohrium.com';
 export const PLATFORM_BASE = 'https://platform.bohrium.com';
 export const PORTAL_BASE = 'https://coding-plan.dp.tech';
 export const PLATFORM_GATEWAY = 'https://platform-gateway.dp.tech';
-export const MODEL_GATEWAY = 'https://open.bohrium.com/openapi/model-gateway/v1';
 export const SB_CLOUD = 'https://sb-cloud.dp.tech';
 export const AGENT_BASE = 'https://agent.bohrium.com';
 
+/** Sigma LLM 网关：网页登录态直调模型（2026-12-16 起 API Key 只能走账户余额，改用登录态）。 */
+export const SIGMA_LLM_BASE = `${WWW_BASE}/bohrapi/v1/sigma-search/api/v1/scix/llm`;
+export const SIGMA_TAG = 'shrimp-brain-v2';
+export const SIGMA_MODELS_URL = `${SIGMA_LLM_BASE}/models?tag=${SIGMA_TAG}`;
+
 export const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-
-export const API_KEY_NAME = 'BohriumGateway';
-const PAYMENT_METHOD = 'photon_only';
 
 export interface ApiResponse {
   status: number;
@@ -135,73 +136,26 @@ export async function portalOverview(token: string): Promise<PortalOverview | nu
   };
 }
 
-export interface ApiKeyResult {
-  ok: boolean;
-  id: string;
-  key: string;
-  why: string;
-}
-
-function errorMessageFrom(json: unknown, fallback: string): string {
-  const obj = asObject(json);
-  if (!obj) return fallback;
-  const err = obj.error;
-  if (typeof err === 'string' && err.trim()) return err.trim();
-  const errObj = asObject(err);
-  if (errObj) {
-    const msg = asString(errObj.message) || asString(errObj.msg);
-    if (msg) return msg;
-  }
-  const msg = asString(obj.message) || asString(obj.msg);
-  return msg || fallback;
-}
-
-/** 创建或复用官方模型网关 API Key（名称为 BohriumGateway）。 */
-export async function ensureApiKey(token: string): Promise<ApiKeyResult> {
-  if (!token) return { ok: false, id: '', key: '', why: '登录态为空' };
-  try {
-    const list = await portalApi(token, '/portal-api/api-keys');
-    if (list.status >= 200 && list.status < 300) {
-      const arr = asArray(asObject(list.json)?.data);
-      for (const item of arr) {
-        const keyObj = asObject(item);
-        if (!keyObj) continue;
-        if (asString(keyObj.name) !== API_KEY_NAME) continue;
-        const id = asString(keyObj.id);
-        if (!id) continue;
-        const reveal = await portalApi(token, `/portal-api/api-keys/${encodeURIComponent(id)}/reveal`, 'POST', {});
-        const rObj = asObject(reveal.json);
-        const key = asString(rObj?.key) || asString(asObject(rObj?.data)?.key);
-        if (key) return { ok: true, id, key, why: '' };
-      }
-    }
-
-    const cfg = await portalApi(token, '/portal-config');
-    const cfgObj = asObject(cfg.json);
-    const agreements = asArray(cfgObj?.payg_agreements)
-      .map((item) => asObject(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map((item) => ({ key: asString(item.key), version: asString(item.version) }))
-      .filter((item) => item.key);
-
-    const created = await portalApi(token, '/portal-api/api-keys', 'POST', {
-      name: API_KEY_NAME,
-      payment_method: PAYMENT_METHOD,
-      agreements
-    });
-    const cObj = asObject(created.json);
-    const key = asString(cObj?.key) || asString(asObject(cObj?.data)?.key);
-    const id = asString(cObj?.id) || asString(asObject(cObj?.data)?.id);
-    if (key && id) return { ok: true, id, key, why: '' };
-    return {
-      ok: false,
-      id: '',
-      key: '',
-      why: `创建 API Key 失败：${errorMessageFrom(created.json, created.text.slice(0, 160) || `HTTP ${created.status}`)}`
-    };
-  } catch (e) {
-    return { ok: false, id: '', key: '', why: e instanceof Error ? e.message : String(e) };
-  }
+/** 生成 Sigma LLM 网关要求的 `x-scix-execution` 请求头（base64url JSON）。 */
+export function executionHeader(seed = ''): string {
+  const uuid = (): string => crypto.randomUUID();
+  const sid = uuid();
+  const rid = uuid();
+  const obj = {
+    version: 1,
+    storeId: 'local',
+    rootSessionId: sid,
+    sessionId: sid,
+    callId: uuid(),
+    purpose: 'agent',
+    scenario: 'local_agent',
+    recoveryAttempt: 0,
+    rootRunId: rid,
+    runId: rid,
+    sessionCreatedAt: new Date().toISOString(),
+    question: seed.slice(0, 512)
+  };
+  return Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
 }
 
 export async function photonBalance(token: string): Promise<number | null> {

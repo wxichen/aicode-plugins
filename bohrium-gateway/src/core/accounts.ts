@@ -5,7 +5,6 @@ import {
   asString,
   checkLoginStatus,
   createLoginQr,
-  ensureApiKey,
   makeLoginDevice,
   parseJson,
   portalOverview,
@@ -182,7 +181,6 @@ export function publicAccount(account: Account): PublicAccount {
     expiresAt: account.expiresAt,
     daysLeft: daysLeft(account, now),
     expired: isAccountExpired(account, now),
-    hasApiKey: Boolean(account.apiKey),
     addedAt: account.addedAt,
     photon: account.photon,
     claimState: account.claimState,
@@ -258,17 +256,11 @@ export async function acceptToken(
     lastError: undefined
   };
   if (!merged.apiKey) {
-    const kr = await ensureApiKey(token);
-    if (kr.ok) {
-      merged.apiKey = kr.key;
-      merged.apiKeyId = kr.id;
-    } else {
-      merged.lastError = `API Key 创建失败：${kr.why}`;
-      warn(`${displayName(merged)} ${merged.lastError}`);
-    }
+    // 官方模型网关 API Key 现在只能走账户余额；对话已改为登录态直调，不再自动创建 Key。
+    // 旧导出里如果带了 API Key，仍保留在账号对象里供兼容，不展示、不使用。
   }
   await store.upsertAccount(merged);
-  info(`${displayName(merged)} 凭证已保存${merged.apiKey ? '，已配置 API Key' : ''}`);
+  info(`${displayName(merged)} 凭证已保存`);
   return { account: merged, isNew: !existing };
 }
 
@@ -323,13 +315,5 @@ export async function refreshProfile(store: Store, accountId: string): Promise<A
 export async function ensureAccountApiKey(store: Store, accountId: string): Promise<string> {
   const account = store.getAccount(accountId);
   if (!account) return '';
-  if (account.apiKey) return account.apiKey;
-  const result = await ensureApiKey(account.token);
-  if (!result.ok) {
-    warn(`${displayName(account)} 补建 API Key 失败：${result.why}`);
-    await store.mutateAccount(accountId, (a) => ({ ...a, lastError: `API Key 创建失败：${result.why}` }));
-    return '';
-  }
-  await store.mutateAccount(accountId, (a) => ({ ...a, apiKey: result.key, apiKeyId: result.id }));
-  return result.key;
+  return account.apiKey || '';
 }

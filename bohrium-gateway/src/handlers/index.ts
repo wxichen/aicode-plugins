@@ -39,7 +39,7 @@ export const handlers: Record<string, PluginHandler> = {
       notice: {
         inviteClosed: true,
         noviceClosed: true,
-        text: '官方暂时关闭了邀请活动和 7 项新手任务活动，需等待官方后续开放；本插件不包含邀请码绑定。'
+        text: 'Bohrium 官方近期调整接口策略，插件内大部分依赖旧接口的能力已失效或受限：官方模型网关 API Key 现仅能使用账户余额（已改为网页登录态直调会话模型），邀请活动和 7 项新手任务活动暂时关闭。本插件不包含邀请码绑定。'
       }
     };
   },

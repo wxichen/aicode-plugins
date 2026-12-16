@@ -113,6 +113,59 @@ button:disabled { opacity: 0.55; cursor: default; }
     });
   }
 
+  var PLATFORM_API = 'https://platform.bohrium.com/api';
+
+  function errorFromOfficial(json, fallback) {
+    if (!json) return fallback;
+    var err = json.error || {};
+    return err.msg || err.message || err.title || json.message || json.msg ||
+      (json.code !== undefined && json.code !== null && String(json.code) !== '0' ? 'code=' + json.code : fallback);
+  }
+
+  function makeDevice() {
+    try {
+      return btoa(JSON.stringify({
+        userAgent: navigator.userAgent,
+        screenInfo: { with: window.screen.width, height: window.screen.height },
+        memory: navigator.deviceMemory || 8
+      }));
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function officialPost(path, body) {
+    return fetch(PLATFORM_API + path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.text().then(function (text) {
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+        return { status: r.status, data: data, text: text };
+      });
+    });
+  }
+
+  function extractTokenFromOfficial(json) {
+    if (!json) return '';
+    var candidates = [];
+    if (json.data) {
+      candidates.push(json.data.token, json.data.accessToken, json.data.access_token);
+      if (json.data.data) {
+        candidates.push(json.data.data.token, json.data.data.accessToken, json.data.data.access_token);
+      }
+    }
+    candidates.push(json.token, json.accessToken, json.access_token);
+    for (var i = 0; i < candidates.length; i += 1) {
+      var v = candidates[i];
+      if (typeof v === 'string' && v.split('.').length === 3) return v;
+    }
+    return '';
+  }
+
   function loadCaptchaSdk() {
     if (window.TencentCaptcha) return Promise.resolve(window.TencentCaptcha);
     if (!window.__tcPromise) {
@@ -280,18 +333,93 @@ button:disabled { opacity: 0.55; cursor: default; }
     return { phone: phone, code: code };
   });
 
-  bindSend('emailSend', 'email/send', function () {
-    var email = document.getElementById('email').value.trim();
-    if (!email || email.indexOf('@') < 0) throw new Error('请输入正确的邮箱');
-    return { email: email };
-  });
-  bindLogin('emailLogin', 'email/login', function () {
-    var email = document.getElementById('email').value.trim();
-    var code = document.getElementById('emailCode').value.trim();
-    if (!email) throw new Error('请输入邮箱');
-    if (!code) throw new Error('请输入邮箱验证码');
-    return { email: email, code: code };
-  });
+  // 邮箱发码/登录改为浏览器端直连官方接口（服务器出口会被官方 WAF 拦截）
+  (function () {
+    var emailTokenKey = '';
+    var sendBtn = document.getElementById('emailSend');
+    sendBtn.addEventListener('click', function () {
+      if (sendBtn.disabled) return;
+      var email = document.getElementById('email').value.trim();
+      if (!email || email.indexOf('@') < 0) { setMsg('请输入正确的邮箱', true); return; }
+      sendBtn.disabled = true;
+      setMsg('请完成安全验证…');
+      runCaptcha().then(function (cap) {
+        setMsg('正在发送验证码…');
+        return officialPost('/account/code/send_by_email_v3', {
+          email: email,
+          channel: 'scix-desktop',
+          sceneType: 2,
+          tokenKey: emailTokenKey,
+          businessLine: 'bohrium',
+          isOversea: false,
+          ticket: cap.ticket,
+          randStr: cap.randstr,
+          captchaAppId: 194611140
+        });
+      }).then(function (res) {
+        var data = res.data || {};
+        if (data.code !== 0) {
+          setMsg(errorFromOfficial(data, '发送验证码失败（HTTP ' + res.status + '）'), true);
+          sendBtn.disabled = false;
+          return;
+        }
+        if (data.data && typeof data.data.tokenKey === 'string') emailTokenKey = data.data.tokenKey;
+        setMsg('邮箱验证码已发送');
+        startCooldown(sendBtn, 60);
+      }).catch(function (e) {
+        setMsg('发送失败：' + (e && e.message ? e.message : String(e)), true);
+        sendBtn.disabled = false;
+      });
+    });
+
+    var loginBtn = document.getElementById('emailLogin');
+    loginBtn.addEventListener('click', function () {
+      if (loginBtn.disabled) return;
+      var email = document.getElementById('email').value.trim();
+      var code = document.getElementById('emailCode').value.trim();
+      if (!email) { setMsg('请输入邮箱', true); return; }
+      if (!code) { setMsg('请输入邮箱验证码', true); return; }
+      loginBtn.disabled = true;
+      setMsg('正在登录…');
+      officialPost('/account/v2/login/email_code', {
+        email: email,
+        code: code,
+        device: makeDevice(),
+        channel: 'scix-desktop',
+        sceneType: 2,
+        autoRegist: true,
+        isOversea: false,
+        businessLine: 'bohrium',
+        tokenKey: emailTokenKey,
+        refer: {},
+        bizCode: ''
+      }).then(function (res) {
+        var data = res.data || {};
+        if (data.code !== 0) {
+          setMsg(errorFromOfficial(data, '登录失败（HTTP ' + res.status + '）'), true);
+          loginBtn.disabled = false;
+          return;
+        }
+        var token = extractTokenFromOfficial(data);
+        if (!token) {
+          setMsg('登录成功但未返回凭证，请尝试其他登录方式', true);
+          loginBtn.disabled = false;
+          return;
+        }
+        return post('/api/auth/' + SID + '/accept-token', { token: token }).then(function (r) {
+          if (!r.ok) {
+            setMsg(r.error || '保存登录状态失败', true);
+            loginBtn.disabled = false;
+            return;
+          }
+          showDone(r);
+        });
+      }).catch(function (e) {
+        setMsg('登录失败：' + (e && e.message ? e.message : String(e)), true);
+        loginBtn.disabled = false;
+      });
+    });
+  })();
 
   document.getElementById('passwordLogin').addEventListener('click', function () {
     var btn = document.getElementById('passwordLogin');

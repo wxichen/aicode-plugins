@@ -92,7 +92,6 @@ export interface PublicAccount {
   expiresAt: number;
   daysLeft: number;
   expired: boolean;
-  hasApiKey: boolean;
   addedAt: number;
   photon?: number;
   claimState?: ClaimState;
