@@ -322,17 +322,23 @@
         </div>
         <div v-if="hostVersion" class="kv">
           <span class="kv-key">AiCode 版本</span>
-          <span class="kv-val">{{ hostVersion }}</span>
+          <span class="kv-val" :class="metadataSupported ? 'ok' : 'bad'">{{ hostVersion }}<template v-if="!metadataSupported">（版本过旧）</template></span>
         </div>
         <p v-if="state.models.error" class="error-line">{{ state.models.error }}</p>
         <p class="muted">
           在「设置 → 提供商」中选择「Bohrium 网关」即可使用；官方模型网关 API Key 现仅能使用账户余额，
           插件已改为用网页登录态直连会话模型（scix/llm）；模型目录会自动同步。
         </p>
-        <p class="muted">
-          提示：模型的输入/输出窗口与最高思考档位（max）由 AiCode 宿主保存并展示。当前已发布版本尚未支持插件写入
-          完整模型元数据（输入/输出窗口、思考档位），界面会回退为默认窗口和三档 low/medium/high，选最高档时会按 high 发送；
-          插件已按新版接口写入，升级到包含该能力的 AiCode 版本后自动生效，无需重装插件。
+        <p v-if="hostInfoLoaded && metadataSupported" class="muted">
+          模型元数据已支持：模型目录里的输入/输出窗口与思考档位（含最高档 max）会按官方数据生效。
+        </p>
+        <p v-else-if="hostInfoLoaded && hostInfoFailed" class="muted">
+          无法读取当前 AiCode 版本，无法判断模型窗口与思考档位是否生效；可在「设置 → 关于」查看版本。
+        </p>
+        <p v-else-if="hostInfoLoaded" class="error-line reasoning-warn" role="alert">
+          模型思考强度与窗口提示：当前 AiCode 版本（{{ hostVersion || '未知' }}）过旧，不支持插件写入完整模型元数据。
+          模型输入/输出窗口会回退为默认值，思考档位只有 low/medium/high 三档，选「最高」也会按 high 发送。
+          请升级到包含插件模型元数据支持的 AiCode 版本后自动生效，无需重装插件。
         </p>
         <div class="actions">
           <button class="btn primary" :disabled="syncingModels" @click="syncModels">
@@ -540,6 +546,12 @@ function defaultState(): AppState {
 const state = reactive<AppState>(defaultState());
 const pageError = ref('');
 const hostVersion = ref('');
+const hostVersionCode = ref(0);
+const hostInfoLoaded = ref(false);
+const hostInfoFailed = ref(false);
+/** 支持插件写入完整模型元数据（inputTokens/outputTokens/reasoningLevels）的最低宿主 versionCode（即 e018b57a 的提交数）。 */
+const MIN_METADATA_VERSION_CODE = 1443;
+const metadataSupported = computed(() => hostVersionCode.value >= MIN_METADATA_VERSION_CODE);
 const tab = ref<'accounts' | 'tasks' | 'settings'>('accounts');
 const tabs = [
   { value: 'accounts', label: '账号' },
@@ -1081,8 +1093,14 @@ onMounted(() => {
     .info()
     .then((info) => {
       hostVersion.value = info.versionName || '';
+      hostVersionCode.value = typeof info.versionCode === 'number' ? info.versionCode : 0;
     })
-    .catch(() => undefined);
+    .catch(() => {
+      hostInfoFailed.value = true;
+    })
+    .finally(() => {
+      hostInfoLoaded.value = true;
+    });
   pollTimer = window.setInterval(() => {
     void refresh();
   }, 2000);
@@ -1172,6 +1190,7 @@ body {
 .status-item.warn { color: var(--aicode-warning); }
 .status-item.muted { color: var(--aicode-subtle-text); }
 .error-line { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 12.5px; color: var(--aicode-error); background: color-mix(in srgb, var(--aicode-error) 9%, transparent); }
+.reasoning-warn { font-weight: 600; border: 1px solid color-mix(in srgb, var(--aicode-error) 35%, transparent); }
 .divider { height: 1px; background: var(--aicode-subtle-border); margin: 12px 0; }
 .actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
