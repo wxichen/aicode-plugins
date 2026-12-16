@@ -10,9 +10,12 @@
       </span>
     </header>
 
-    <div class="notice-banner" role="note">
-      <strong>官方公告：</strong>邀请活动和 7 项新手任务活动已被官方暂时关闭，需等待官方后续开放。
-      本插件不提供邀请码绑定；新手任务活动重新开放后会自动恢复执行。
+    <div v-if="showNotice" class="notice-banner" role="note">
+      <div class="notice-text">
+        <strong>官方公告：</strong>邀请活动和 7 项新手任务活动已被官方暂时关闭，需等待官方后续开放。
+        本插件不提供邀请码绑定；新手任务活动重新开放后会自动恢复执行。
+      </div>
+      <button class="notice-close" aria-label="关闭官方公告" title="关闭公告" @click="dismissNotice">×</button>
     </div>
 
     <p v-if="pageError" class="error-line" role="alert">{{ pageError }}</p>
@@ -239,6 +242,7 @@
     <template v-else-if="tab === 'tasks'">
       <section class="card">
         <div class="card-title">任务执行记录</div>
+        <p class="muted">每个账号仅保留最近一次任务记录（单次最多 80 行）；页面展示最近 40 条已完成记录，日志最多保留 200 条。</p>
         <aicode-empty v-if="state.jobs.length === 0" text="暂无任务执行记录" />
         <div v-for="job in state.jobs" :key="job.accountId + ':' + job.startedAt" class="job-record">
           <div class="job-head">
@@ -255,7 +259,7 @@
           </div>
           <div v-if="job.summary" class="job-summary">{{ job.summary }}</div>
           <div v-if="job.lines.length" class="job-lines">
-            <div v-for="(line, index) in job.lines" :key="index" class="job-line">{{ line }}</div>
+            <div v-for="(line, index) in job.lines.slice(-40)" :key="index" class="job-line">{{ line }}</div>
           </div>
         </div>
       </section>
@@ -357,6 +361,7 @@
         <p class="muted">
           官方当前已暂时关闭邀请活动和 7 项新手任务活动，等待官方后续开放；本插件不包含邀请码绑定。
         </p>
+        <button v-if="!showNotice" class="link-btn" @click="restoreNotice">重新显示官方公告</button>
       </section>
     </template>
   </div>
@@ -528,6 +533,31 @@ const busyId = ref('');
 const importing = ref(false);
 const importText = ref('');
 const showImport = ref(false);
+const NOTICE_KEY = 'bohrium-gateway-notice-dismissed-v1';
+function readNoticeHidden(): boolean {
+  try {
+    return localStorage.getItem(NOTICE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+const showNotice = ref(!readNoticeHidden());
+function dismissNotice(): void {
+  showNotice.value = false;
+  try {
+    localStorage.setItem(NOTICE_KEY, '1');
+  } catch {
+    // 忽略本地存储不可用
+  }
+}
+function restoreNotice(): void {
+  showNotice.value = true;
+  try {
+    localStorage.removeItem(NOTICE_KEY);
+  } catch {
+    // 忽略本地存储不可用
+  }
+}
 const confirmDelete = ref('');
 const expandedLines = reactive<Record<string, boolean>>({});
 const details = reactive<Record<string, RefreshResult>>({});
@@ -1061,14 +1091,29 @@ body {
 .pill.warn { color: var(--aicode-warning); background: color-mix(in srgb, var(--aicode-warning) 11%, var(--aicode-surface)); }
 .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .notice-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 0 0 10px;
-  padding: 9px 11px;
+  padding: 9px 8px 9px 11px;
   border-radius: 12px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--aicode-warning);
   background: color-mix(in srgb, var(--aicode-warning) 10%, var(--aicode-surface));
   border: 1px solid color-mix(in srgb, var(--aicode-warning) 26%, transparent);
+}
+.notice-text { flex: 1; min-width: 0; }
+.notice-close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+  opacity: 0.7;
 }
 .tabbar { margin-bottom: 10px; }
 .card {

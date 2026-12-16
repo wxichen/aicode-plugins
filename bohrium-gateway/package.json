@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-bohrium-gateway",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "AiCode Bohrium gateway plugin wxichen.bohrium-gateway",
   "type": "module",
   "scripts": {

@@ -78,6 +78,19 @@ const STEP_LABELS: Record<string, string> = {
   daily: '每日任务',
   novice: '新手任务'
 };
+const MAX_JOB_LINES = 80;
+const MAX_JOB_LINE_CHARS = 400;
+const MAX_STATE_JOBS = 40;
+
+function appendJobLines(job: JobState, lines: string[]): void {
+  for (const line of lines) {
+    const text = line.length > MAX_JOB_LINE_CHARS ? `${line.slice(0, MAX_JOB_LINE_CHARS)}…` : line;
+    job.lines.push(text);
+  }
+  if (job.lines.length > MAX_JOB_LINES) {
+    job.lines.splice(0, job.lines.length - MAX_JOB_LINES);
+  }
+}
 
 function stepsFor(action: TaskAction): JobStep[] {
   const keys: string[] =
@@ -147,6 +160,7 @@ export class BohriumApp {
   private batchAction = '';
   private batchDone = 0;
   private batchTotal = 0;
+  private autoAttempted = new Set<string>();
 
   constructor(store = new Store()) {
     this.store = store;
@@ -280,10 +294,16 @@ export class BohriumApp {
       const now = new Date();
       if (beijingMinutes(now) < targetMinutes) return;
       const today = beijingDate(now);
+      for (const key of [...this.autoAttempted]) {
+        if (!key.endsWith(`:${today}`)) this.autoAttempted.delete(key);
+      }
       const accounts = this.store.getAccounts().filter((a) => isAccountUsable(a));
       for (const account of accounts) {
-        if (account.lastAutoDate === today) continue;
+        const attemptKey = `${account.id}:${today}`;
+        if (account.lastAutoDate === today || this.autoAttempted.has(attemptKey)) continue;
         if (this.jobs.get(account.id)?.running) continue;
+        // 即使落盘失败，当天也不再每 30 秒重复补跑，避免日志与请求刷屏
+        this.autoAttempted.add(attemptKey);
         const job = await this.runAction(account.id, 'all', { source: 'auto', markAutoDate: true });
         await this.notify('Bohrium 自动任务', `${account.nickname || account.uid || '账号'}：${job.summary || ''}`);
       }
@@ -512,7 +532,7 @@ export class BohriumApp {
       await this.executeJob(account, action, job);
     } catch (error) {
       job.error = error instanceof Error ? error.message : String(error);
-      job.lines.push(`✗ 执行异常：${job.error}`);
+      appendJobLines(job, [`✗ 执行异常：${job.error}`]);
       warn(`任务执行异常：${job.error}`);
     } finally {
       job.running = false;
@@ -552,13 +572,13 @@ export class BohriumApp {
     if (!status) {
       step.status = 'error';
       step.message = '读取资格失败';
-      job.lines.push('✗ 10000 光子：读取资格失败');
+      appendJobLines(job, ['✗ 10000 光子：读取资格失败']);
       return;
     }
     if (status.received) {
       step.status = 'skip';
       step.message = '已领取过';
-      job.lines.push('· 10000 光子：已领取过（客户端注册赠送）');
+      appendJobLines(job, ['· 10000 光子：已领取过（客户端注册赠送）']);
       await this.store.mutateAccount(account.id, (a) => ({
         ...a,
         claimState: 'received',
@@ -571,7 +591,7 @@ export class BohriumApp {
       if (result.ok) {
         step.status = 'ok';
         step.message = '已领取';
-        job.lines.push(`✓ ${result.text}`);
+        appendJobLines(job, [`✓ ${result.text}`]);
         await refreshProfile(this.store, account.id).catch(() => undefined);
         await this.store.mutateAccount(account.id, (a) => ({
           ...a,
@@ -581,7 +601,7 @@ export class BohriumApp {
       } else {
         step.status = 'error';
         step.message = result.text;
-        job.lines.push(`✗ ${result.text}`);
+        appendJobLines(job, [`✗ ${result.text}`]);
         await this.store.mutateAccount(account.id, (a) => ({
           ...a,
           claimState: 'eligible',
@@ -595,7 +615,7 @@ export class BohriumApp {
       : '服务端未判定为客户端首次登录（需使用官方客户端渠道登录）';
     step.status = 'skip';
     step.message = '不符合资格';
-    job.lines.push(`· 10000 光子：${note}`);
+    appendJobLines(job, [`· 10000 光子：${note}`]);
     await this.store.mutateAccount(account.id, (a) => ({
       ...a,
       claimState: 'ineligible',
@@ -607,7 +627,7 @@ export class BohriumApp {
     const step = stepOf(job, 'daily');
     step.status = 'running';
     const result = await runDailyTasks(account);
-    job.lines.push(...result.lines);
+    appendJobLines(job, result.lines);
     const failed = result.lines.some((line) => line.startsWith('✗'));
     if (result.total === 0) {
       step.status = 'error';
@@ -628,7 +648,7 @@ export class BohriumApp {
     const step = stepOf(job, 'novice');
     step.status = 'running';
     const result = await runNoviceTasks(account);
-    job.lines.push(...result.lines);
+    appendJobLines(job, result.lines);
     if (result.skipped) {
       step.status = 'skip';
       step.message = '官方暂时关闭';
@@ -672,13 +692,20 @@ export class BohriumApp {
         autoDailyTime: settings.autoDailyTime
       },
       accounts: this.store.getAccounts().map(publicAccount),
-      jobs: [...this.jobs.values()]
-        .sort((a, b) => b.startedAt - a.startedAt)
-        .map((job) => ({
-          ...job,
-          steps: job.steps.map((s) => ({ ...s })),
-          lines: [...job.lines]
-        })),
+      jobs: (() => {
+        const sorted = [...this.jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+        const running = sorted.filter((job) => job.running);
+        const finished = sorted
+          .filter((job) => !job.running)
+          .slice(0, Math.max(0, MAX_STATE_JOBS - running.length));
+        return [...running, ...finished]
+          .sort((a, b) => b.startedAt - a.startedAt)
+          .map((job) => ({
+            ...job,
+            steps: job.steps.map((s) => ({ ...s })),
+            lines: [...job.lines]
+          }));
+      })(),
       batch: {
         running: this.batchRunning,
         action: this.batchAction,

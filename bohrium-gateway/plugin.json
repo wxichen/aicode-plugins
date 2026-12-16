@@ -6,7 +6,7 @@
     "default": "Bohrium Gateway",
     "zh-CN": "Bohrium 网关"
   },
-  "version": "1.0.3",
+  "version": "1.0.4",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
