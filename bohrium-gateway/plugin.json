@@ -1,0 +1,96 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "wxichen.bohrium-gateway",
+  "name": {
+    "default": "Bohrium Gateway",
+    "zh-CN": "Bohrium 网关"
+  },
+  "version": "1.0.3",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "Connect a Bohrium account pool to AiCode: registers a local OpenAI-compatible model gateway, supports WeChat QR, phone code, email code and password login plus credential import, and automatically claims the 10000 client photon benefit and daily tasks. The official invite and 7-item novice task activities are temporarily closed; invite-code binding is intentionally omitted.",
+    "zh-CN": "把 Bohrium（玻尔）账号池接入 AiCode：注册本地 OpenAI 兼容模型网关，支持微信扫码、手机号验证码、邮箱验证码、账号密码登录及凭证导入；登录后自动领取官方 Windows 客户端 10000 光子、自动完成每日任务，活动开放后自动完成新手任务。官方目前已暂时关闭邀请活动和 7 项新手任务活动，本插件不包含邀请码绑定。"
+  },
+  "license": "MIT",
+  "icon": "icons/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.cjs",
+    "resident": true
+  },
+  "configPage": "dist/pages/bohrium.html",
+  "contributes": {
+    "providers": [
+      {
+        "id": "bohrium",
+        "name": {
+          "default": "Bohrium Gateway",
+          "zh-CN": "Bohrium 网关"
+        },
+        "description": {
+          "default": "Local OpenAI-compatible gateway backed by the plugin's Bohrium account pool.",
+          "zh-CN": "由插件维护的 Bohrium 账号池提供的本地 OpenAI 兼容模型网关。"
+        },
+        "format": "openai",
+        "baseUrl": "http://127.0.0.1:18980/v1"
+      }
+    ],
+    "hooks": [
+      {
+        "id": "boot",
+        "event": "app.started",
+        "handler": "hooks.init"
+      },
+      {
+        "id": "enabled",
+        "event": "plugin.enabled",
+        "handler": "hooks.init"
+      }
+    ],
+    "tools": [
+      {
+        "id": "status",
+        "title": {
+          "default": "Bohrium Status",
+          "zh-CN": "Bohrium 账号状态"
+        },
+        "description": {
+          "default": "Show Bohrium accounts, photon balances, gateway status and the latest task results without exposing secrets.",
+          "zh-CN": "查看 Bohrium 账号列表、光子余额、网关状态与最近一次任务结果，不返回任何密钥。"
+        },
+        "inputSchema": "schemas/status.input.json",
+        "handler": "tools.status"
+      },
+      {
+        "id": "run_tasks",
+        "title": {
+          "default": "Run Bohrium Tasks",
+          "zh-CN": "执行 Bohrium 任务"
+        },
+        "description": {
+          "default": "Run Bohrium benefits/tasks for one account or all accounts: claim the 10000 client photon benefit, complete daily tasks, or complete novice tasks when the activity is open. Returns when finished or reports that the job is still running.",
+          "zh-CN": "为一个或全部 Bohrium 账号执行任务：领取客户端 10000 光子、完成每日任务，或在新手任务活动开放时完成新手任务。任务结束后返回结果，否则提示仍在运行。"
+        },
+        "inputSchema": "schemas/runTasks.input.json",
+        "handler": "tools.runTasks"
+      }
+    ],
+    "uiEntries": [
+      {
+        "id": "bohrium",
+        "title": {
+          "default": "Bohrium Gateway",
+          "zh-CN": "Bohrium 网关"
+        },
+        "slot": "drawer.footer",
+        "page": "dist/pages/bohrium.html",
+        "icon": "cloud"
+      }
+    ]
+  }
+}

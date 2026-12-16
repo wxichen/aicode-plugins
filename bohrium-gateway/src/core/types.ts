@@ -1,0 +1,112 @@
+export interface ModelInfo {
+  id: string;
+  name: string;
+  ctx: number;
+  maxOut: number;
+  vision: boolean;
+  reasoning: boolean;
+  efforts: string[];
+  protocols: string[];
+  vendor: string;
+}
+
+export type ClaimState = 'unknown' | 'received' | 'eligible' | 'ineligible';
+
+export interface Account {
+  id: string;
+  uid: string;
+  orgId: string;
+  nickname: string;
+  token: string;
+  expiresAt: number;
+  apiKey: string;
+  apiKeyId: string;
+  addedAt: number;
+  disabled: boolean;
+  photon?: number;
+  claimState?: ClaimState;
+  claimNote?: string;
+  dailyDate?: string;
+  dailyDone?: number;
+  dailyTotal?: number;
+  noviceOpen?: boolean;
+  noviceDone?: number;
+  noviceTotal?: number;
+  lastStatusAt?: number;
+  lastTaskAt?: number;
+  lastTaskSummary?: string;
+  lastTaskLines?: string[];
+  lastAutoDate?: string;
+  lastError?: string;
+}
+
+export interface Settings {
+  gatewayToken: string;
+  autoDailyEnabled: boolean;
+  autoDailyTime: string;
+  models: ModelInfo[];
+  modelsAt: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  gatewayToken: '',
+  autoDailyEnabled: true,
+  autoDailyTime: '09:05',
+  models: [],
+  modelsAt: 0
+};
+
+export type JobStepStatus = 'pending' | 'running' | 'ok' | 'skip' | 'error';
+
+export interface JobStep {
+  key: string;
+  label: string;
+  status: JobStepStatus;
+  message?: string;
+}
+
+export interface JobState {
+  accountId: string;
+  action: string;
+  running: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  steps: JobStep[];
+  lines: string[];
+  summary?: string;
+  error?: string;
+}
+
+export interface LogEntry {
+  at: number;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface PublicAccount {
+  id: string;
+  uid: string;
+  orgId: string;
+  nickname: string;
+  disabled: boolean;
+  expiresAt: number;
+  daysLeft: number;
+  expired: boolean;
+  hasApiKey: boolean;
+  addedAt: number;
+  photon?: number;
+  claimState?: ClaimState;
+  claimNote?: string;
+  dailyDate?: string;
+  dailyDone?: number;
+  dailyTotal?: number;
+  noviceOpen?: boolean;
+  noviceDone?: number;
+  noviceTotal?: number;
+  lastStatusAt?: number;
+  lastTaskAt?: number;
+  lastTaskSummary?: string;
+  lastTaskLines?: string[];
+  lastAutoDate?: string;
+  lastError?: string;
+}

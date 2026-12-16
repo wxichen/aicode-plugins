@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["all", "claim", "daily", "novice"],
+      "description": "要执行的任务：all=领取 10000 光子 + 每日任务 + 新手任务（若开放）；claim=仅领取 10000 光子；daily=仅每日任务；novice=仅新手任务。"
+    },
+    "accountId": {
+      "type": "string",
+      "description": "账号 ID（可选）。省略时对所有启用账号依次执行。"
+    }
+  },
+  "required": ["action"],
+  "additionalProperties": false
+}

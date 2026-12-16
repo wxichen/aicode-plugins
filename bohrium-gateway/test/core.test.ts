@@ -1,0 +1,508 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  accountIdFor,
+  daysLeft,
+  isAccountExpired,
+  isAccountUsable,
+  parseImportAccounts,
+  publicAccount
+} from '../src/core/accounts';
+import { GatewayServer, type GatewayCallEntry } from '../src/core/gateway';
+import { httpRequest } from '../src/core/http';
+import { apiErrorText, encryptLoginPassword, normalizePhone } from '../src/core/loginPortal';
+import {
+  identityOrgId,
+  identityUid,
+  isExpiredToken,
+  isValidBohriumToken,
+  jwtIdentity,
+  jwtPayload,
+  tokenExpiresAt
+} from '../src/core/jwt';
+import { defaultModel, normalizeEffort, parseModelList, resolveModelName } from '../src/core/models';
+import { Store, type SecretBackend } from '../src/core/store';
+import type { Account, ModelInfo } from '../src/core/types';
+
+function b64url(value: unknown): string {
+  return Buffer.from(JSON.stringify(value))
+    .toString('base64')
+    .replace(/=+$/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+function makeToken(payload: Record<string, unknown>, sig = 'synthetic-signature'): string {
+  return `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url(payload)}.${sig}`;
+}
+
+const futureExp = Math.floor(Date.now() / 1000) + 90 * 86400;
+const accountToken = makeToken({
+  exp: futureExp,
+  orig_iat: Math.floor(Date.now() / 1000),
+  identity: {
+    userId: 123456,
+    orgId: 654321,
+    env: 'prod',
+    bizUserId: 123456,
+    bizCode: 'bohr',
+    userType: 'bohrVersion',
+    loginType: 2,
+    oauthType: 0
+  }
+});
+
+function testJwt(): void {
+  assert.ok(isValidBohriumToken(accountToken));
+  assert.ok(!isValidBohriumToken('not-a-token'));
+  assert.ok(!isValidBohriumToken('a.b.c'));
+  const payload = jwtPayload(accountToken);
+  assert.equal(payload?.exp, futureExp);
+  const identity = jwtIdentity(accountToken);
+  assert.equal(identityUid(accountToken), '123456');
+  assert.equal(identityOrgId(accountToken), '654321');
+  assert.equal(identity?.bizCode, 'bohr');
+  assert.equal(tokenExpiresAt(accountToken), futureExp * 1000);
+  assert.equal(isExpiredToken(accountToken), false);
+  const expired = makeToken({ exp: Math.floor(Date.now() / 1000) - 60 });
+  assert.equal(isExpiredToken(expired), true);
+  assert.equal(tokenExpiresAt(expired) > 0, true);
+  // payload 长度 %4==3 的无填充 base64url 必须能解出来
+  let mod = '';
+  for (let i = 0; i < 20; i += 1) {
+    const candidate = makeToken({ exp: futureExp, identity: { userId: 1 }, pad: 'x'.repeat(i) });
+    if (candidate.split('.')[1].length % 4 === 3) {
+      mod = candidate;
+      break;
+    }
+  }
+  assert.ok(mod !== '');
+  assert.equal(mod.split('.')[1].length % 4, 3);
+  assert.equal((jwtPayload(mod)?.identity as Record<string, unknown> | undefined)?.userId, 1);
+}
+
+function testImportParsing(): void {
+  const oldExport = {
+    region: 'domestic',
+    priority: 100,
+    disabled: false,
+    apiKey: 'cpa_test_key_should_not_leak',
+    apiKeyId: 'key-id-123',
+    auth: {
+      accessToken: accountToken,
+      refreshToken: '',
+      domain: 'www.bohrium.com',
+      enterpriseId: '654321',
+      expiresAt: futureExp * 1000
+    },
+    account: {
+      uid: '123456',
+      nickname: 'bohr-test',
+      enterpriseId: '654321'
+    }
+  };
+  const one = parseImportAccounts(JSON.stringify(oldExport));
+  assert.equal(one.length, 1);
+  assert.equal(one[0].token, accountToken);
+  assert.equal(one[0].apiKey, 'cpa_test_key_should_not_leak');
+  assert.equal(one[0].apiKeyId, 'key-id-123');
+  assert.equal(one[0].uid, '123456');
+  assert.equal(one[0].nickname, 'bohr-test');
+  assert.equal(one[0].orgId, '654321');
+  assert.equal(one[0].expiresAt, futureExp * 1000);
+
+  const arrayImport = parseImportAccounts(JSON.stringify([oldExport, { accessToken: accountToken }]));
+  assert.equal(arrayImport.length, 1);
+
+  const raw = parseImportAccounts(`  ${accountToken}  `);
+  assert.equal(raw.length, 1);
+  assert.equal(raw[0].token, accountToken);
+  assert.deepEqual(parseImportAccounts('not a token'), []);
+  assert.deepEqual(parseImportAccounts(''), []);
+  assert.equal(accountIdFor('123456', accountToken), 'u123456');
+  assert.ok(accountIdFor('', accountToken).startsWith('t'));
+}
+
+function testAccountsModel(): void {
+  const account: Account = {
+    id: 'u1',
+    uid: '1',
+    orgId: '2',
+    nickname: 'tester',
+    token: accountToken,
+    expiresAt: Date.now() + 10 * 86400000,
+    apiKey: 'cpa_x',
+    apiKeyId: 'id',
+    addedAt: 1,
+    disabled: false
+  };
+  assert.equal(daysLeft(account), 10);
+  assert.equal(isAccountExpired(account), false);
+  assert.equal(isAccountUsable(account), true);
+  assert.equal(isAccountUsable({ ...account, disabled: true }), false);
+  assert.equal(isAccountUsable({ ...account, expiresAt: Date.now() - 1000 }), false);
+  const pub = publicAccount(account);
+  assert.equal((pub as unknown as Record<string, unknown>).token, undefined);
+  assert.equal((pub as unknown as Record<string, unknown>).apiKey, undefined);
+  assert.equal(pub.hasApiKey, true);
+}
+
+function testModels(): void {
+  const payload = {
+    data: [
+      {
+        id: 'deepseek-v4.1-flash-1214',
+        display_name: 'DeepSeek V4.1 Flash 1214',
+        protocols: ['chat', 'responses', 'messages'],
+        lifecycle: 'active',
+        context_length: 1000000,
+        max_tokens: 384000,
+        supports_image_in: true,
+        supports_reasoning: true,
+        owned_by: 'model-gateway',
+        gateway: {
+          limits: { context_window_tokens: 1000000, max_output_tokens: 384000 },
+          modalities: { input: ['text', 'image'] },
+          reasoning: { supported: true, effort: { levels: ['low', 'high', 'max'] } }
+        }
+      },
+      {
+        id: 'image-only',
+        display_name: 'Image',
+        protocols: ['images'],
+        lifecycle: 'active'
+      },
+      {
+        id: 'retired-model',
+        display_name: 'Retired',
+        protocols: ['chat'],
+        lifecycle: 'deprecated'
+      },
+      {
+        id: 'kimi-k2.6',
+        display_name: 'Kimi K2.6',
+        protocols: ['chat'],
+        lifecycle: 'active',
+        context_length: 262144,
+        max_tokens: 16384,
+        supports_image_in: false,
+        supports_reasoning: true,
+        gateway: { reasoning: { effort: { levels: ['low', 'medium', 'high'] } } }
+      }
+    ]
+  };
+  const models = parseModelList(payload);
+  assert.equal(models.length, 2);
+  assert.equal(models[0].id, 'deepseek-v4.1-flash-1214');
+  assert.equal(models[0].name, 'DeepSeek V4.1 Flash 1214');
+  assert.equal(models[0].ctx, 1000000);
+  assert.equal(models[0].maxOut, 384000);
+  assert.equal(models[0].vision, true);
+  assert.deepEqual(models[0].efforts, ['low', 'high', 'max']);
+  assert.equal(models[1].ctx, 262144);
+  assert.equal(models[1].maxOut, 16384);
+  assert.equal(models[1].vision, false);
+
+  assert.equal(defaultModel(models), 'deepseek-v4.1-flash-1214');
+  assert.equal(resolveModelName('', models), 'deepseek-v4.1-flash-1214');
+  assert.equal(resolveModelName('auto', models), 'deepseek-v4.1-flash-1214');
+  assert.equal(resolveModelName('cn:kimi-k2.6', models), 'kimi-k2.6');
+  assert.equal(resolveModelName('global:custom', models), 'custom');
+
+  const ds = models[0];
+  const kimi = models[1];
+  assert.equal(normalizeEffort(ds, undefined), null);
+  assert.equal(normalizeEffort(ds, ''), null);
+  assert.equal(normalizeEffort(ds, 'medium'), 'low');
+  assert.equal(normalizeEffort(ds, 'max'), 'max');
+  assert.equal(normalizeEffort(ds, 'none'), null);
+  assert.equal(normalizeEffort(kimi, 'high'), 'high');
+  assert.equal(normalizeEffort(kimi, 'max'), 'high');
+  assert.equal(normalizeEffort(undefined, 'high'), 'high');
+  assert.equal(normalizeEffort(undefined, 'off'), null);
+}
+
+function testLoginHelpers(): void {
+  assert.equal(normalizePhone('13800138000'), '+8613800138000');
+  assert.equal(normalizePhone('138 0013-8000'), '+8613800138000');
+  assert.equal(normalizePhone('+8613800138000'), '+8613800138000');
+  assert.equal(normalizePhone('8613800138000'), '+8613800138000');
+  assert.equal(normalizePhone('+14155550123'), '+14155550123');
+  assert.throws(() => normalizePhone(''), /请输入手机号/);
+  assert.throws(() => normalizePhone('abc'), /手机号格式不正确/);
+
+  const encrypted = encryptLoginPassword('helloWorld123');
+  const first = Buffer.from(encrypted, 'base64').toString('ascii');
+  const ciphertext = Buffer.from(first, 'base64');
+  const key = Buffer.from('pxQ$|2ydTBu<5@+P', 'utf8');
+  const decipher = crypto.createDecipheriv('aes-128-cbc', key, key);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  assert.equal(plain, 'helloWorld123');
+  assert.notEqual(first, encrypted);
+
+  assert.equal(
+    apiErrorText({ code: 180014, error: { msg: 'The verification code is error.' } }, 'fallback'),
+    'The verification code is error.'
+  );
+  assert.equal(apiErrorText({ code: 180015 }, 'fallback'), 'code=180015');
+  assert.equal(apiErrorText(null, 'fallback'), 'fallback');
+}
+
+function testStore(): Promise<void> {
+  class MemoryBackend implements SecretBackend {
+    map = new Map<string, string>();
+    async get(key: string): Promise<string> {
+      return this.map.get(key) ?? '';
+    }
+    async set(key: string, value: string): Promise<void> {
+      this.map.set(key, value);
+    }
+    async delete(key: string): Promise<void> {
+      this.map.delete(key);
+    }
+  }
+  return (async () => {
+    const backend = new MemoryBackend();
+    const store = new Store(backend);
+    await store.init();
+    assert.equal(store.getSettings().gatewayToken.length, 48);
+    assert.equal(store.getSettings().autoDailyEnabled, true);
+    assert.equal(store.getSettings().autoDailyTime, '09:05');
+
+    const account: Account = {
+      id: 'u9',
+      uid: '9',
+      orgId: '99',
+      nickname: 'nine',
+      token: accountToken,
+      expiresAt: Date.now() + 100000,
+      apiKey: 'cpa_secret',
+      apiKeyId: 'kid',
+      addedAt: Date.now(),
+      disabled: false
+    };
+    await store.upsertAccount(account);
+    await store.saveSettings({ autoDailyTime: '08:30', autoDailyEnabled: false });
+    assert.ok([...backend.map.keys()].some((k) => k.startsWith('bohrium-a-')));
+
+    const store2 = new Store(backend);
+    await store2.init();
+    assert.equal(store2.getAccounts().length, 1);
+    assert.equal(store2.getAccount('u9')?.apiKey, 'cpa_secret');
+    assert.equal(store2.getSettings().autoDailyTime, '08:30');
+    assert.equal(store2.getSettings().autoDailyEnabled, false);
+    assert.equal(store2.getSettings().gatewayToken, store.getSettings().gatewayToken);
+
+    await store2.mutateAccount('u9', (a) => ({ ...a, photon: 1234 }));
+    assert.equal(store2.getAccount('u9')?.photon, 1234);
+    await store2.removeAccount('u9');
+    assert.equal(store2.getAccounts().length, 0);
+    const store3 = new Store(backend);
+    await store3.init();
+    assert.equal(store3.getAccounts().length, 0);
+  })();
+}
+
+async function testGateway(): Promise<void> {
+  const seen: Array<{ auth: string; model: string; stream: boolean; effort?: string }> = [];
+  const upstream = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      const auth = String(req.headers.authorization ?? '');
+      seen.push({
+        auth,
+        model: String(body.model ?? ''),
+        stream: body.stream === true,
+        effort: typeof body.reasoning_effort === 'string' ? body.reasoning_effort : undefined
+      });
+      if (auth === 'Bearer keyA') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'bad key' } }));
+        return;
+      }
+      if (body.stream === true) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '你好' }, finish_reason: null }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          id: 'chatcmpl-test',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 }
+        })
+      );
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+
+  const now = Date.now();
+  const accounts: Account[] = [
+    {
+      id: 'u1',
+      uid: '1',
+      orgId: '1',
+      nickname: 'A',
+      token: 'token-a',
+      expiresAt: now + 86400000,
+      apiKey: 'keyA',
+      apiKeyId: '1',
+      addedAt: 1,
+      disabled: false
+    },
+    {
+      id: 'u2',
+      uid: '2',
+      orgId: '2',
+      nickname: 'B',
+      token: 'token-b',
+      expiresAt: now + 86400000,
+      apiKey: 'keyB',
+      apiKeyId: '2',
+      addedAt: 2,
+      disabled: false
+    }
+  ];
+  const models: ModelInfo[] = [
+    {
+      id: 'deepseek-v4.1-flash-1214',
+      name: 'DeepSeek V4.1 Flash 1214',
+      ctx: 1000000,
+      maxOut: 384000,
+      vision: true,
+      reasoning: true,
+      efforts: ['low', 'high', 'max'],
+      protocols: ['chat'],
+      vendor: 'model-gateway'
+    }
+  ];
+  const calls: GatewayCallEntry[] = [];
+  const logs: string[] = [];
+  const gateway = new GatewayServer(
+    {
+      accounts: () => accounts,
+      models: () => models,
+      authToken: () => 'local-token',
+      ensureApiKey: async () => '',
+      log: (message) => logs.push(message),
+      onCall: (entry) => calls.push(entry),
+      upstreamBase: `http://127.0.0.1:${upstreamPort}`
+    },
+    0,
+    '127.0.0.1'
+  );
+  const port = await gateway.start();
+  const base = `http://127.0.0.1:${port}/v1`;
+
+  try {
+    const health = await httpRequest(`http://127.0.0.1:${port}/health`);
+    assert.equal(health.status, 200);
+    assert.equal(JSON.parse(health.text).accounts, 2);
+
+    const unauth = await httpRequest(`${base}/models`, { method: 'GET' });
+    assert.equal(unauth.status, 401);
+    const modelsResp = await httpRequest(`${base}/models`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer local-token' }
+    });
+    assert.equal(modelsResp.status, 200);
+    assert.equal(JSON.parse(modelsResp.text).data[0].id, 'deepseek-v4.1-flash-1214');
+
+    const streamResp = await httpRequest(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer local-token',
+        'Content-Type': 'application/json',
+        'X-AiCode-Session-Id': 'session-1'
+      },
+      body: JSON.stringify({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'hi' }],
+        stream: true,
+        reasoning_effort: 'medium'
+      })
+    });
+    assert.equal(streamResp.status, 200);
+    assert.ok(streamResp.text.includes('你好'));
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].auth, 'Bearer keyA');
+    assert.equal(seen[1].auth, 'Bearer keyB');
+    assert.equal(seen[1].model, 'deepseek-v4.1-flash-1214');
+    assert.equal(seen[1].stream, true);
+    assert.equal(seen[1].effort, 'low');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].status, 401);
+    assert.equal(calls[1].status, 200);
+
+    const beforeSticky = seen.length;
+    const jsonResp = await httpRequest(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer local-token',
+        'Content-Type': 'application/json',
+        'X-AiCode-Session-Id': 'session-1'
+      },
+      body: JSON.stringify({
+        model: 'cn:deepseek-v4.1-flash-1214',
+        messages: [{ role: 'user', content: 'hi again' }],
+        stream: false
+      })
+    });
+    assert.equal(jsonResp.status, 200);
+    assert.equal(JSON.parse(jsonResp.text).choices[0].message.content, 'ok');
+    assert.equal(seen.length, beforeSticky + 1);
+    assert.equal(seen[seen.length - 1].auth, 'Bearer keyB');
+    assert.equal(seen[seen.length - 1].model, 'deepseek-v4.1-flash-1214');
+
+    const badJson = await httpRequest(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer local-token',
+        'Content-Type': 'application/json'
+      },
+      body: '{bad json'
+    });
+    assert.equal(badJson.status, 400);
+
+    const noMessages = await httpRequest(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer local-token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ model: 'auto' })
+    });
+    assert.equal(noMessages.status, 400);
+  } finally {
+    await gateway.stop();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+}
+
+async function main(): Promise<void> {
+  testJwt();
+  testImportParsing();
+  testAccountsModel();
+  testModels();
+  testLoginHelpers();
+  await testStore();
+  await testGateway();
+  console.log('核心与网关测试全部通过');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -1,0 +1,34 @@
+name: release-bohrium-gateway
+
+on:
+  push:
+    tags: ['bohrium-gateway-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install
+        working-directory: bohrium-gateway
+        run: npm ci
+      - name: Typecheck and build
+        working-directory: bohrium-gateway
+        run: |
+          npm run typecheck
+          npm run build
+      - name: Package
+        working-directory: bohrium-gateway
+        run: |
+          id=$(node -p "require('./plugin.json').id")
+          version=$(node -p "require('./plugin.json').version")
+          zip -r "../${id}_${version}.zip" plugin.json dist schemas icons/icon.png
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: '*.zip'
