@@ -226,8 +226,11 @@ export async function ensureProviderRegistered(baseUrl: string): Promise<void> {
       options: { useResponseApi: false, useResponseWebSocket: false }
     });
   } catch (e) {
-    // 旧宿主根据清单 contributes.providers 自动建提供商，没有 register 方法
-    if ((e as { code?: string })?.code === 'METHOD_UNKNOWN') return;
+    // 旧宿主按清单 contributes.providers 自动建提供商，没有 register 方法；
+    // 宿主穿透层可能把 PluginHostException 的 code 统一为 HOST_ERROR，只能看 message。
+    const code = (e as { code?: string })?.code;
+    const message = e instanceof Error ? e.message : String(e);
+    if (code === 'METHOD_UNKNOWN' || /unknown host method/i.test(message)) return;
     throw e;
   }
 }

@@ -1,14 +1,14 @@
 {
   "name": "aicode-plugin-bohrium-gateway",
   "private": true,
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "AiCode Bohrium gateway plugin wxichen.bohrium-gateway",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node test/run.mjs && node test/e2e.test.mjs"
+    "test": "npm run build && node test/run.mjs && node test/e2e.test.mjs && node test/oldhost.test.mjs"
   },
   "devDependencies": {
     "@jieapi/plugin-sdk": "^0.1.0",
