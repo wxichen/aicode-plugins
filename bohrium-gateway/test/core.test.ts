@@ -301,6 +301,38 @@ function testStore(): Promise<void> {
     const store3 = new Store(backend);
     await store3.init();
     assert.equal(store3.getAccounts().length, 0);
+
+    // 旧版目录（API Key 网关）无 modelsSource 字段：升级后应作废旧缓存，启动时重新拉取
+    const legacy = new MemoryBackend();
+    legacy.map.set(
+      'bohrium-settings',
+      JSON.stringify({
+        gatewayToken: 'a'.repeat(48),
+        autoDailyEnabled: true,
+        autoDailyTime: '09:05',
+        models: [{ id: 'deepseek-v4.1-flash-1214', name: '旧目录模型', ctx: 1, maxOut: 1, vision: false, reasoning: false, efforts: [], protocols: ['chat'], vendor: 'x' }],
+        modelsAt: Date.now()
+      })
+    );
+    const legacyStore = new Store(legacy);
+    await legacyStore.init();
+    const afterMigration = legacyStore.getSettings();
+    assert.equal(afterMigration.modelsSource, 'sigma-llm-v1');
+    assert.equal(afterMigration.models.length, 0);
+    assert.equal(afterMigration.modelsAt, 0);
+
+    // 已是当前来源的缓存保留，不算过期
+    const current = new Store(legacy);
+    await current.saveSettings({
+      models: [{ id: 'dsflash-high', name: 'DeepSeek V4.1 Flash 1214', ctx: 1000000, maxOut: 384000, vision: false, reasoning: true, efforts: ['low', 'high', 'max'], protocols: ['chat'], vendor: 'sigma' }],
+      modelsAt: 1234,
+      modelsSource: 'sigma-llm-v1'
+    });
+    const currentStore = new Store(legacy);
+    await currentStore.init();
+    assert.equal(currentStore.getSettings().models.length, 1);
+    assert.equal(currentStore.getSettings().models[0].id, 'dsflash-high');
+    assert.equal(currentStore.getSettings().modelsAt, 1234);
   })();
 }
 

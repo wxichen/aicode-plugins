@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { hostCall } from '@jieapi/plugin-sdk';
-import { DEFAULT_SETTINGS, type Account, type Settings } from './types';
+import { DEFAULT_SETTINGS, MODELS_SOURCE, type Account, type Settings } from './types';
 
 export interface SecretBackend {
   get(key: string): Promise<string>;
@@ -56,12 +56,14 @@ function normalizeSettings(raw: unknown): Settings {
   const base: Settings = { ...DEFAULT_SETTINGS, models: [] };
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Record<string, unknown>;
+  const source = typeof obj.modelsSource === 'string' ? obj.modelsSource : '';
   return {
     gatewayToken: typeof obj.gatewayToken === 'string' ? obj.gatewayToken : '',
     autoDailyEnabled: typeof obj.autoDailyEnabled === 'boolean' ? obj.autoDailyEnabled : base.autoDailyEnabled,
     autoDailyTime: typeof obj.autoDailyTime === 'string' && /^\d{2}:\d{2}$/.test(obj.autoDailyTime) ? obj.autoDailyTime : base.autoDailyTime,
     models: normalizeModels(obj.models),
-    modelsAt: typeof obj.modelsAt === 'number' ? obj.modelsAt : 0
+    modelsAt: source === MODELS_SOURCE && typeof obj.modelsAt === 'number' ? obj.modelsAt : 0,
+    modelsSource: source
   };
 }
 
@@ -130,6 +132,11 @@ export class Store {
       parsed = null;
     }
     this.settings = normalizeSettings(parsed);
+    if (this.settings.modelsSource !== MODELS_SOURCE) {
+      // 旧版（API Key 网关目录）缓存与当前 Sigma 目录不是同一套模型 id，直接作废
+      this.settings.models = [];
+      this.settings.modelsAt = 0;
+    }
 
     const rawIndex = await this.backend.get(KEY_INDEX);
     let ids: string[] = [];
@@ -157,6 +164,12 @@ export class Store {
     let dirty = false;
     if (!this.settings.gatewayToken) {
       this.settings.gatewayToken = crypto.randomBytes(24).toString('hex');
+      dirty = true;
+    }
+    if (this.settings.modelsSource !== MODELS_SOURCE) {
+      this.settings.modelsSource = MODELS_SOURCE;
+      this.settings.models = [];
+      this.settings.modelsAt = 0;
       dirty = true;
     }
     if (!parsed) dirty = true;

@@ -11,6 +11,7 @@ import {
 import { httpRequest } from './http';
 import { info, warn } from './log';
 import type { Store } from './store';
+import { MODELS_SOURCE } from './types';
 import type { Account, ModelInfo } from './types';
 
 export const PROVIDER_ID = 'bohrium';
@@ -243,7 +244,7 @@ export async function syncModelsToHost(models: ModelInfo[]): Promise<SyncModelsR
 
 export async function refreshModels(store: Store): Promise<{ count: number; sync: SyncModelsResult }> {
   const fetched = await fetchModelsFromUpstream(store.getAccounts());
-  await store.saveSettings({ models: fetched.models, modelsAt: Date.now() });
+  await store.saveSettings({ models: fetched.models, modelsAt: Date.now(), modelsSource: MODELS_SOURCE });
   const sync = await syncModelsToHost(fetched.models);
   info(`模型目录已更新：${fetched.models.length} 个对话模型（使用 ${fetched.usedAccountId}）`);
   return { count: fetched.models.length, sync };

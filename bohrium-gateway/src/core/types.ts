@@ -46,14 +46,20 @@ export interface Settings {
   autoDailyTime: string;
   models: ModelInfo[];
   modelsAt: number;
+  /** 模型目录来源版本：变更时旧缓存作废，启动后强制重新拉取。 */
+  modelsSource: string;
 }
+
+/** Sigma 登录态直调目录（1.0.5 起使用）；旧版官方 API Key 网关目录已弃用。 */
+export const MODELS_SOURCE = 'sigma-llm-v1';
 
 export const DEFAULT_SETTINGS: Settings = {
   gatewayToken: '',
   autoDailyEnabled: true,
   autoDailyTime: '09:05',
   models: [],
-  modelsAt: 0
+  modelsAt: 0,
+  modelsSource: ''
 };
 
 export type JobStepStatus = 'pending' | 'running' | 'ok' | 'skip' | 'error';

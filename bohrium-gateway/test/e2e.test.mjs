@@ -72,7 +72,8 @@ const secrets = new Map([
       autoDailyEnabled: true,
       autoDailyTime: '09:05',
       models: [modelA, modelB],
-      modelsAt: Date.now()
+      modelsAt: Date.now(),
+      modelsSource: 'sigma-llm-v1'
     })
   ]
 ]);
