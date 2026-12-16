@@ -61,6 +61,7 @@ function normalizeModel(raw: unknown): ModelInfo | null {
       if (value) efforts.push(value);
     }
   }
+  const defaultEffort = asString(obj.reasoning_effort).trim();
   const ctx =
     asNumber(limits?.context_window_tokens) ||
     asNumber(obj.context_length) ||
@@ -86,6 +87,9 @@ function normalizeModel(raw: unknown): ModelInfo | null {
     vision,
     reasoning,
     efforts,
+    defaultEffort: defaultEffort || undefined,
+    isDefault: presentation?.default === true,
+    sortOrder: typeof presentation?.sortOrder === 'number' ? presentation.sortOrder : undefined,
     protocols,
     vendor: asString(obj.owned_by)
   };
@@ -112,11 +116,26 @@ export function parseModelList(payload: unknown): ModelInfo[] {
     seen.add(model.id);
     models.push(model);
   }
-  return models;
+  return sortModels(models);
+}
+
+/** 官方 presentation.sortOrder 升序；无 sortOrder 的保持原顺序排在后面。 */
+function sortModels(models: ModelInfo[]): ModelInfo[] {
+  return models
+    .map((model, index) => ({ model, index }))
+    .sort((a, b) => {
+      const ao = a.model.sortOrder;
+      const bo = b.model.sortOrder;
+      if (ao !== undefined && bo !== undefined && ao !== bo) return ao - bo;
+      if (ao !== undefined && bo === undefined) return -1;
+      if (ao === undefined && bo !== undefined) return 1;
+      return a.index - b.index;
+    })
+    .map((item) => item.model);
 }
 
 export function defaultModel(models: ModelInfo[]): string {
-  return models[0]?.id || 'dsflash-high';
+  return models.find((m) => m.isDefault)?.id || models[0]?.id || 'dsflash-high';
 }
 
 export function resolveModelName(raw: string, models: ModelInfo[]): string {
@@ -213,6 +232,22 @@ interface HostProviderModels {
   selectedModel?: string;
 }
 
+/** 宿主 `host.providers.addModel` 支持的模型元数据（新版宿主合并写入，旧版只读 contextTokens）。 */
+interface ProviderModelMetadata {
+  displayName?: string;
+  contextTokens?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  supportsTools?: boolean;
+  supportsVision?: boolean;
+  supportsReasoning?: boolean;
+  supportsCustomTemperature?: boolean;
+  supportsImageOutput?: boolean;
+  reasoningLevels?: string[] | null;
+  reasoningCanDisable?: boolean;
+  reasoningDefaultLevel?: string | null;
+}
+
 export async function syncModelsToHost(models: ModelInfo[]): Promise<SyncModelsResult> {
   if (models.length === 0) return { added: 0, removed: 0, total: 0, selectedModel: '' };
   const before = await hostCall<HostProviderModels>('host.providers.listModels', { providerId: PROVIDER_ID });
@@ -221,12 +256,28 @@ export async function syncModelsToHost(models: ModelInfo[]): Promise<SyncModelsR
   let added = 0;
   let removed = 0;
   for (const model of models) {
-    const params: { providerId: string; model: string; contextTokens?: number } = {
+    // 宿主会用模型 id 去查 models.dev 目录；Sigma 模型名（dsflash-high 等）匹配不到，必须由插件写入完整元数据。
+    const params: ProviderModelMetadata & { providerId: string; model: string } = {
       providerId: PROVIDER_ID,
-      model: model.id
+      model: model.id,
+      displayName: model.name || model.id,
+      supportsTools: true,
+      supportsVision: model.vision,
+      supportsReasoning: model.reasoning || model.efforts.length > 0,
+      supportsCustomTemperature: true,
+      supportsImageOutput: false
     };
-    if (model.ctx > 0) params.contextTokens = Math.min(model.ctx, 10_000_000);
-    await hostCall('host.providers.addModel', params);
+    if (model.ctx > 0) {
+      params.contextTokens = Math.min(model.ctx, 10_000_000);
+      params.inputTokens = Math.min(model.ctx, 10_000_000);
+    }
+    if (model.maxOut > 0) params.outputTokens = Math.min(model.maxOut, 100_000_000);
+    if (params.supportsReasoning) {
+      params.reasoningLevels = model.efforts.length > 0 ? [...model.efforts] : null;
+      params.reasoningDefaultLevel = model.defaultEffort ?? null;
+      params.reasoningCanDisable = false;
+    }
+    await hostCall('host.providers.addModel', { ...params });
     if (!existing.has(model.id)) added += 1;
   }
   const stale = [...existing].filter((id) => !wanted.has(id));

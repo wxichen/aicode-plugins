@@ -221,6 +221,58 @@ function testModels(): void {
   assert.equal(normalizeEffort(kimi, 'max'), 'high');
   assert.equal(normalizeEffort(undefined, 'high'), 'high');
   assert.equal(normalizeEffort(undefined, 'off'), null);
+
+  // Sigma 登录态目录：presentation.sortOrder/default + reasoning_efforts
+  const sigma = parseModelList({
+    data: [
+      {
+        id: 'glm-5.4',
+        api: 'chat_completions',
+        name: 'GLM-5.4',
+        context_window: 1000000,
+        max_output_tokens: 131072,
+        input: ['text', 'image'],
+        reasoning_effort: 'high',
+        reasoning_efforts: ['low', 'high', 'max'],
+        presentation: { visible: true, sortOrder: 50 }
+      },
+      {
+        id: 'dspro-high',
+        api: 'chat_completions',
+        name: 'DeepSeek V4 Pro',
+        context_window: 1000000,
+        max_output_tokens: 384000,
+        input: ['text'],
+        reasoning_effort: 'high',
+        reasoning_efforts: ['low', 'high', 'max'],
+        presentation: { visible: true, name: 'DeepSeek V4 Pro', sortOrder: 20, default: true }
+      },
+      {
+        id: 'dsflash-high',
+        api: 'chat_completions',
+        name: 'DeepSeek V4.1 Flash 1214',
+        context_window: 1000000,
+        max_output_tokens: 384000,
+        input: ['text'],
+        reasoning_effort: 'high',
+        reasoning_efforts: ['low', 'high', 'max'],
+        presentation: { visible: true, sortOrder: 10 }
+      },
+      { id: 'hidden-one', api: 'chat_completions', hidden: true, presentation: { visible: false } }
+    ]
+  });
+  assert.deepEqual(sigma.map((m) => m.id), ['dsflash-high', 'dspro-high', 'glm-5.4']);
+  assert.equal(sigma[1].isDefault, true);
+  assert.equal(sigma[1].sortOrder, 20);
+  assert.equal(sigma[1].defaultEffort, 'high');
+  assert.deepEqual(sigma[1].efforts, ['low', 'high', 'max']);
+  assert.equal(sigma[1].ctx, 1000000);
+  assert.equal(sigma[1].maxOut, 384000);
+  assert.equal(sigma[1].name, 'DeepSeek V4 Pro');
+  assert.equal(sigma[2].vision, true);
+  assert.equal(defaultModel(sigma), 'dspro-high');
+  assert.equal(resolveModelName('auto', sigma), 'dspro-high');
+  assert.equal(normalizeEffort(sigma[0], 'max'), 'max');
 }
 
 function testLoginHelpers(): void {
@@ -317,7 +369,7 @@ function testStore(): Promise<void> {
     const legacyStore = new Store(legacy);
     await legacyStore.init();
     const afterMigration = legacyStore.getSettings();
-    assert.equal(afterMigration.modelsSource, 'sigma-llm-v1');
+    assert.equal(afterMigration.modelsSource, 'sigma-llm-v2');
     assert.equal(afterMigration.models.length, 0);
     assert.equal(afterMigration.modelsAt, 0);
 
@@ -326,7 +378,7 @@ function testStore(): Promise<void> {
     await current.saveSettings({
       models: [{ id: 'dsflash-high', name: 'DeepSeek V4.1 Flash 1214', ctx: 1000000, maxOut: 384000, vision: false, reasoning: true, efforts: ['low', 'high', 'max'], protocols: ['chat'], vendor: 'sigma' }],
       modelsAt: 1234,
-      modelsSource: 'sigma-llm-v1'
+      modelsSource: 'sigma-llm-v2'
     });
     const currentStore = new Store(legacy);
     await currentStore.init();

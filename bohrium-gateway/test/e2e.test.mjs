@@ -73,7 +73,7 @@ const secrets = new Map([
       autoDailyTime: '09:05',
       models: [modelA, modelB],
       modelsAt: Date.now(),
-      modelsSource: 'sigma-llm-v1'
+      modelsSource: 'sigma-llm-v2'
     })
   ]
 ]);
@@ -169,6 +169,17 @@ try {
   const addCalls = hostCalls.filter((c) => c.method === 'host.providers.addModel');
   assert.equal(addCalls.length, 2);
   assert.equal(addCalls[0].params.contextTokens, 65536);
+  assert.equal(addCalls[0].params.inputTokens, 65536);
+  assert.equal(addCalls[0].params.outputTokens, 8192);
+  assert.equal(addCalls[0].params.displayName, 'Demo Model A');
+  assert.equal(addCalls[0].params.supportsTools, true);
+  assert.equal(addCalls[0].params.supportsVision, true);
+  assert.equal(addCalls[0].params.supportsReasoning, true);
+  assert.equal(addCalls[0].params.supportsCustomTemperature, true);
+  assert.deepEqual(addCalls[0].params.reasoningLevels, ['low', 'high']);
+  assert.equal(addCalls[0].params.reasoningCanDisable, false);
+  assert.equal(addCalls[1].params.supportsReasoning, false);
+  assert.equal(addCalls[1].params.supportsVision, false);
   assert.ok(hostCalls.some((c) => c.method === 'host.providers.deleteModel' && c.params.model === 'stale-model'));
 
   let state = await call('page.state');
@@ -194,9 +205,10 @@ try {
   const loginPage = await fetch(loginStart.url);
   assert.equal(loginPage.status, 200);
   const loginHtml = await loginPage.text();
-  assert.ok(loginHtml.includes('手机号验证码'));
-  assert.ok(loginHtml.includes('邮箱验证码'));
-  assert.ok(loginHtml.includes('账号密码'));
+  assert.ok(loginHtml.includes('Bohrium 官方登录'));
+  assert.ok(loginHtml.includes('platform.bohrium.com/login'));
+  assert.ok(loginHtml.includes('accept-token'));
+  assert.ok(loginHtml.includes("addEventListener('message'"));
   const pendingPoll = await call('page.phoneLoginPoll', { sessionId: loginStart.sessionId });
   assert.equal(pendingPoll.status, 'pending');
   const missingPoll = await call('page.phoneLoginPoll', { sessionId: '0'.repeat(48) });

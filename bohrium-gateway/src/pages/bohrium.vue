@@ -12,9 +12,10 @@
 
     <div v-if="showNotice" class="notice-banner" role="note">
       <div class="notice-text">
-        <strong>官方调整公告：</strong>Bohrium 官方近期调整了接口策略，插件内大部分依赖旧接口的能力已失效或受限，
-        包括官方模型网关 API Key（现仅能使用账户余额，已改为网页登录态直连会话模型）、
-        邀请活动与 7 项新手任务活动暂时关闭。本插件不提供邀请码绑定；请等待官方后续恢复或更新。
+        <strong>官方调整公告：</strong>Bohrium 官方近期调整了接口与活动策略：官方当前只保留新人赠送额度，
+        每日任务、Windows 客户端 10000 光子、7 项新手任务与邀请活动均已关闭。
+        官方模型网关 API Key 现仅能使用账户余额（插件已改为用网页登录态直连会话模型）。
+        本插件不提供邀请码绑定；请等待官方后续恢复或更新。
       </div>
       <button class="notice-close" aria-label="关闭官方公告" title="关闭公告" @click="dismissNotice">×</button>
     </div>
@@ -29,6 +30,9 @@
         <div class="card-title">添加账号</div>
         <p class="muted login-desc">
           支持微信扫码、手机号/邮箱验证码、账号密码登录，也可导入旧版凭证。登录会带上官方 Windows 客户端渠道，新号可领取 10000 光子。
+        </p>
+        <p class="muted login-desc">
+          说明：Bohrium 官方已限制验证码登录，网页端与官方客户端同样会提示“账号或密码错误”或验证码错误，与插件无关；官方限制期间建议改用微信扫码登录、浏览器登录或凭证导入。
         </p>
         <div class="login-buttons">
           <button class="btn primary" :disabled="qr.starting" @click="startQr">
@@ -59,7 +63,7 @@
 
         <div v-if="browserLogin.active" class="qr-box">
           <p class="qr-title">{{ browserLoginTitle }}</p>
-          <p class="muted">已在系统浏览器打开 Bohrium 登录页，支持手机号验证码、邮箱验证码、账号密码登录。完成登录后这里会自动同步并刷新账号列表。</p>
+          <p class="muted">已在系统浏览器打开 Bohrium 登录页，支持微信扫码、账号密码登录（官方已限制验证码登录，验证码失败与插件无关）。完成登录后这里会自动同步并刷新账号列表。</p>
           <p v-if="browserLogin.url" class="muted mono url-line">{{ browserLogin.url }}</p>
           <p v-if="browserLogin.message" class="qr-msg" :class="{ err: browserLogin.status === 'error' || browserLogin.status === 'missing' }">
             {{ browserLogin.message }}
@@ -316,10 +320,19 @@
             <template v-if="state.models.syncing"> · 同步中…</template>
           </span>
         </div>
+        <div v-if="hostVersion" class="kv">
+          <span class="kv-key">AiCode 版本</span>
+          <span class="kv-val">{{ hostVersion }}</span>
+        </div>
         <p v-if="state.models.error" class="error-line">{{ state.models.error }}</p>
         <p class="muted">
           在「设置 → 提供商」中选择「Bohrium 网关」即可使用；官方模型网关 API Key 现仅能使用账户余额，
           插件已改为用网页登录态直连会话模型（scix/llm）；模型目录会自动同步。
+        </p>
+        <p class="muted">
+          提示：模型的输入/输出窗口与最高思考档位（max）由 AiCode 宿主保存并展示。当前已发布版本尚未支持插件写入
+          完整模型元数据（输入/输出窗口、思考档位），界面会回退为默认窗口和三档 low/medium/high，选最高档时会按 high 发送；
+          插件已按新版接口写入，升级到包含该能力的 AiCode 版本后自动生效，无需重装插件。
         </p>
         <div class="actions">
           <button class="btn primary" :disabled="syncingModels" @click="syncModels">
@@ -361,8 +374,9 @@
           本地网关只监听 127.0.0.1，不对局域网或外网开放。
         </p>
         <p class="muted">
-          Bohrium 官方近期调整接口策略，插件内大部分依赖旧接口的能力已失效或受限：邀请活动与 7 项新手任务活动暂时关闭，
-          官方模型网关 API Key 现仅能使用账户余额（插件已改为登录态直调会话模型）。本插件不包含邀请码绑定。
+          Bohrium 官方近期调整策略：当前只保留新人赠送额度，每日任务、Windows 客户端 10000 光子、
+          7 项新手任务与邀请活动均已关闭；官方模型网关 API Key 现仅能使用账户余额（插件已改为登录态直调会话模型）。
+          本插件不包含邀请码绑定。
         </p>
         <button v-if="!showNotice" class="link-btn" @click="restoreNotice">重新显示官方公告</button>
       </section>
@@ -525,6 +539,7 @@ function defaultState(): AppState {
 
 const state = reactive<AppState>(defaultState());
 const pageError = ref('');
+const hostVersion = ref('');
 const tab = ref<'accounts' | 'tasks' | 'settings'>('accounts');
 const tabs = [
   { value: 'accounts', label: '账号' },
@@ -1062,6 +1077,12 @@ async function syncProvider(): Promise<void> {
 
 onMounted(() => {
   void refresh();
+  aicode.app
+    .info()
+    .then((info) => {
+      hostVersion.value = info.versionName || '';
+    })
+    .catch(() => undefined);
   pollTimer = window.setInterval(() => {
     void refresh();
   }, 2000);

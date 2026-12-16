@@ -607,7 +607,7 @@ export class BohriumApp {
     }
     const note = status.oldActivityLogin
       ? '已参加老活动，不符合客户端首次登录资格'
-      : '服务端未判定为客户端首次登录（需使用官方客户端渠道登录）';
+      : '官方当前未开放该活动（或不符合客户端首次登录资格）';
     step.status = 'skip';
     step.message = '不符合资格';
     appendJobLines(job, [`· 10000 光子：${note}`]);
@@ -625,8 +625,8 @@ export class BohriumApp {
     appendJobLines(job, result.lines);
     const failed = result.lines.some((line) => line.startsWith('✗'));
     if (result.total === 0) {
-      step.status = 'error';
-      step.message = '读取失败';
+      step.status = 'skip';
+      step.message = '官方未开放';
     } else {
       step.status = failed ? 'error' : 'ok';
       step.message = `${result.doneAfter}/${result.total} 项`;
@@ -652,8 +652,8 @@ export class BohriumApp {
     }
     const failed = result.lines.some((line) => line.startsWith('✗'));
     if (result.total === 0) {
-      step.status = 'error';
-      step.message = '读取失败';
+      step.status = 'skip';
+      step.message = '官方未开放';
     } else {
       step.status = failed ? 'error' : 'ok';
       step.message = `${result.doneAfter}/${result.total} 项`;

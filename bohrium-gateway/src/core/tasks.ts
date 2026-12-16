@@ -214,6 +214,16 @@ export async function runDailyTasks(a: TaskAccount): Promise<DailyRun> {
   const before = await dailyTaskList(a);
   if (!before) return { date: '', doneBefore: 0, doneAfter: 0, total: 0, lines: ['读取每日任务失败'] };
   const doneBefore = before.done;
+  if (before.tasks.length === 0) {
+    // 2026-12-16 起官方每日任务列表为空，活动已下线；不再当失败
+    return {
+      date: before.date,
+      doneBefore: 0,
+      doneAfter: 0,
+      total: 0,
+      lines: ['每日任务：官方当前未开放（列表为空）']
+    };
+  }
   if (before.tasks.length > 0 && doneBefore >= before.tasks.length) {
     return {
       date: before.date,

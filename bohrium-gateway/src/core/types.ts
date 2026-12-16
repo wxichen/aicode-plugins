@@ -6,6 +6,11 @@ export interface ModelInfo {
   vision: boolean;
   reasoning: boolean;
   efforts: string[];
+  defaultEffort?: string;
+  /** 官方 presentation.default=true 的模型，作为 auto/空模型名时的默认模型。 */
+  isDefault?: boolean;
+  /** 官方 presentation.sortOrder，数值小排在前面。 */
+  sortOrder?: number;
   protocols: string[];
   vendor: string;
 }
@@ -51,7 +56,7 @@ export interface Settings {
 }
 
 /** Sigma 登录态直调目录（1.0.5 起使用）；旧版官方 API Key 网关目录已弃用。 */
-export const MODELS_SOURCE = 'sigma-llm-v1';
+export const MODELS_SOURCE = 'sigma-llm-v2';
 
 export const DEFAULT_SETTINGS: Settings = {
   gatewayToken: '',

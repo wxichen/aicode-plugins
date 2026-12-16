@@ -45,6 +45,9 @@ function normalizeModels(raw: unknown): Settings['models'] {
       vision: obj.vision === true,
       reasoning: obj.reasoning === true,
       efforts: Array.isArray(obj.efforts) ? obj.efforts.filter((x): x is string => typeof x === 'string') : [],
+      defaultEffort: typeof obj.defaultEffort === 'string' ? obj.defaultEffort : undefined,
+      isDefault: obj.isDefault === true,
+      sortOrder: typeof obj.sortOrder === 'number' ? obj.sortOrder : undefined,
       protocols: Array.isArray(obj.protocols) ? obj.protocols.filter((x): x is string => typeof x === 'string') : [],
       vendor: typeof obj.vendor === 'string' ? obj.vendor : ''
     });
