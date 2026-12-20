@@ -399,7 +399,14 @@ async function importItem(item: PerkItem): Promise<void> {
   try {
     const outcome = await importToProvider(item, item.providerId);
     notice.value = outcome.message;
+    // 列表卡片和详情页都要立刻给出反馈；失败时说明原因，不再静默结束。
+    aicode.toast(outcome.message).catch(() => {});
     if (outcome.ok) void loadProviderModels(item.providerId);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const message = `导入失败：${detail}`;
+    notice.value = message;
+    aicode.toast(message).catch(() => {});
   } finally {
     importingId.value = '';
   }

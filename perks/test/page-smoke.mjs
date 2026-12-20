@@ -317,6 +317,31 @@ try {
   console.log('addModel calls:', added.length, 'setApiKey calls:', keyCalls.length);
   if (added.length !== 16) throw new Error('expected 16 addModel calls, got ' + added.length);
   if (keyCalls.length !== 1) throw new Error('expected 1 setApiKey call');
+  const successToasts = calls.filter((c) => c[0] === 'toast').map((c) => c[1]);
+  console.log('success toasts:', JSON.stringify(successToasts));
+  if (!successToasts.some((text) => text.includes('已同步 16 个模型'))) {
+    throw new Error('import success should toast the result');
+  }
+
+  // 导入失败也必须给出提示：把宿主接口改成抛错后重新导入
+  const failingProviders = globalThis.aicode.providers;
+  globalThis.aicode.providers = {
+    ...failingProviders,
+    addModel: async () => { throw new Error('PROVIDER_NOT_FOUND'); }
+  };
+  const toastCountBeforeFail = calls.filter((c) => c[0] === 'toast').length;
+  importBtn[0].dispatch('click');
+  await new Promise((r) => setTimeout(r, 200));
+  const failToasts = calls.filter((c) => c[0] === 'toast').slice(toastCountBeforeFail).map((c) => c[1]);
+  console.log('failure toasts:', JSON.stringify(failToasts));
+  if (!failToasts.some((text) => text.includes('导入失败'))) {
+    throw new Error('import failure should toast the reason');
+  }
+  const detailAfterFail = root.textContent;
+  if (!detailAfterFail.includes('导入失败')) {
+    throw new Error('import failure should show notice on detail page');
+  }
+  globalThis.aicode.providers = failingProviders;
 
   // 返回列表 → 点 Magpie 卡片进详情，能看到安装步骤
   const backBtn2 = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];

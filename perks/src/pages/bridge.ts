@@ -136,6 +136,16 @@ export async function importToProvider(item: PerkItem, providerId: string): Prom
   if (!target) {
     return { ok: false, message: '该福利不支持一键导入', added: 0, removed: 0, models: [] };
   }
+  if (!aicode.providers || typeof aicode.providers.addModel !== 'function'
+    || typeof aicode.providers.setApiKey !== 'function') {
+    return {
+      ok: false,
+      message: '导入失败：当前 AiCode 版本不支持插件写入提供商，请升级 AiCode 后重试',
+      added: 0,
+      removed: 0,
+      models: []
+    };
+  }
   try {
     const synced = await readSynced(aicode.secrets, SYNCED_SECRET_KEY);
     const previous = synced[target.providerId] ?? [];
@@ -153,17 +163,19 @@ export async function importToProvider(item: PerkItem, providerId: string): Prom
       await aicode.providers.setApiKey(providerId, plan.key);
     }
     synced[target.providerId] = plan.add;
-    await writeSynced(aicode.secrets, synced, SYNCED_SECRET_KEY);
-    const parts = [`已同步 ${plan.add.length} 个模型`];
+    // 同步记录只是用于清理旧模型，加密存储写入失败不应把已经成功的导入报成失败。
+    await writeSynced(aicode.secrets, synced, SYNCED_SECRET_KEY).catch(() => {});
+    const parts = [plan.add.length > 0 ? `已同步 ${plan.add.length} 个模型` : '模型已是最新'];
     if (plan.remove.length > 0) parts.push(`移除 ${plan.remove.length} 个旧模型`);
     if (plan.key) parts.push('已写入 Key');
     if (plan.skipped.length > 0) parts.push(`超出上限跳过 ${plan.skipped.length} 个`);
     const message = parts.join('，');
-    aicode.toast(message).catch(() => {});
     return { ok: true, message, added: plan.add.length, removed: plan.remove.length, models };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, message: `导入失败：${message}`, added: 0, removed: 0, models: [] };
+    const detail = error instanceof Error ? error.message : String(error);
+    const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+    const suffix = code && code !== 'INTERNAL' ? `（${code}）` : '';
+    return { ok: false, message: `导入失败：${detail}${suffix}`, added: 0, removed: 0, models: [] };
   }
 }
 
