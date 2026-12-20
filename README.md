@@ -11,6 +11,7 @@ AiCode 插件源码集合。每个插件一个子目录，通过本仓库的 Git
 | 记忆管理 | `memory-manager/` | `wxichen.memory` | `wxichen.memory_<version>.zip` |
 | 令牌管理 | `token-manager/` | `wxichen.tokens` | `wxichen.tokens_<version>.zip` |
 | Bohrium 网关 | `bohrium-gateway/` | `wxichen.bohrium-gateway` | `wxichen.bohrium-gateway_<version>.zip` |
+| 免费模型福利 | `perks/` | `wxichen.perks` | `wxichen.perks_<version>.zip` |
 
 ## 构建
 

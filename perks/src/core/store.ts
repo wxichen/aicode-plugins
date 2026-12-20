@@ -1,0 +1,172 @@
+import { parseManifestText, normalizeManifest } from './model';
+import type { PerkCache, PerksSettings } from './types';
+
+export interface HttpLike {
+  request(options: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    timeout?: number;
+  }): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+}
+
+export interface FsLike {
+  read(path: string): Promise<{ content: string }>;
+  write(path: string, content: string): Promise<void>;
+}
+
+export interface StorageLike {
+  get(key: string): Promise<{ value: string }>;
+  set(key: string, value: string): Promise<{ ok: boolean }>;
+}
+
+export interface FetchDeps {
+  http: HttpLike;
+  fs: FsLike;
+  now?: () => number;
+  cachePath?: string;
+  /** 单个候选地址的超时（秒）；缺省 15。 */
+  timeoutSeconds?: number;
+}
+
+export const DEFAULT_SETTINGS: PerksSettings = {
+  lastSyncOk: false,
+  lastSyncAt: 0
+};
+
+export function normalizeSettings(raw: unknown): PerksSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS };
+  const input = raw as Record<string, unknown>;
+  return {
+    lastSyncOk: input.lastSyncOk === true,
+    lastSyncAt: typeof input.lastSyncAt === 'number' && Number.isFinite(input.lastSyncAt)
+      ? input.lastSyncAt
+      : 0
+  };
+}
+
+export async function loadSettings(fs: FsLike, path = 'data://settings.json'): Promise<PerksSettings> {
+  try {
+    const result = await fs.read(path);
+    return normalizeSettings(JSON.parse(result.content));
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export async function saveSettings(
+  fs: FsLike,
+  settings: PerksSettings,
+  path = 'data://settings.json'
+): Promise<void> {
+  await fs.write(path, JSON.stringify(normalizeSettings(settings), null, 2));
+}
+
+/** 缓存超过该时长才会主动再拉远程；一次失败也先继续用缓存/内置，下一次打开再试。 */
+export const REFRESH_INTERVAL_MS = 6 * 3600 * 1000;
+
+export function shouldRefresh(cache: PerkCache | null, now: number): boolean {
+  if (!cache || !cache.fetchedAt) return true;
+  return now - cache.fetchedAt >= REFRESH_INTERVAL_MS;
+}
+
+export interface PullResult {
+  cache: PerkCache;
+  usedUrl: string;
+  warnings: string[];
+}
+
+/**
+ * 拉取远程清单并落缓存：逐个候选地址尝试，全部失败时抛错，
+ * 由调用方保留旧缓存并回退内置清单。
+ */
+export async function pullManifest(deps: FetchDeps, urls: string | string[]): Promise<PullResult> {
+  const list = (Array.isArray(urls) ? urls : [urls]).filter((url) => /^https?:\/\//i.test(url));
+  if (list.length === 0) throw new Error('没有可用的远程清单地址');
+  const errors: string[] = [];
+  for (const url of list) {
+    try {
+      const response = await deps.http.request({
+        url,
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeout: deps.timeoutSeconds ?? 15
+      });
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const parsed = parseManifestText(response.body);
+      if (!parsed.manifest) throw new Error(parsed.error || '清单格式不正确');
+      const now = (deps.now ?? Date.now)();
+      const cache: PerkCache = { manifest: parsed.manifest, fetchedAt: now, source: url };
+      await deps.fs.write(deps.cachePath ?? 'data://cache.json', JSON.stringify(cache));
+      const warnings: string[] = [];
+      if (parsed.manifest.items.length === 0) warnings.push('远程清单没有福利条目');
+      return { cache, usedUrl: url, warnings };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push(`${url}: ${message}`);
+    }
+  }
+  throw new Error(errors.join('；'));
+}
+
+export async function readCache(fs: FsLike, path = 'data://cache.json'): Promise<PerkCache | null> {
+  try {
+    const result = await fs.read(path);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.content);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    const input = parsed as Record<string, unknown>;
+    const manifest = normalizeManifest(input.manifest).manifest;
+    if (!manifest) return null;
+    const fetchedAt = typeof input.fetchedAt === 'number' && Number.isFinite(input.fetchedAt)
+      ? input.fetchedAt
+      : 0;
+    const source = typeof input.source === 'string' ? input.source : '';
+    return { manifest, fetchedAt, source };
+  } catch {
+    return null;
+  }
+}
+
+/** 读取「插件同步过的模型」记录：提供商 ID → 上轮写入的模型列表。 */
+export async function readSynced(
+  secrets: StorageLike,
+  key = 'freehub.synced'
+): Promise<Record<string, string[]>> {
+  try {
+    const result = await secrets.get(key);
+    if (!result.value) return {};
+    const parsed: unknown = JSON.parse(result.value);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string[]> = {};
+    for (const [id, models] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(models)) {
+        out[id] = models.filter((item): item is string => typeof item === 'string');
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function writeSynced(
+  secrets: StorageLike,
+  value: Record<string, string[]>,
+  key = 'freehub.synced'
+): Promise<void> {
+  await secrets.set(key, JSON.stringify(value));
+}
+
+/** 读缓存的时间戳，返回距离现在的毫秒数；没有缓存或损坏时返回 null。 */
+export async function cacheAgeMs(fs: FsLike, path = 'data://cache.json', now = Date.now()): Promise<number | null> {
+  const cache = await readCache(fs, path);
+  if (!cache || !cache.fetchedAt) return null;
+  return Math.max(0, now - cache.fetchedAt);
+}

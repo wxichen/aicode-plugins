@@ -21,3 +21,5 @@ imbridge/dist/
 imbridge/dist-zip/
 imbridge/node_modules/
 imbridge/.manifest-stamp.json
+perks/dist/
+perks/dist-zip/

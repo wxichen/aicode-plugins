@@ -1,0 +1,72 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "wxichen.perks",
+  "name": {
+    "default": "Free Model Perks",
+    "zh-CN": "免费模型福利"
+  },
+  "version": "1.0.4",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "Curated free model perks in one place: limited-time web chat offers, free OpenAI-compatible APIs with one-tap provider import, and sign-up rewards with countdowns. The perk list updates remotely without reinstalling the plugin, and expiry states are always computed in Beijing time.",
+    "zh-CN": "汇总能免费白嫖的模型福利：网页限免体验、可直接导入的免费 API、自行注册领取的福利，带截止倒计时。福利清单支持远程更新，不用重新安装插件；到期状态统一按北京时间计算。"
+  },
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js"
+  },
+  "contributes": {
+    "hooks": [
+      {
+        "id": "boot",
+        "event": "app.started",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "enabled",
+        "event": "plugin.enabled",
+        "handler": "hooks.enabled"
+      },
+      {
+        "id": "installed",
+        "event": "plugin.installed",
+        "handler": "hooks.installed"
+      }
+    ],
+    "providers": [
+      {
+        "id": "freehub",
+        "name": {
+          "default": "Free Model Hub",
+          "zh-CN": "免费模型聚合"
+        },
+        "description": {
+          "default": "Free OpenAI-compatible model hub bundled with the perks plugin; model list and key are synced from the remote perk manifest.",
+          "zh-CN": "福利插件内置的免费 OpenAI 兼容模型聚合，模型列表与 Key 随远程福利清单同步。"
+        },
+        "format": "openai",
+        "baseUrl": "http://81.70.62.207:8008/v1"
+      }
+    ],
+    "uiEntries": [
+      {
+        "id": "perks",
+        "title": {
+          "default": "Free Model Perks",
+          "zh-CN": "免费模型福利"
+        },
+        "slot": "settings.ai",
+        "page": "dist/pages/perks.html",
+        "icon": "zap"
+      }
+    ],
+    "configPage": "dist/pages/config.html"
+  }
+}
