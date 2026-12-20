@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-21T16:50:00+08:00",
+  "updatedAt": "2026-12-21T17:00:00+08:00",
   "items": [
     {
       "id": "arena-astra",
@@ -223,19 +223,20 @@
       "kind": "web",
       "title": "Hey Momo 每周 5000 万 Token（momo-bridge 反代）",
       "vendor": "Hey Momo",
-      "summary": "Hey Momo 的私人助手 Momo 用 momo-bridge 反代成 OpenAI 兼容接口，供 Magpie / OpenCode / Cherry Studio / DSH 等任意客户端调用，支持流式输出。邀请注册并开始聊天后双方各得 1 亿 Token，每周额度刷新 5000 万。",
+      "summary": "Hey Momo 的私人助手 Momo（官方称背后模型由 Anthropic 等提供，社区帖子称是 Claude Opus 5.5）用 momo-bridge 反代成 OpenAI 兼容接口，供 Magpie / OpenCode / Cherry Studio / DSH 等任意客户端调用，支持流式输出。注册即有每周 5000 万 Token 额度；走邀请注册并开始聊天后双方各得 5000 万奖励 Token（不过期）。",
       "models": [
         "momo/momo",
         "momo/momo-low",
         "momo/momo-medium",
-        "momo/momo-high"
+        "momo/momo-high",
+        "momo/momo-fast"
       ],
       "steps": [
         "点「打开 Hey Momo」（邀请链接）注册，QQ 邮箱可注册（内测邀请制）",
-        "邀请朋友加入并开始聊天后，双方各得 1 亿 Momo Token；每周额度 5000 万，每周一 0 点按本地时区刷新",
+        "每周额度 5000 万 Token（每周一 0 点按本地时区刷新，剩下的不累积到下周）；邀请朋友加入并开始聊天后双方各得 5000 万奖励 Token（不过期，每周最多 20 位朋友）",
         "Magpie 里安装反代插件：magpie plugin add momo-bridge（或到 Magpie 搜 momo-bridge）",
         "登录：magpie plugin login momo，选邮箱验证码登录（Google / Apple 账号选「浏览器登录」，服务器选「粘贴 Cookie」）",
-        "选 momo/momo 开聊；momo/momo-low|medium|high 调整 Momo 的「主动性」（账号级设置）",
+        "选 momo/momo 开聊；momo/momo-low|medium|high 调整 Momo 的「主动性」（账号级设置）；momo/momo-fast 是快速模式（仅部分账号可用）",
         "也可以用独立服务：npx -p momo-bridge momo-bridge-api → http://127.0.0.1:3499/v1（MOMO_COOKIE 环境变量）"
       ],
       "links": [
@@ -248,7 +249,7 @@
           "url": "https://github.com/DaBinBinah/momo-bridge"
         }
       ],
-      "note": "momo-bridge 是第三方非官方 Magpie / OpenCode 插件，走 Momo 网页端接口，仅个人自用、风险自负。Momo 是私人助手不是裸模型：不执行客户端的工具 / MCP / Skill，暂不支持图片和文件；它自己连接的 Gmail、日历等照常能用；发邮件、打电话等需你在 Momo App 里点同意。每次聊天消耗账号的每周 Token 额度，邀请和反馈所得 Token 不过期。"
+      "note": "momo-bridge 是第三方非官方 Magpie / OpenCode 插件，走 Momo 网页端接口，仅个人自用、风险自负。Momo 是私人助手不是裸模型：不执行客户端的工具 / MCP / Skill，暂不支持图片和文件；它自己连接的 Gmail、日历等照常能用；发邮件、打电话等需你在 Momo App 里点同意。每周额度用完后接着扣邀请/反馈所得奖励 Token；反馈被采纳每次 +500 万 Token，Momo 每升一级每周永久 +1000 万。模型型号站点未公开标注，社区帖子称 Momo 背后是 Claude Opus 5.5。"
     }
   ]
 }
