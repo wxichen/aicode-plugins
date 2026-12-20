@@ -2,9 +2,9 @@
   <div id="app" class="aicode-page">
     <header class="aicode-page-header">
       <h1 class="aicode-page-title">福利管理</h1>
-      <aicode-icon-button label="刷新" :disabled="refreshing" @click="refresh">
+      <aicode-icon-button :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
@@ -13,7 +13,7 @@
 
     <div class="page">
       <div class="status-row">
-        <span class="status-main">{{ summaryText }}</span>
+        <span class="status-main">{{ refreshing ? '正在刷新…' : summaryText }}</span>
         <span class="status-sub">{{ fetchedText }}</span>
       </div>
 
@@ -119,12 +119,19 @@ async function refresh(): Promise<void> {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
+    const beforeIds = items.value.map((item) => item.id).join(',');
     const cache = await loadCache();
     const outcome = await refreshRemote(cache, { lastSyncOk: false, lastSyncAt: 0 });
     items.value = outcome.state.manifest.items;
     fetchedAt.value = outcome.state.fetchedAt;
     source.value = outcome.state.source;
     now.value = Date.now();
+    if (!outcome.ok) {
+      aicode.toast('刷新失败，已保留当前清单').catch(() => {});
+    } else {
+      const afterIds = outcome.state.manifest.items.map((item) => item.id).join(',');
+      aicode.toast(beforeIds === afterIds ? '已是最新' : '已更新福利清单').catch(() => {});
+    }
   } finally {
     refreshing.value = false;
   }
@@ -151,6 +158,15 @@ onMounted(async () => {
   max-width: 860px;
   margin: 0 auto;
   padding: 0 16px 24px;
+}
+
+.spin {
+  animation: perk-spin 0.9s linear infinite;
+}
+
+@keyframes perk-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .status-row {
