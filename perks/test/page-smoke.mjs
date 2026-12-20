@@ -262,12 +262,13 @@ try {
   console.log('rendered text includes item:', text.includes('GPT-6.3 Astra'));
   console.log('rendered text includes api item:', text.includes('免费模型 API'));
   console.log('rendered text includes hajimi:', text.includes('哈基米'));
+  console.log('rendered text includes freepi:', text.includes('magpie-freepi-auth'));
   if (!text.includes('GPT-6.3 Astra')) {
     console.error('render check failed; text head:', text.slice(0, 300));
     process.exitCode = 1;
   }
 
-  // 点第一张卡片（Arena，外链类）应直接调 openUrl 跳浏览器，不进入详情
+  // 卡片：展示获取方法与截止时间
   const cards = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'));
   console.log('cards:', cards.length);
   if (cards.length === 0) throw new Error('no perk card rendered');
@@ -277,12 +278,27 @@ try {
   if (!cardText.includes('获取方法') || !cardText.includes('截止时间')) {
     throw new Error('card should show method and deadline');
   }
+
+  // 点卡片进入详情页（不直接打开浏览器）
   cards[0].dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  // 点卡片不会直接跳转，先弹出确认弹窗（Teleport 到 body）
+  if (calls.filter((c) => c[0] === 'openUrl').length !== 0) {
+    throw new Error('card click should open detail page, not browser');
+  }
+  const detailText = root.textContent;
+  console.log('detail opened:', detailText.includes('使用步骤') || detailText.includes('获取方法'), detailText.includes('快速导入') || detailText.includes('链接'));
+  if (!detailText.includes('获取方法')) throw new Error('detail page did not open: ' + detailText.slice(0, 120));
+
+  // 详情页点「打开 Arena」按钮：先弹确认框，确认后才 openUrl
+  const openLinkBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 打开 Arena' && el.listeners.click)[0]
+    || root.findAll((el) => el.tag === 'button' && el.textContent.includes('打开') && el.listeners.click && el.textContent.includes('Arena'))[0];
+  console.log('detail link button found:', !!openLinkBtn);
+  if (!openLinkBtn) throw new Error('detail link button not found');
+  openLinkBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
   const openCallsBefore = calls.filter((c) => c[0] === 'openUrl');
   console.log('openUrl calls before confirm:', JSON.stringify(openCallsBefore));
-  if (openCallsBefore.length !== 0) throw new Error('card click should ask for confirmation first');
+  if (openCallsBefore.length !== 0) throw new Error('detail link click should ask for confirmation first');
   const dialogMask = documentLike.body.findAll((el) => String(el.attrs.class || '').includes('aicode-dialog-mask'))[0];
   console.log('confirm dialog rendered:', !!dialogMask, dialogMask ? dialogMask.textContent.slice(0, 80) : '');
   if (!dialogMask) throw new Error('confirm dialog not rendered');
@@ -299,14 +315,18 @@ try {
     throw new Error('confirming dialog should open the site');
   }
 
-  // API 类卡片点击应进入详情（无外链），点「导入到提供商」同步 16 个模型
-  const apiCard = cards.find((el) => el.textContent.includes('免费模型 API'));
+  // 返回列表
+  const backBtn = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];
+  if (!backBtn) throw new Error('back button not found');
+  backBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
+
+  // 点 API 卡片进详情 → 点「导入到提供商」同步 16 个模型
+  const apiCard = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'))
+    .find((el) => el.textContent.includes('免费模型 API'));
   if (!apiCard) throw new Error('api card not found');
   apiCard.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  const detailText = root.textContent;
-  console.log('api detail includes method:', detailText.includes('获取方法'));
-  if (!detailText.includes('获取方法')) throw new Error('api detail did not open');
   const importBtn = root.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click);
   console.log('import buttons:', importBtn.length);
   if (!importBtn.length) throw new Error('import button not found');
@@ -315,29 +335,23 @@ try {
   const added = calls.filter((c) => c[0] === 'addModel');
   const keyCalls = calls.filter((c) => c[0] === 'setApiKey');
   console.log('addModel calls:', added.length, 'setApiKey calls:', keyCalls.length);
-  console.log('toast:', JSON.stringify(calls.filter((c) => c[0] === 'toast')));
   if (added.length !== 16) throw new Error('expected 16 addModel calls, got ' + added.length);
   if (keyCalls.length !== 1) throw new Error('expected 1 setApiKey call');
 
-  // Magpie 插件类卡片：点卡片应进详情看安装步骤，不直接打开浏览器
-  const backButtons2 = root.findAll((el) => String(el.attrs['aria-label'] || '').includes('返回'));
-  if (backButtons2.length) backButtons2[0].dispatch('click');
+  // 返回列表 → 点 Magpie 卡片进详情，能看到安装步骤
+  const backBtn2 = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];
+  if (backBtn2) backBtn2.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  const cardsAgain = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'));
-  const freepiCard = cardsAgain.find((el) => el.textContent.includes('magpie-freepi-auth'));
+  const freepiCard = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'))
+    .find((el) => el.textContent.includes('magpie-freepi-auth'));
   console.log('freepi card rendered:', !!freepiCard);
   if (!freepiCard) throw new Error('freepi card not rendered');
-  const openBefore = calls.filter((c) => c[0] === 'openUrl').length;
   freepiCard.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  const openAfter = calls.filter((c) => c[0] === 'openUrl').length;
-  console.log('magpie card openUrl unchanged:', openBefore === openAfter);
-  if (openBefore !== openAfter) throw new Error('magpie card should open detail, not browser');
   if (!root.textContent.includes('magpie plugin add magpie-freepi-auth')) {
-    throw new Error('magpie detail should show install step');
+    throw new Error('magpie detail should show install steps');
   }
-  console.log('magpie card detail ok');
-  console.log('detail and import flow ok');
+  console.log('list, import and click flow ok');
 } catch (error) {
   console.error('page exec failed:', error.stack || error.message);
   process.exitCode = 1;

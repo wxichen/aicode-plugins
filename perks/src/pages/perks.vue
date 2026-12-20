@@ -165,9 +165,14 @@
         </aicode-group>
 
         <aicode-group v-if="current.links.length" title="链接" :collapsible="false">
-          <aicode-row v-for="link in current.links" :key="link.url" :title="link.label" :subtitle="link.url"
-            :chevron="true" @click="openUrl(link.url)" />
+          <div v-for="link in current.links" :key="link.url" class="link-row">
+            <span class="link-label">{{ link.label }}</span>
+            <span class="link-url">{{ link.url }}</span>
+          </div>
           <div class="detail-actions">
+            <aicode-button v-for="link in current.links" :key="link.url" compact @click="askOpenUrl(current, link.url)">
+              {{ link.label }}
+            </aicode-button>
             <aicode-button compact @click="copyLinks(current)">复制全部链接</aicode-button>
           </div>
         </aicode-group>
@@ -333,17 +338,17 @@ const confirmMessage = computed(() => {
 });
 
 /**
- * 列表里点卡片：网站类需要去对应网站的先弹窗确认再打开浏览器，避免误触；
- * API 直连和 Magpie 插件类进详情看导入 / 安装步骤。
+ * 列表里点卡片：一律进入详情页；详情页里再点「打开网站」按钮弹确认框后打开浏览器。
  */
 function openItem(item: PerkItem): void {
-  if (item.kind === 'web' && item.links.length > 0) {
-    pendingUrl.value = item.links[0].url;
-    pendingTitle.value = item.title;
-    confirmOpen.value = true;
-    return;
-  }
   openDetail(item);
+}
+
+/** 详情页里点链接按钮：先弹确认框，确认后再打开浏览器。 */
+function askOpenUrl(item: PerkItem, url: string): void {
+  pendingUrl.value = url;
+  pendingTitle.value = item.title;
+  confirmOpen.value = true;
 }
 
 function confirmOpenSite(): void {
@@ -736,6 +741,25 @@ onBeforeUnmount(() => {
 
 .detail-note-block {
   padding: 0 4px 12px;
+}
+
+.link-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 16px 0;
+}
+
+.link-label {
+  color: var(--aicode-on-surface);
+  font-size: calc(14px * var(--aicode-font-scale));
+  font-weight: 500;
+}
+
+.link-url {
+  color: var(--aicode-subtle-text);
+  font-size: calc(12px * var(--aicode-font-scale));
+  word-break: break-all;
 }
 
 .steps {
