@@ -58,7 +58,8 @@
           </div>
 
           <div class="card-actions">
-            <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons">
+            <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons"
+              :class="{ 'card-buttons-odd': buttonCount(item) > 1 && buttonCount(item) % 2 === 1 }">
               <aicode-button v-for="(link, index) in item.links" :key="link.url" compact
                 :variant="index === 0 ? 'primary' : undefined" @click.stop="openUrl(link.url)">
                 {{ link.label }}
@@ -70,7 +71,7 @@
                 {{ importingId === item.id ? '导入中…' : '导入到提供商' }}
               </aicode-button>
             </div>
-            <span class="card-cta">点击卡片查看详情</span>
+            <span class="card-cta">{{ '点击卡片查看详情' }}</span>
           </div>
         </div>
 
@@ -272,6 +273,13 @@ function kindLabel(kind: string): string {
 function maskKey(key: string): string {
   if (key.length <= 8) return '*'.repeat(key.length);
   return key.slice(0, 4) + '*'.repeat(16) + key.slice(-4);
+}
+
+/** 卡片上操作按钮数量：链接按钮 + 复制链接（多个链接时）+ 导入按钮。 */
+function buttonCount(item: PerkItem): number {
+  const copy = item.links.length > 1 ? 1 : 0;
+  const imp = item.kind === 'api' && item.importable ? 1 : 0;
+  return item.links.length + copy + imp;
 }
 
 /**
@@ -648,12 +656,31 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 
+/* 两列等宽网格：按钮数奇数时第一个（主按钮）独占一行，其余两两并排，换行也整整齐齐 */
 .card-buttons {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+.card-buttons > * {
+  min-width: 0;
+}
+
+.card-buttons > :only-child,
+.card-buttons-odd > :first-child {
+  grid-column: 1 / -1;
+}
+
+.card-buttons :deep(.aicode-button) {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 8px;
+  padding-right: 8px;
+  white-space: normal;
+  text-align: center;
 }
 
 .card-cta {
