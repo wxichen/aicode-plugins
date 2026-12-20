@@ -15,7 +15,14 @@ import {
 } from '../core/store';
 import { planProviderSync, sanitizeModelName, syncTargetOf } from '../core/sync';
 import type { PerkCache, PerkItem, PerksManifest, PerksSettings } from '../core/types';
-import { CACHE_PATH, SETTINGS_PATH, SYNCED_SECRET_KEY } from '../core/types';
+import {
+  CACHE_PATH,
+  PROVIDER_BASE_URL,
+  PROVIDER_FORMAT,
+  PROVIDER_NAME,
+  SETTINGS_PATH,
+  SYNCED_SECRET_KEY
+} from '../core/types';
 
 export interface LoadedState {
   manifest: PerksManifest;
@@ -147,6 +154,15 @@ export async function importToProvider(item: PerkItem, providerId: string): Prom
     };
   }
   try {
+    // 新版宿主不再从清单自动注册插件提供商，写入前先登记；旧宿主没有 register，忽略即可。
+    const registrar = (aicode.providers as unknown as { register?: (id: string, options: Record<string, unknown>) => Promise<unknown> }).register;
+    if (typeof registrar === 'function') {
+      await registrar.call(aicode.providers, providerId, {
+        name: PROVIDER_NAME,
+        format: PROVIDER_FORMAT,
+        baseUrl: PROVIDER_BASE_URL
+      });
+    }
     const synced = await readSynced(aicode.secrets, SYNCED_SECRET_KEY);
     const previous = synced[target.providerId] ?? [];
     const plan = planProviderSync({ ...target, providerId, previous });

@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-perks",
   "private": true,
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "AiCode 免费模型福利汇总插件 wxichen.perks",
   "scripts": {
     "build": "node build.mjs",

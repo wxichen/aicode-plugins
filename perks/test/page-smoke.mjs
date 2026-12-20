@@ -191,6 +191,10 @@ globalThis.aicode = {
   // 远程拉取失败，验证回退到内置清单；要验证远程成功路径时改成 200 + 真实 JSON
   http: { request: async () => ({ status: 503, headers: {}, body: '' }) },
   providers: {
+    register: async (id, options) => {
+      calls.push(['register', id, options && options.baseUrl]);
+      return { providerId: 'plugin:wxichen.perks:' + id, format: 'openai', baseUrl: options && options.baseUrl, created: true };
+    },
     listModels: async (id) => ({ providerId: id, models: [], selectedModel: '' }),
     addModel: async (id, model) => { calls.push(['addModel', id, model]); return { providerId: id, models: [model], selectedModel: model }; },
     deleteModel: async (id, model) => ({ providerId: id, models: [], selectedModel: '' }),
@@ -263,19 +267,36 @@ try {
   const cardText = cards[0].textContent;
   console.log('card shows method label:', cardText.includes('获取方法'));
   console.log('card shows deadline label:', cardText.includes('截止时间'));
-  if (!cardText.includes('获取方法') || !cardText.includes('截止时间')) {
-    throw new Error('card should show method and deadline');
+  console.log('card shows detail hint:', cardText.includes('点卡片查看详情'));
+  console.log('card hides model list:', !cardText.includes('可用模型'));
+  if (!cardText.includes('获取方法') || !cardText.includes('截止时间') || !cardText.includes('点卡片查看详情')) {
+    throw new Error('card should show method, deadline and detail hint');
+  }
+  if (cardText.includes('可用模型')) throw new Error('card should not list models');
+
+  // 卡片上直接有「打开 Arena」按钮：点击直接打开网站，不需要进详情页
+  const cardOpenBtn = cards[0].findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 Arena' && el.listeners.click)[0];
+  console.log('card open-site button found:', !!cardOpenBtn);
+  if (!cardOpenBtn) throw new Error('card should have an open-site button');
+  cardOpenBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
+  const cardOpenCalls = calls.filter((c) => c[0] === 'openUrl');
+  console.log('card openUrl calls:', JSON.stringify(cardOpenCalls));
+  if (cardOpenCalls.length !== 1 || !String(cardOpenCalls[0][1]).includes('arena.ai')) {
+    throw new Error('card open-site button should open url directly');
   }
 
-  // 点卡片进入详情页（不直接打开浏览器）
+  // 点卡片（非按钮区域）仍进入详情页
   cards[0].dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  if (calls.filter((c) => c[0] === 'openUrl').length !== 0) {
-    throw new Error('card click should open detail page, not browser');
+  if (calls.filter((c) => c[0] === 'openUrl').length !== 1) {
+    throw new Error('card click should not open browser again');
   }
   const detailText = root.textContent;
   console.log('detail opened:', detailText.includes('使用步骤') || detailText.includes('获取方法'), detailText.includes('快速导入') || detailText.includes('链接'));
   if (!detailText.includes('获取方法')) throw new Error('detail page did not open: ' + detailText.slice(0, 120));
+  console.log('detail shows models:', detailText.includes('可用模型'));
+  if (!detailText.includes('可用模型')) throw new Error('detail should list models');
 
   // 详情页顶部有链接按钮：点直接 openUrl，不再弹确认框
   const openLinkBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 Arena' && el.listeners.click)[0];
@@ -291,7 +312,7 @@ try {
   if (dialogMask) throw new Error('link button should open directly without confirm dialog');
   const openCalls = calls.filter((c) => c[0] === 'openUrl');
   console.log('openUrl calls:', JSON.stringify(openCalls));
-  if (openCalls.length !== 1 || !String(openCalls[0][1]).includes('arena.ai')) {
+  if (openCalls.length !== 2 || !String(openCalls[1][1]).includes('arena.ai')) {
     throw new Error('link button should open the site directly');
   }
 
@@ -301,22 +322,29 @@ try {
   backBtn.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
 
-  // 点 API 卡片进详情 → 点「导入到提供商」同步 16 个模型
+  // 列表卡片上直接点「导入到提供商」：先 register 再 addModel，且不用进详情页
   const apiCard = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'))
     .find((el) => el.textContent.includes('免费模型 API'));
   if (!apiCard) throw new Error('api card not found');
-  apiCard.dispatch('click');
-  await new Promise((r) => setTimeout(r, 100));
-  const importBtn = root.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click);
-  console.log('import buttons:', importBtn.length);
-  if (!importBtn.length) throw new Error('import button not found');
-  importBtn[0].dispatch('click');
+  const cardImportBtn = apiCard.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click)[0];
+  console.log('card import button found:', !!cardImportBtn);
+  if (!cardImportBtn) throw new Error('api card should have import button');
+  cardImportBtn.dispatch('click');
   await new Promise((r) => setTimeout(r, 200));
   const added = calls.filter((c) => c[0] === 'addModel');
   const keyCalls = calls.filter((c) => c[0] === 'setApiKey');
   console.log('addModel calls:', added.length, 'setApiKey calls:', keyCalls.length);
   if (added.length !== 16) throw new Error('expected 16 addModel calls, got ' + added.length);
   if (keyCalls.length !== 1) throw new Error('expected 1 setApiKey call');
+  const registerCalls = calls.filter((c) => c[0] === 'register');
+  console.log('register calls:', JSON.stringify(registerCalls));
+  if (registerCalls.length !== 1 || registerCalls[0][1] !== 'freehub'
+    || registerCalls[0][2] !== 'http://81.70.62.207:8008/v1') {
+    throw new Error('import should register provider before addModel');
+  }
+  const firstAdd = calls.findIndex((c) => c[0] === 'addModel');
+  const registerAt = calls.findIndex((c) => c[0] === 'register');
+  if (registerAt < 0 || registerAt > firstAdd) throw new Error('register must come before addModel');
   const successToasts = calls.filter((c) => c[0] === 'toast').map((c) => c[1]);
   console.log('success toasts:', JSON.stringify(successToasts));
   if (!successToasts.some((text) => text.includes('已同步 16 个模型'))) {
@@ -330,20 +358,18 @@ try {
     addModel: async () => { throw new Error('PROVIDER_NOT_FOUND'); }
   };
   const toastCountBeforeFail = calls.filter((c) => c[0] === 'toast').length;
-  importBtn[0].dispatch('click');
+  const retryBtn = root.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click)[0];
+  if (!retryBtn) throw new Error('retry import button not found');
+  retryBtn.dispatch('click');
   await new Promise((r) => setTimeout(r, 200));
   const failToasts = calls.filter((c) => c[0] === 'toast').slice(toastCountBeforeFail).map((c) => c[1]);
   console.log('failure toasts:', JSON.stringify(failToasts));
   if (!failToasts.some((text) => text.includes('导入失败'))) {
     throw new Error('import failure should toast the reason');
   }
-  const detailAfterFail = root.textContent;
-  if (!detailAfterFail.includes('导入失败')) {
-    throw new Error('import failure should show notice on detail page');
-  }
   globalThis.aicode.providers = failingProviders;
 
-  // 返回列表 → 点 Magpie 卡片进详情，能看到安装步骤
+  // 点 Magpie 卡片进详情，能看到安装步骤
   const backBtn2 = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];
   if (backBtn2) backBtn2.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));

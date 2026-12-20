@@ -1,7 +1,7 @@
 import { definePlugin, hostCall, log, type PluginHandler } from '@jieapi/plugin-sdk';
 import { cacheAgeMs, pullManifest, type HttpLike, type FsLike } from './core/store';
 import { loadMirrorBases, manifestCandidates, MIRROR_TIMEOUT_SECONDS } from './core/mirrors';
-import { CACHE_PATH } from './core/types';
+import { CACHE_PATH, PROVIDER_BASE_URL, PROVIDER_FORMAT, PROVIDER_ID, PROVIDER_NAME } from './core/types';
 
 /**
  * 进程侧桥：host.fs.* 与 host.http.request 都通过 hostCall 调宿主。
@@ -39,11 +39,40 @@ async function syncManifest(reason: string): Promise<{ ok: boolean; message: str
   }
 }
 
+/**
+ * 新版宿主不再从清单 contributes.providers 自动注册提供商，需要插件在运行时自己登记；
+ * 旧版宿主没有 host.providers.register，调用失败时忽略即可。
+ */
+async function ensureProvider(reason: string): Promise<void> {
+  // 已安装 SDK 的类型定义里还没有 host.providers.register，用宽松签名调用以兼容新旧宿主。
+  const callHost = hostCall as unknown as (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  try {
+    await callHost('host.providers.register', {
+      providerId: PROVIDER_ID,
+      name: PROVIDER_NAME,
+      format: PROVIDER_FORMAT,
+      baseUrl: PROVIDER_BASE_URL
+    });
+    log(`已注册插件提供商（${reason}）：${PROVIDER_ID}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`注册插件提供商跳过（${reason}）：${message}`);
+  }
+}
+
+async function boot(reason: string): Promise<Record<string, unknown>> {
+  await ensureProvider(reason);
+  return { ...(await syncManifest(reason)) };
+}
+
 const handlers: Record<string, PluginHandler> = {
-  'hooks.boot': async () => syncManifest('app.started'),
-  'hooks.enabled': async () => syncManifest('plugin.enabled'),
-  'hooks.installed': async () => syncManifest('plugin.installed'),
-  'sync.now': async () => syncManifest('manual')
+  'hooks.boot': async () => boot('app.started'),
+  'hooks.enabled': async () => boot('plugin.enabled'),
+  'hooks.installed': async () => boot('plugin.installed'),
+  'sync.now': async () => {
+    await ensureProvider('manual');
+    return syncManifest('manual');
+  }
 };
 
 definePlugin({ handlers });

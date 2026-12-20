@@ -57,6 +57,10 @@ export interface PerksSettings {
 
 /** 插件提供商 id：与插件清单里的 contributes.providers[].id 对应。 */
 export const PROVIDER_ID = 'freehub';
+/** 运行时注册插件提供商用的声明；新版宿主不再从清单自动注册。 */
+export const PROVIDER_NAME = '免费模型聚合';
+export const PROVIDER_FORMAT = 'openai' as const;
+export const PROVIDER_BASE_URL = 'http://81.70.62.207:8008/v1';
 
 /** 页面与设置保存的位置（data:// 下）。 */
 export const CACHE_PATH = 'data://cache.json';

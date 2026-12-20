@@ -87,6 +87,12 @@ hostHandlers.set('host.fs.write', async (params) => {
   return { ok: true };
 });
 
+const providerRegistrations = [];
+hostHandlers.set('host.providers.register', async (params) => {
+  providerRegistrations.push(params);
+  return { providerId: 'plugin:wxichen.perks:' + params.providerId, format: params.format, baseUrl: params.baseUrl, created: true };
+});
+
 // 模拟远程：镜像测速列表 + raw 清单
 const MANIFEST = JSON.stringify({
   schema: 1,
@@ -136,6 +142,11 @@ try {
   const manifestUrl = requestedUrls.find((u) => u.includes('manifest.json'));
   if (!manifestUrl || !manifestUrl.startsWith('https://fast.example/')) {
     throw new Error('未走最快镜像: ' + manifestUrl);
+  }
+  if (providerRegistrations.length !== 1 || providerRegistrations[0].providerId !== 'freehub'
+    || providerRegistrations[0].format !== 'openai'
+    || providerRegistrations[0].baseUrl !== 'http://81.70.62.207:8008/v1') {
+    throw new Error('app.started 未注册插件提供商: ' + JSON.stringify(providerRegistrations));
   }
   console.log('boot hook ok:', manifestUrl);
 

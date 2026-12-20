@@ -52,41 +52,33 @@
           </div>
           <p v-if="item.summary" class="card-summary">{{ item.summary }}</p>
 
-          <div v-if="item.steps.length" class="card-section">
-            <span class="section-label">获取方法</span>
-            <ol class="card-steps">
-              <li v-for="(step, index) in item.steps.slice(0, 3)" :key="index">{{ step }}</li>
-            </ol>
-            <span v-if="item.steps.length > 3" class="section-more">+{{ item.steps.length - 3 }} 步，点卡片查看</span>
-          </div>
-
-          <div v-if="item.expireAt" class="card-section card-deadline">
+          <div v-if="item.expireAt" class="card-line card-deadline">
             <span class="section-label">截止时间</span>
             <span class="deadline-value">{{ beijingFull(item.expireAt) }}</span>
           </div>
 
-          <div v-if="item.modelGroups.length" class="card-section">
-            <span class="section-label">可用模型</span>
-            <div v-for="group in item.modelGroups" :key="group.name" class="chip-group">
-              <span class="chip-group-name">{{ group.name }}</span>
-              <span v-for="model in previewModels(group.models)" :key="model" class="chip">{{ model }}</span>
-              <span v-if="group.models.length > 3" class="chip chip-more">+{{ group.models.length - 3 }}</span>
-            </div>
-          </div>
-          <div v-else-if="item.models.length" class="card-section">
-            <span class="section-label">可用模型</span>
-            <div class="chip-wrap">
-              <span v-for="model in previewModels(item.models)" :key="model" class="chip">{{ model }}</span>
-              <span v-if="item.models.length > 4" class="chip chip-more">+{{ item.models.length - 4 }}</span>
-            </div>
+          <div v-if="item.steps.length" class="card-section">
+            <span class="section-label">获取方法</span>
+            <ol class="card-steps">
+              <li v-for="(step, index) in item.steps.slice(0, 2)" :key="index">{{ step }}</li>
+            </ol>
+            <span v-if="item.steps.length > 2" class="section-more">还有 {{ item.steps.length - 2 }} 步，点卡片查看</span>
           </div>
 
           <div class="card-actions">
-            <span class="card-cta">{{ actionLabel(item) }}</span>
-            <aicode-button v-if="item.kind === 'api' && item.importable" compact variant="primary"
-              :disabled="importingId === item.id" @click.stop="importItem(item)">
-              {{ importingId === item.id ? '导入中…' : '导入到提供商' }}
-            </aicode-button>
+            <span class="card-cta">点卡片查看详情</span>
+            <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons">
+              <aicode-button v-for="(link, index) in item.links" :key="link.url" compact
+                :variant="index === 0 ? 'primary' : undefined" @click.stop="openUrl(link.url)">
+                {{ link.label }}
+              </aicode-button>
+              <aicode-button v-if="item.links.length > 1" compact @click.stop="copyLinks(item)">复制链接</aicode-button>
+              <aicode-button v-if="item.kind === 'api' && item.importable" compact
+                :variant="item.links.length ? undefined : 'primary'"
+                :disabled="importingId === item.id" @click.stop="importItem(item)">
+                {{ importingId === item.id ? '导入中…' : '导入到提供商' }}
+              </aicode-button>
+            </div>
           </div>
         </div>
 
@@ -287,29 +279,9 @@ function kindLabel(kind: string): string {
   return '网站';
 }
 
-function previewModels(models: string[]): string[] {
-  return models.slice(0, 3);
-}
-
 function maskKey(key: string): string {
   if (key.length <= 8) return '*'.repeat(key.length);
   return key.slice(0, 4) + '*'.repeat(16) + key.slice(-4);
-}
-
-/** 卡片右下角提示：点了会做什么。 */
-function actionLabel(item: PerkItem): string {
-  if (item.kind === 'magpie') return '点卡片查看安装步骤';
-  if (item.links.length > 0) return `点卡片打开 ${hostOf(item.links[0].url)}`;
-  if (item.kind === 'api') return '点卡片查看导入';
-  return '点卡片查看详情';
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
 }
 
 /**
@@ -513,10 +485,10 @@ onBeforeUnmount(() => {
 .perk-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 12px;
-  padding: 14px 16px;
-  border-radius: 14px;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
   background: var(--aicode-card-surface);
   cursor: pointer;
 }
@@ -595,13 +567,17 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--aicode-on-surface-variant);
   font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.5;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .card-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .section-label {
@@ -612,10 +588,10 @@ onBeforeUnmount(() => {
 
 .card-steps {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 16px;
   color: var(--aicode-on-surface);
-  font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.55;
+  font-size: calc(12px * var(--aicode-font-scale));
+  line-height: 1.45;
 }
 
 .card-steps li {
@@ -664,9 +640,15 @@ onBeforeUnmount(() => {
   font-family: inherit;
 }
 
+.card-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
 .deadline-value {
   color: var(--aicode-on-surface-variant);
-  font-size: calc(13px * var(--aicode-font-scale));
+  font-size: calc(12px * var(--aicode-font-scale));
   line-height: 1.4;
 }
 
@@ -676,7 +658,14 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 1px;
+}
+
+.card-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .card-cta {
