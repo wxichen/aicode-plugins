@@ -100,7 +100,8 @@
         </p>
 
         <div v-if="current.links.length" class="detail-links">
-          <aicode-button v-for="link in current.links" :key="link.url" compact variant="primary"
+          <aicode-button v-for="(link, index) in current.links" :key="link.url" compact
+            :variant="index === 0 ? 'primary' : undefined"
             @click="openUrl(link.url)">{{ link.label }}</aicode-button>
           <aicode-button v-if="current.links.length > 1" compact @click="copyLinks(current)">复制链接</aicode-button>
         </div>
@@ -465,6 +466,18 @@ onBeforeUnmount(() => {
 
 .filter {
   margin-bottom: 12px;
+}
+
+/* 主按钮改为浅底主题色文字，避免大面积高饱和蓝的视觉冲击 */
+:deep(.aicode-button-primary) {
+  border-color: transparent;
+  background: var(--aicode-primary-soft);
+  color: var(--aicode-primary);
+  font-weight: 600;
+}
+
+:deep(.aicode-button-primary:active) {
+  filter: brightness(0.94);
 }
 
 .empty-wrap {
