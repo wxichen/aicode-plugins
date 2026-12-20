@@ -651,6 +651,7 @@ onBeforeUnmount(() => {
 .card-buttons {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -702,6 +703,7 @@ onBeforeUnmount(() => {
 
 .detail-actions {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
   padding: 2px 16px 12px;
@@ -722,6 +724,7 @@ onBeforeUnmount(() => {
 
 .detail-links {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
   padding: 0 16px 10px;
