@@ -9,16 +9,16 @@
         </svg>
       </aicode-icon-button>
       <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list'" label="刷新" :disabled="refreshing" @click="refresh">
+      <aicode-icon-button v-if="view === 'list'" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
       </aicode-icon-button>
-      <aicode-icon-button v-if="view === 'detail'" label="刷新" :disabled="refreshing" @click="refresh">
+      <aicode-icon-button v-if="view === 'detail'" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
@@ -31,7 +31,7 @@
         <p v-if="syncingText" class="sync-note">{{ syncingText }}</p>
 
         <div class="list-head">
-          <span class="list-summary">{{ summaryText }}</span>
+          <span class="list-summary">{{ refreshing ? '正在刷新…' : summaryText }}</span>
           <span v-if="fetchedText" class="list-updated">{{ fetchedText }}</span>
         </div>
 
@@ -382,11 +382,19 @@ async function refresh(): Promise<void> {
   if (refreshing.value || !state.value) return;
   refreshing.value = true;
   try {
+    const before = state.value.manifest;
     const cache = state.value.fetchedAt > 0
       ? { manifest: state.value.manifest, fetchedAt: state.value.fetchedAt, source: state.value.source }
       : null;
     const outcome = await refreshRemote(cache, state.value.settings);
     state.value = outcome.state;
+    if (!outcome.ok) {
+      aicode.toast('刷新失败，已保留当前清单').catch(() => {});
+    } else {
+      const beforeIds = before.items.map((item) => item.id).join(',');
+      const afterIds = outcome.state.manifest.items.map((item) => item.id).join(',');
+      aicode.toast(beforeIds === afterIds ? '已是最新' : '已更新福利清单').catch(() => {});
+    }
   } finally {
     refreshing.value = false;
   }
@@ -466,6 +474,15 @@ onBeforeUnmount(() => {
   font-size: calc(13px * var(--aicode-font-scale));
 }
 
+.spin {
+  animation: perk-spin 0.9s linear infinite;
+}
+
+@keyframes perk-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .list-head {
   display: flex;
   justify-content: space-between;
@@ -503,10 +520,6 @@ onBeforeUnmount(() => {
   border-radius: 14px;
   background: var(--aicode-card-surface);
   cursor: pointer;
-}
-
-.perk-card:active {
-  background: var(--aicode-surface-variant);
 }
 
 .perk-card-expired {
