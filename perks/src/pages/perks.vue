@@ -25,7 +25,7 @@
       </aicode-icon-button>
     </header>
 
-    <div class="page">
+    <div ref="pageEl" class="page">
       <!-- 列表 -->
       <template v-if="view === 'list'">
         <p v-if="syncingText" class="sync-note">{{ syncingText }}</p>
@@ -178,7 +178,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { badgeText, computeTime, formatBeijing, formatRemaining, type PerkTime } from '../core/model';
 import type { PerkItem } from '../core/types';
 import {
@@ -319,17 +319,42 @@ function openItem(item: PerkItem): void {
   openDetail(item);
 }
 
+const pageEl = ref<HTMLElement | null>(null);
+const listScrollTop = ref(0);
+
+/** 页面滚动容器是宿主 WebView 的 document 滚动，不是本地 .page 元素。 */
+function scrollTopNow(): number {
+  return window.scrollY || (document.documentElement ? document.documentElement.scrollTop : 0) || 0;
+}
+
+function scrollToY(y: number): void {
+  if (typeof window.scrollTo === 'function') window.scrollTo(0, y);
+  if (document.documentElement) document.documentElement.scrollTop = y;
+  if (document.body) document.body.scrollTop = y;
+}
+
+/** 详情页渲染后把页面顶部（标题）滚进视野，兼容滚动容器为宿主 WebView 的情况。 */
+function scrollDetailToTop(): void {
+  scrollToY(0);
+  const el = pageEl.value;
+  if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
+}
+
 function openDetail(item: PerkItem): void {
+  listScrollTop.value = scrollTopNow();
   currentId.value = item.id;
   view.value = 'detail';
   notice.value = '';
   showKey.value = false;
   if (item.providerId) void loadProviderModels(item.providerId);
+  void nextTick(scrollDetailToTop);
 }
 
 function backToList(): void {
   view.value = 'list';
   notice.value = '';
+  const restore = listScrollTop.value;
+  void nextTick(() => scrollToY(restore));
 }
 
 function handleBack(): boolean {
