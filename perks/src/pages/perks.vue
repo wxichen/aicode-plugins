@@ -58,8 +58,8 @@
           </div>
 
           <div class="card-actions">
-            <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons"
-              :class="{ 'card-buttons-odd': buttonCount(item) > 1 && buttonCount(item) % 2 === 1 }">
+            <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="action-grid"
+              :class="{ 'action-grid-odd': buttonCount(item) > 1 && buttonCount(item) % 2 === 1 }">
               <aicode-button v-for="(link, index) in item.links" :key="link.url" compact
                 :variant="index === 0 ? 'primary' : undefined" @click.stop="openUrl(link.url)">
                 {{ link.label }}
@@ -96,11 +96,13 @@
 
       <!-- 详情 -->
       <template v-else-if="current">
-        <p v-if="current.vendor || current.summary" class="detail-sub">
-          {{ current.vendor }}<template v-if="current.vendor && current.summary"> · </template>{{ current.summary }}
-        </p>
+        <div class="detail-head">
+          <p v-if="current.vendor" class="detail-vendor">{{ current.vendor }}</p>
+          <p v-if="current.summary" class="detail-summary">{{ current.summary }}</p>
+        </div>
 
-        <div v-if="current.links.length" class="detail-links">
+        <div v-if="current.links.length" class="action-grid detail-links"
+          :class="{ 'action-grid-odd': linkButtonCount(current) > 1 && linkButtonCount(current) % 2 === 1 }">
           <aicode-button v-for="(link, index) in current.links" :key="link.url" compact
             :variant="index === 0 ? 'primary' : undefined"
             @click="openUrl(link.url)">{{ link.label }}</aicode-button>
@@ -127,7 +129,8 @@
           <aicode-info-row label="提供商" :value="providerName" />
           <aicode-info-row label="已同步模型" :value="String(importedModels.length)" />
           <aicode-info-row v-if="current.apiKey" label="API Key" :value="showKey ? current.apiKey : maskKey(current.apiKey)" />
-          <div class="detail-actions">
+          <div class="action-grid detail-actions"
+            :class="{ 'action-grid-odd': detailActionCount(current) > 1 }">
             <aicode-button variant="primary" compact :disabled="importingId === current.id" @click="importItem(current)">
               {{ importingId === current.id ? '导入中…' : '导入到提供商' }}
             </aicode-button>
@@ -280,6 +283,16 @@ function buttonCount(item: PerkItem): number {
   const copy = item.links.length > 1 ? 1 : 0;
   const imp = item.kind === 'api' && item.importable ? 1 : 0;
   return item.links.length + copy + imp;
+}
+
+/** 详情页顶部链接按钮数量：链接按钮 + 复制链接（多个链接时）。 */
+function linkButtonCount(item: PerkItem): number {
+  return item.links.length + (item.links.length > 1 ? 1 : 0);
+}
+
+/** 详情页快速导入按钮数量：导入 + 显示 Key + 复制 Key（有 Key 时）。 */
+function detailActionCount(item: PerkItem): number {
+  return 1 + (item.apiKey ? 2 : 0);
 }
 
 /**
@@ -656,23 +669,23 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 
-/* 两列等宽网格：按钮数奇数时第一个（主按钮）独占一行，其余两两并排，换行也整整齐齐 */
-.card-buttons {
+/* 操作按钮：两列等宽网格，按钮数奇数时第一个（主按钮）独占一行 */
+.action-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
-.card-buttons > * {
+.action-grid > * {
   min-width: 0;
 }
 
-.card-buttons > :only-child,
-.card-buttons-odd > :first-child {
+.action-grid > :only-child,
+.action-grid-odd > :first-child {
   grid-column: 1 / -1;
 }
 
-.card-buttons :deep(.aicode-button) {
+.action-grid :deep(.aicode-button) {
   width: 100%;
   display: inline-flex;
   align-items: center;
@@ -692,12 +705,23 @@ onBeforeUnmount(() => {
 }
 
 /* 详情页：内容统一 16px 左对齐（与宿主 .aicode-group-header 的内边距对齐） */
-.detail-sub {
+.detail-head {
+  padding: 2px 16px 12px;
+}
+
+.detail-vendor {
   margin: 0;
-  padding: 4px 16px 10px;
   color: var(--aicode-on-surface-variant);
-  font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.5;
+  font-size: calc(12px * var(--aicode-font-scale));
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.detail-summary {
+  margin: 4px 0 0;
+  color: var(--aicode-on-surface);
+  font-size: calc(14px * var(--aicode-font-scale));
+  line-height: 1.55;
   word-break: break-word;
 }
 
@@ -707,15 +731,28 @@ onBeforeUnmount(() => {
 
 :deep(.aicode-group-header) {
   padding: 12px 16px 6px;
+  color: var(--aicode-on-surface-variant);
+  font-size: calc(13px * var(--aicode-font-scale));
+  font-weight: 500;
 }
 
 :deep(.aicode-info-row) {
   padding: 9px 16px;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(13px * var(--aicode-font-scale));
 }
 
 :deep(.aicode-info-row > span:first-child) {
+  flex: none;
+  color: var(--aicode-on-surface-variant);
   font-weight: 500;
+}
+
+:deep(.aicode-info-row > span:last-child) {
+  color: var(--aicode-on-surface);
+}
+
+.detail-links {
+  margin-bottom: 12px;
 }
 
 .detail-group {
@@ -730,11 +767,8 @@ onBeforeUnmount(() => {
 }
 
 .detail-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 2px 16px 12px;
+  margin-top: 2px;
+  padding: 0 12px 0;
 }
 
 .detail-note {
@@ -742,32 +776,55 @@ onBeforeUnmount(() => {
   padding: 0 16px 12px;
   color: var(--aicode-on-surface-variant);
   font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.5;
+  line-height: 1.55;
   word-break: break-word;
 }
 
 .detail-note-block {
-  padding: 0 16px 12px;
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--aicode-surface-variant);
 }
 
-.detail-links {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 0 16px 10px;
-}
-
+/* 步骤用圆形序号，左对齐并与正文对齐 */
 .steps {
+  list-style: none;
+  counter-reset: perk-step;
   margin: 0;
-  padding: 2px 16px 12px 34px;
+  padding: 4px 16px 12px;
   color: var(--aicode-on-surface);
   font-size: calc(14px * var(--aicode-font-scale));
-  line-height: 1.6;
-  word-break: break-word;
+  line-height: 1.55;
 }
 
 .steps li {
-  margin-bottom: 4px;
+  position: relative;
+  margin-bottom: 8px;
+  padding-left: 26px;
+  word-break: break-word;
+}
+
+.steps li:last-child {
+  margin-bottom: 0;
+}
+
+.steps li::before {
+  content: counter(perk-step);
+  counter-increment: perk-step;
+  position: absolute;
+  left: 0;
+  top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--aicode-primary-soft);
+  color: var(--aicode-primary);
+  font-size: calc(11px * var(--aicode-font-scale));
+  font-weight: 600;
+  line-height: 1;
 }
 </style>
