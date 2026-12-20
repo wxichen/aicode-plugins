@@ -84,6 +84,23 @@
       @update:tts-key-input="onTtsKeyInput"
     />
 
+    <TabRoles
+      v-else-if="tab === 'roles'"
+      :settings="settings"
+      :roles="roleList"
+      :downloading="downloading"
+      :active-role="activeRole"
+      :role-queue="roleQueue"
+      :progress="progress"
+      :busy="busy"
+      :role-hint="roleHint"
+      @save="save"
+      @download-role="downloadRole"
+      @download-all-roles="downloadAllRoles"
+      @cancel-downloads="cancelDownload"
+      @remove-role="removeRole"
+    />
+
     <TabAssets
       v-else
       :settings="settings"
@@ -102,9 +119,17 @@
       @download="downloadAssets"
       @cancel="cancelDownload"
       @save="save"
-      @toggle-animation="toggleAnimation"
+      @open-animations="animationsOpen = true"
       @reset="reset"
       @hide="hidePet"
+    />
+
+    <AnimationsDrawer
+      :open="animationsOpen"
+      :groups="animationGroups"
+      :role-sets="roleAnimationSets"
+      @close="animationsOpen = false"
+      @toggle="toggleAnimation"
     />
 
     <div class="sp-actions">
@@ -135,6 +160,8 @@ import TabLook from './ui/tab-look.vue';
 import TabBehavior, { type WorkStatusPreview } from './ui/tab-behavior.vue';
 import TabVoice, { type ProviderOption, type TtsDraft } from './ui/tab-voice.vue';
 import TabAssets, { type AnimationGroup, type AssetProgress, type AnimationRow } from './ui/tab-assets.vue';
+import TabRoles, { type RoleSummary } from './ui/tab-roles.vue';
+import AnimationsDrawer, { type RoleAnimGroupSet } from './ui/animations-drawer.vue';
 
 interface PetStateView {
   sleeping: boolean;
@@ -162,6 +189,7 @@ interface VoiceOptionsResult {
 const tab = ref('look');
 const tabs = [
   { label: '外观', value: 'look' },
+  { label: '角色', value: 'roles' },
   { label: '行为', value: 'behavior' },
   { label: '台词', value: 'voice' },
   { label: '动画', value: 'assets' }
@@ -180,6 +208,8 @@ const saving = ref(false);
 const busy = ref(false);
 const assetHint = ref('');
 const downloading = ref(false);
+/** 正在下载的角色 ID；`''` 表示扩充素材包，`null` 表示空闲。 */
+const activeRole = ref<string | null>(null);
 const progress = ref<AssetProgress>({ total: 0, done: 0, ok: 0, failed: 0, current: '' });
 
 const voiceDraft = ref({ providerId: '', model: '' });
@@ -214,6 +244,11 @@ const assetSources = [
 ];
 
 const animationRows = ref<AnimationRow[]>([]);
+const animationsOpen = ref(false);
+const roleList = ref<RoleSummary[]>([]);
+const roleHint = ref('');
+/** 排队等待下载的角色 ID 列表。 */
+const roleQueue = ref<string[]>([]);
 
 const CATEGORY_LABELS: Record<string, string> = {
   idle: '待机',
@@ -237,7 +272,51 @@ const animationGroups = computed<AnimationGroup[]>(() => {
   }));
 });
 
-const availableCount = computed(() => coreCount.value + installed.value.length);
+/**
+ * 全部角色的动画清单：按角色分组，方便在抽屉里切换角色看各自的动画。
+ * 未下载的角色也能看清单（标成不可用），以便用户知道值不值得下载。
+ */
+const roleAnimationSets = computed<RoleAnimGroupSet[]>(() => {
+  const disabled = new Set(settings.value.behavior.disabledAnimations);
+  const sets: RoleAnimGroupSet[] = [];
+  for (const role of roleList.value) {
+    const groups: AnimationGroup[] = [];
+    const idle = role.idle ?? [];
+    const turn = role.turn ?? [];
+    const drag = role.drag ?? [];
+    const clicks = role.clicks ?? [];
+    const addGroup = (cat: string, label: string, names: string[]): void => {
+      if (names.length === 0) return;
+      groups.push({
+        cat,
+        label,
+        items: names.map((name) => {
+          const key = `${role.id}--${name}`;
+          return {
+            name: key,
+            cat,
+            core: false,
+            noMirror: false,
+            available: role.installed === true,
+            disabled: disabled.has(key),
+            coresHint: role.installed ? '角色素材已下载' : '角色素材尚未下载'
+          };
+        })
+      });
+    };
+    addGroup('idle', '待机', idle);
+    addGroup('turn', '转向', turn);
+    addGroup('drag', '拖拽', drag);
+    addGroup('click', '点击回应', clicks);
+    for (const category of role.categories ?? []) {
+      addGroup(category.id, category.id, category.actions ?? []);
+    }
+    sets.push({ id: role.id, label: role.name, groups });
+  }
+  return sets;
+});
+
+const availableCount = computed(() => coreCount.value + installed.value.filter((name) => !name.includes('--')).length);
 const totalCount = computed(() => catalogCount.value);
 const missingCount = computed(() => Math.max(0, totalCount.value - availableCount.value));
 const progressPercent = computed(() =>
@@ -320,7 +399,7 @@ async function load(): Promise<void> {
   } catch (error) {
     status.value = '读取失败：' + (error as Error).message;
   }
-  await Promise.all([loadVoiceOptions(), loadAnimations(), loadAssets()]);
+  await Promise.all([loadVoiceOptions(), loadAnimations(), loadAssets(), loadRoles()]);
   syncVoiceDraft();
 }
 
@@ -362,11 +441,27 @@ async function loadAssets(): Promise<void> {
   try {
     const result = await aicode.invoke<{ names?: string[] }>('ui.assets.downloaded');
     installed.value = Array.isArray(result?.names) ? result.names : installed.value;
-    const statusResult = await aicode.invoke<{ running?: boolean; progress?: AssetProgress }>('ui.assets.status');
+    const statusResult = await aicode.invoke<{
+      running?: boolean;
+      roleId?: string | null;
+      queue?: string[];
+      progress?: AssetProgress;
+    }>('ui.assets.status');
     downloading.value = statusResult?.running === true;
+    activeRole.value = typeof statusResult?.roleId === 'string' ? statusResult.roleId : null;
+    roleQueue.value = Array.isArray(statusResult?.queue) ? statusResult.queue : [];
     if (statusResult?.progress) progress.value = statusResult.progress;
   } catch {
     // 素材状态读不到不影响其它设置。
+  }
+}
+
+async function loadRoles(): Promise<void> {
+  try {
+    const result = await aicode.invoke<{ roles?: RoleSummary[] }>('ui.roles.list');
+    roleList.value = Array.isArray(result?.roles) ? result.roles : roleList.value;
+  } catch {
+    // 角色列表读不到不影响其它设置。
   }
 }
 
@@ -603,17 +698,58 @@ async function downloadAssets(): Promise<void> {
   }
 }
 
+/** 下载单个角色的全部素材；可同时点多个，进程侧入队依次下载。 */
+async function downloadRole(roleId: string): Promise<void> {
+  roleHint.value = '正在开始下载…';
+  try {
+    await aicode.invoke('ui.roles.download', { roleId });
+    await watchDownload();
+    await loadRoles();
+    // 下载完成后把新的角色素材同步给各窗口（否则已选该角色的窗口仍是旧素材）。
+    await aicode.invoke('ui.roles.refresh').catch(() => {});
+    roleHint.value = '';
+  } catch (error) {
+    roleHint.value = '下载失败：' + (error as Error).message;
+  }
+}
+
+/** 一键下载全部未完整的角色（进程侧排队依次下）。 */
+async function downloadAllRoles(): Promise<void> {
+  roleHint.value = '正在下载全部角色…';
+  try {
+    const result = await aicode.invoke<{ started?: boolean; message?: string }>('ui.roles.downloadAll');
+    if (result?.started === false) roleHint.value = result?.message || '无需下载';
+    await watchDownload();
+    await loadRoles();
+    await aicode.invoke('ui.roles.refresh').catch(() => {});
+    roleHint.value = '';
+  } catch (error) {
+    roleHint.value = '下载失败：' + (error as Error).message;
+  }
+}
+
+async function removeRole(roleId: string): Promise<void> {
+  try {
+    const result = await aicode.invoke<{ ok?: boolean; removed?: number }>('ui.roles.remove', { roleId });
+    roleHint.value = result?.removed ? `已删除 ${result.removed} 个素材` : '';
+    await Promise.all([loadRoles(), loadAssets()]);
+  } catch (error) {
+    roleHint.value = '删除失败：' + (error as Error).message;
+  }
+}
+
 let downloadWatchTimer: ReturnType<typeof setInterval> | null = null;
 
-/** 轮询后台下载状态，直到结束。 */
+/** 轮询后台下载状态，直到空闲。 */
 function watchDownload(): Promise<void> {
   return new Promise((resolve) => {
     const tick = async (): Promise<void> => {
-      await loadAssets();
-      if (!downloading.value) {
+      await Promise.all([loadAssets(), loadRoles()]);
+      await loadRoleStatus();
+      const busyDownload = downloading.value || roleQueue.value.length > 0;
+      if (!busyDownload) {
         if (downloadWatchTimer) clearInterval(downloadWatchTimer);
         downloadWatchTimer = null;
-        assetHint.value = assetHint.value || '下载已结束';
         resolve();
       }
     };
@@ -623,9 +759,29 @@ function watchDownload(): Promise<void> {
   });
 }
 
+/** 单独拉角色下载队列状态（ui.roles.status 返回当前角色 + 队列）。 */
+async function loadRoleStatus(): Promise<void> {
+  try {
+    const statusResult = await aicode.invoke<{
+      running?: boolean;
+      roleId?: string | null;
+      queue?: string[];
+      progress?: AssetProgress;
+    }>('ui.roles.status');
+    if (typeof statusResult?.running === 'boolean') downloading.value = statusResult.running;
+    if (statusResult && 'roleId' in statusResult) {
+      activeRole.value = typeof statusResult.roleId === 'string' ? statusResult.roleId : null;
+    }
+    if (Array.isArray(statusResult?.queue)) roleQueue.value = statusResult.queue;
+  } catch {
+    // 读不到不影响其它。
+  }
+}
+
 async function cancelDownload(): Promise<void> {
   assetHint.value = '正在取消…';
   downloading.value = false;
+  roleQueue.value = [];
   if (downloadWatchTimer) {
     clearInterval(downloadWatchTimer);
     downloadWatchTimer = null;
@@ -638,6 +794,7 @@ async function cancelDownload(): Promise<void> {
   }
   await loadAssets();
   await loadAnimations();
+  await loadRoleStatus();
 }
 
 function toggleAnimation(name: string): void {

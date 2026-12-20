@@ -87,7 +87,9 @@ export function isBusy(machine: PetMachine): boolean {
 
 /** 该阶段是否应当播放循环动画。 */
 export function isLooping(phase: PetPhase): boolean {
-  return ['idle', 'turn', 'random', 'move', 'drag', 'sleep', 'thinking', 'working', 'waiting'].includes(phase);
+  // 随机动作是一次性的：播完 clipEnd 回 idle，才会重新进入下一轮随机；
+  // 若当成循环，每次抽到的动作会永远循环下去，看起来就是「待机总同一个动作」。
+  return ['idle', 'drag', 'sleep', 'thinking', 'working', 'waiting'].includes(phase);
 }
 
 function enter(machine: PetMachine, phase: PetPhase, now: number): PetMachine {

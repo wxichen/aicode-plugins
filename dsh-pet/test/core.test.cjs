@@ -288,6 +288,25 @@ test('state: 循环阶段判定与分类映射一致', () => {
   assert.strictEqual(core.categoryOf('thinking'), null);
 });
 
+// 随机动作必须是一次性的：loop 播放会让 clipEnd 永不触发，卡在同一个动作上
+// （用户反馈「待机一直循环一个动作，很少主动用其它动作」）。
+test('regression: random/turn/move 不循环（播完回 idle 才会换下一个）', () => {
+  assert.strictEqual(core.isLooping('idle'), true);
+  assert.strictEqual(core.isLooping('random'), false, 'random 不应循环');
+  assert.strictEqual(core.isLooping('turn'), false, 'turn 不应循环');
+  assert.strictEqual(core.isLooping('move'), false, 'move 不应循环');
+  assert.strictEqual(core.isLooping('drag'), true);
+});
+
+// 精细模式负留白（收进本体）不能反过来放大可用区，否则角色被下推出画布、脚被裁。
+test('regression: 精细定位把负留白按 0 处理（不放大可用区）', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  assert.ok(/const insetTop = Math\.max\(0, inset\.top\) \* dpr/.test(src), '纵向精细定位应先夹 0');
+  assert.ok(/const insetBottom = Math\.max\(0, inset\.bottom\) \* dpr/.test(src), '底部负留白应夹 0');
+  assert.ok(!/availH = Math\.max\(1, ch - inset\.top \* dpr - inset\.bottom \* dpr\)/.test(src), 'availH 不应再用原始负值放大');
+});
+
 // ---------------------------------------------------------------- 设置迁移
 
 test('settings: 旧 size 语义映射到新范围', () => {
@@ -833,7 +852,7 @@ test('regression: 存活探活必须等页面回 pong，不能只看投递成功
   // 永远认为浮层还在、绝不重建——「关掉再开启，桌宠消失」即由此而来。
   assert.ok(body.includes('pet.ping'), '应发送 pet.ping');
   assert.ok(body.includes('setTimeout'), '应设置等待 pong 的超时');
-  assert.ok(body.includes('overlayId = null'), '未回应时应丢弃失效的 id');
+  assert.ok(body.includes('overlays.delete(surface)'), '未回应时应丢弃失效的 id');
 });
 
 test('regression: 页面必须回应 pet.ping', () => {
@@ -847,7 +866,7 @@ test('regression: 进程应把 pong 转给探活等待者', () => {
   const fs = require('node:fs');
   const src = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
   assert.ok(src.includes("case 'pet.pong'"), '进程应处理 pet.pong');
-  assert.ok(src.includes('notifyPong()'), '应通知探活成功');
+  assert.ok(src.includes('notifyPong('), '应通知探活成功');
 });
 
 // ------------------------------------------------- 回归：更新后读不到配置
@@ -1046,4 +1065,282 @@ test('描边色自动反色且可手动覆盖', () => {
   assert.equal(manual.workStatus.outlineColor, '#ff0000', '手动色应保留');
   const bad = core.normalizeSettings({ workStatus: { outlineColor: 'red' } });
   assert.equal(bad.workStatus.outlineColor, '', '非法色应回落为自动');
+});
+
+// 按住 / 拖动不改当前动作：不播拖拽素材（开头是拎起前摇），也不切回待机。
+test('regression: 按住/拖动不改动作、不触发动作', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  assert.ok(!/DRAG_SEG_LIFT/.test(src), '不应再有拎起分段常量');
+  assert.ok(!/playDragSegment/.test(src), '不应再有分段播放');
+  assert.ok(!/dragStage/.test(src), '不应再有拖拽分段阶段');
+  assert.ok(!/dragClip/.test(src), '不应再预热拖拽素材');
+  const m = src.match(/if \(next === 'drag'\)[\s\S]{0,260}/);
+  assert.ok(m, '缺少 drag 进入处理');
+  assert.ok(!/playPhase\('/.test(m[0]), '进入 drag 不应切换任何动画');
+  // 按下入口（window 级 pointerdown 与 canvas 的 pointerdown）不得 dispatch 状态机事件。
+  for (const fn of ['onImmediatePointerDown', 'onPointerDownEvent']) {
+    const body = src.match(new RegExp(`function ${fn}[\\s\\S]*?\\n\\}`));
+    assert.ok(body, `缺少 ${fn}`);
+    assert.ok(!/dispatch\(/.test(body[0]), `${fn} 不应 dispatch（按住不触发动作）`);
+  }
+  // 宿主发来的 dragStart / longPress 不得 dispatch 状态机事件。
+  const dragStart = src.match(/case 'dragStart':[\s\S]*?break;/);
+  assert.ok(dragStart && !/dispatch\(/.test(dragStart[0]), 'dragStart 不应改动作');
+  const longPress = src.match(/case 'longPress':[\s\S]*?break;/);
+  assert.ok(longPress && !/dispatch\(/.test(longPress[0]), 'longPress 不应改动作');
+});
+
+// 长按后宿主不发松手事件，只能靠超时兜底；兜底只清拖拽标记，不改动作。
+test('regression: 长按兜底不大于 1 秒且不改动作', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const m = src.match(/function scheduleLongPressReset[\s\S]*?\n\}/);
+  assert.ok(m, '缺少 scheduleLongPressReset');
+  const body = m[0];
+  const delay = body.match(/\},\s*(\d+)\s*\)/);
+  assert.ok(delay, '未找到超时数值');
+  assert.ok(Number(delay[1]) <= 1000, `长按兜底 ${delay[1]}ms 应不大于 1000ms`);
+  assert.ok(!/beginLowering\(\)/.test(body), '兜底不应改动作');
+  assert.ok(/dragActive\.value = false/.test(body), '兜底应清理拖拽标记');
+});
+
+// 点按不是放下：不应播放下段动画。
+test('regression: 点按走点击回应而不是放下段', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const m = src.match(/function onHostClick[\s\S]*?\n\}/);
+  assert.ok(m, '缺少 onHostClick');
+  assert.ok(!/beginLowering/.test(m[0]), '点按不应播放放下段');
+  assert.ok(/dispatch\(\{\s*type:\s*'tap'\s*\}\)/.test(m[0]), '点按应仍触发点击回应');
+});
+
+/* ---------------------------------------------------------- 角色包（Sisters） */
+
+test('roles: 角色包 16 位、每人 17 段、id 唯一且含标准锚点', () => {
+  const fs = require('node:fs');
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'roles.json'), 'utf8'));
+  const pack = core.normalizeRolePack(raw);
+  assert.strictEqual(pack.roles.length, 16, '角色数应为 16');
+  const ids = new Set(pack.roles.map((r) => r.id));
+  assert.strictEqual(ids.size, 16, '角色 id 应唯一');
+  for (const role of pack.roles) {
+    assert.strictEqual(role.assets.length, 17, `${role.id} 应有 17 段素材`);
+    assert.strictEqual(new Set(role.assets).size, 17, `${role.id} 素材名应唯一`);
+    assert.ok(role.animations.idle.length > 0 && role.animations.turn.length > 0, `${role.id} 缺少基础映射`);
+    assert.ok(role.animations.sleep.length > 0, `${role.id} 缺少睡眠映射`);
+    assert.ok(role.size >= 440, `${role.id} 体型异常`);
+  }
+  assert.ok(!ids.has('default'), 'default 是内置角色，不应出现在角色包里');
+});
+
+test('roles: 素材名带前缀避重名，解析可还原', () => {
+  const name = core.roleAssetName('gemini', '待机呼吸休闲');
+  assert.strictEqual(name, 'gemini--待机呼吸休闲');
+  assert.deepStrictEqual(core.parseRoleAssetName(name), { roleId: 'gemini', animation: '待机呼吸休闲' });
+  assert.strictEqual(core.parseRoleAssetName('待机呼吸休闲'), null, '无前缀应返回 null');
+});
+
+test('roles: 缺失计算与已下载判定', () => {
+  const role = { id: 'gemini', assets: ['待机呼吸休闲', '东张西望'] };
+  assert.deepStrictEqual(core.missingRoleAssets(role, new Set()), ['待机呼吸休闲', '东张西望']);
+  assert.deepStrictEqual(core.missingRoleAssets(role, new Set(['gemini--待机呼吸休闲'])), ['东张西望']);
+  assert.deepStrictEqual(core.missingRoleAssets(role, new Set(['gemini--待机呼吸休闲', 'gemini--东张西望'])), []);
+});
+
+test('roles: 槽位解析（0 缺省 default，1/2 缺省空）', () => {
+  assert.strictEqual(core.resolveSlotRoleId(['default', '', ''], 0), 'default');
+  assert.strictEqual(core.resolveSlotRoleId(['', '', ''], 0), 'default');
+  assert.strictEqual(core.resolveSlotRoleId(['default', 'gemini', ''], 1), 'gemini');
+  assert.strictEqual(core.resolveSlotRoleId(['default', 'gemini', ''], 2), '');
+  assert.strictEqual(core.resolveSlotRoleId(['gemini'], 2), '');
+});
+
+test('roles: 按映射选素材（idle/turn/drag/click/work/sleep）', () => {
+  const role = core.normalizeRolePack(JSON.parse(require('node:fs').readFileSync(path.join(ROOT, 'assets', 'roles.json'), 'utf8'))).roles.find((r) => r.id === 'gemini');
+  assert.strictEqual(core.pickRoleAnimation(role, 'idle'), 'gemini--待机呼吸休闲');
+  assert.strictEqual(core.pickRoleAnimation(role, 'turn'), 'gemini--东张西望');
+  assert.strictEqual(core.pickRoleAnimation(role, 'drag'), 'gemini--被鼠标拖拽悬空反馈');
+  const click = core.pickRoleAnimation(role, 'click');
+  assert.ok(click && click.startsWith('gemini--'), 'click 应返回带前缀的角色素材');
+  const sleeping = core.pickRoleAnimation(role, 'sleep');
+  assert.ok(sleeping && sleeping.includes('睡觉'), 'sleep 应落在睡眠素材上');
+  const worked = core.pickRoleAnimation(role, 'thinking');
+  assert.ok(worked && worked.startsWith('gemini--'), 'thinking 应有素材');
+});
+
+test('settings: 角色槽位归一化与旧配置兼容', () => {
+  const def = core.normalizeSettings({});
+  assert.deepStrictEqual(def.roles.slots, ['default', '', ''], '默认只有主槽位');
+
+  const legacy = core.normalizeSettings({ pet: { size: 36 }, petName: '旧配置' });
+  assert.deepStrictEqual(legacy.roles.slots, ['default', '', ''], '旧配置应补默认槽位');
+
+  const custom = core.normalizeSettings({ roles: { slots: ['gemini', 'claude-fish', 'qwen'] } });
+  assert.deepStrictEqual(custom.roles.slots, ['gemini', 'claude-fish', 'qwen']);
+
+  const dirty = core.normalizeSettings({ roles: { slots: ['BAD!!', '', ''] } });
+  assert.strictEqual(dirty.roles.slots[0], 'default', '非法槽位应回落 default');
+  assert.strictEqual(dirty.roles.slots[2], '', '空槽位保持空');
+});
+
+test('roles: 角色条目转成 catalog 兼容形式（box/char 用实测值）', () => {
+  const role = core.normalizeRolePack(
+    JSON.parse(require('node:fs').readFileSync(path.join(ROOT, 'assets', 'roles.json'), 'utf8'))
+  ).roles.find((r) => r.id === 'gemini');
+  const entries = core.roleAnimationEntries(role);
+  assert.strictEqual(entries.length, role.assets.length);
+  const idle = entries.find((e) => e.name === 'gemini--待机呼吸休闲');
+  assert.ok(idle, '应有待机条目');
+  assert.strictEqual(idle.cat, 'idle');
+  assert.strictEqual(idle.core, false);
+  // box 不能是整画布：否则窗口按全画布反推会把角色缩到很小的尺寸（同伴比主桌宠小）。
+  assert.ok(idle.box[2] < 640 && idle.box[3] < 360, `待机 box 应瘦于整画布: ${idle.box}`);
+  assert.ok(idle.char[2] > 200 && idle.char[2] <= 360, `char 高度异常: ${idle.char}`);
+});
+
+test('regression: 插件声明 3 个浮层 surface（多角色上限）', () => {
+  const fs = require('node:fs');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
+  const surfaces = manifest.contributes.overlay.surfaces;
+  assert.strictEqual(surfaces.length, 3, '应声明 3 个 surface');
+  assert.deepStrictEqual(surfaces.map((s) => s.id), ['pet', 'pet2', 'pet3']);
+  for (const s of surfaces) assert.strictEqual(s.page, 'pages/pet.html');
+});
+
+/* ------------------------------------------------- 多窗口：主/同伴分工 */
+
+test('regression: 同伴窗口不显示工作状态文字', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  assert.ok(/const isPrimaryWindow = ref\(true\)/.test(src), '缺 isPrimaryWindow 状态');
+  const m = src.match(/const showWorkStatus = computed\([\s\S]*?\);/);
+  assert.ok(m, '缺 showWorkStatus');
+  assert.ok(/isPrimaryWindow\.value/.test(m[0]), 'showWorkStatus 必须按主窗口过滤');
+  const apply = src.match(/function applyWorkStatus\([\s\S]*?\n\}/);
+  assert.ok(apply && /if \(!isPrimaryWindow\.value\)/.test(apply[0]), '同伴窗口应直接忽略工作状态');
+});
+
+test('regression: 启动时先等角色数据再入 idle（不全先闪默认角色）', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const boot = src.slice(src.indexOf('async function boot()'));
+  const body = boot.slice(0, boot.indexOf('\n}\n'));
+  assert.ok(/enterIdleWhenReady\(\)/.test(body), 'boot 应通过启动闸门进入 idle');
+  assert.ok(!/dispatch\(\{ type: 'ready' \}\)/.test(body), 'boot 不应直接 dispatch ready');
+  assert.ok(/roleReady/.test(src), '应有 roleReady 标记');
+});
+
+// 素材 >480KB 会被进程按分片推：页面必须按 total 逐片拉齐再拼，
+// 否则截断视频解码失败，随机动作卡在 random 阶段，画面永远循环上一个动画。
+test('regression: 素材分片按 total 拉齐再拼接', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const settle = src.match(/function settleAsset[\s\S]*?\n\}/);
+  assert.ok(settle, '缺少 settleAsset');
+  assert.ok(/asset\.chunk/.test(settle[0]), '应收齐后续分片（asset.chunk）');
+  assert.ok(/total/.test(settle[0]), '应按 total 判断是否收齐');
+  assert.ok(/got\s*<\s*total/.test(settle[0]), '未收齐不应 resolve');
+  assert.ok(/parts\.join\(''\)/.test(settle[0]), '应拼接全部分片');
+});
+
+// 一次性阶段（random 等）加载失败时必须回 idle，否则状态机卡住、不再抽下一个动作。
+test('regression: 随机动作加载失败也要回 idle 续上下一次', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  assert.ok(/function recoverPhase/.test(src), '缺少失败兜底 recoverPhase');
+  const fn = src.match(/function recoverPhase[\s\S]*?\n\}/);
+  assert.ok(fn, '缺少 recoverPhase');
+  assert.ok(/clipEnd/.test(fn[0]), '一次性阶段失败应 dispatch clipEnd 回 idle');
+  const play = src.match(/async function playPhase[\s\S]*?\n\}/);
+  assert.ok(play, '缺少 playPhase');
+  assert.ok(/recoverPhase\(target\)/.test(play[0]), 'playPhase 失败路径应调用 recoverPhase');
+});
+
+// 动作间隔输入框删空时不能立刻重置成默认值：用草稿文本，change 时才收敛并保存。
+test('regression: 动作间隔输入删空不重置', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'ui', 'tab-behavior.vue'), 'utf8');
+  assert.ok(!/idleMinSec/.test(src) && !/idleMaxSec/.test(src), '不应再用 Number(value) || 18 的 computed setter');
+  assert.ok(/idleMinText/.test(src), '应有草稿文本 idleMinText');
+  assert.ok(/commitIdleMin/.test(src), '应有确认提交函数');
+  assert.ok(/emitSave\(\)/.test(src), '确认提交后应保存');
+});
+
+// 角色数据（pet.role）若先于 boot 里的异步目录加载到达，applyRole 已经把
+// items 换成角色素材；boot 完成时不能再无条件写回默认 catalog，否则角色条目
+// 被冲掉、窗口回落成默认蓝毛小女仆（同伴 2 过一会才刷新恢复）。
+test('regression: 角色数据先到时 boot 不得用默认 catalog 覆盖角色条目', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
+  const boot = src.slice(src.indexOf('async function boot()'));
+  const body = boot.slice(0, boot.indexOf('\n}\n'));
+  assert.ok(/role\.value\s*\?/.test(body), 'boot 应按 role.value 决定是否重建角色条目');
+  assert.ok(!/items\.value = loaded\.items/.test(body), 'boot 不应无条件用默认 catalog 覆盖 items');
+  assert.ok(/roleAnimationEntries\(role\.value\)/.test(body), '角色已就绪时应重建角色条目');
+  // 初始化完成前不得入 idle（否则默认角色先播）。
+  assert.ok(/bootFinished/.test(src), '应有 bootFinished 门闩');
+});
+
+// 桌宠越多刷新越慢：多窗口的同步/推送/关闭之前都是逐个 await 串行。
+// 必须并行处理，否则每个窗口的存活探活（最多 600ms）与创建都会排队累加。
+test('regression: 多窗口同步/推送/关闭必须并行（不逐个串行 await）', () => {
+  const fs = require('node:fs');
+  const overlay = fs.readFileSync(path.join(ROOT, 'src', 'host', 'overlay.ts'), 'utf8');
+  const index = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
+  // syncOverlayWindows 本体做单飞去重，实际逻辑在 doSyncOverlayWindows 里。
+  const sync = overlay.match(/async function doSyncOverlayWindows[\s\S]*?\n\}/);
+  assert.ok(sync, '缺少 doSyncOverlayWindows');
+  assert.ok(/Promise\.all\(/.test(sync[0]), '存活探活与关闭应当并行处理各 surface');
+  assert.ok(/syncInFlight/.test(overlay), 'syncOverlayWindows 应做单飞，避免并发重复建窗');
+  const close = overlay.match(/export async function closeOverlay[\s\S]*?\n\}/);
+  assert.ok(close && /Promise\.all\(/.test(close[0]), 'closeOverlay 应当并行关闭各窗口');
+  const roles = index.match(/async function publishRoles[\s\S]*?\n\}/);
+  assert.ok(roles && /Promise\.all\(/.test(roles[0]), 'publishRoles 应当并行推给各窗口');
+  // 保存/重置路径不应在 applyEnabledState 之后再重复推一遍设置与角色。
+  const save = index.match(/'ui\.settings\.save'[\s\S]*?\n  \},/);
+  assert.ok(save, '缺少 ui.settings.save');
+  assert.ok(!/await publishSettings\(\)/.test(save[0]), 'applyEnabledState 已推送，不应重复 publishSettings');
+  assert.ok(!/await publishRoles\(\)/.test(save[0]), 'applyEnabledState 已推送，不应重复 publishRoles');
+});
+
+// 刚创建的窗口页面脚本还没加载，不会回 pet.pong；宽限期内不能因 600ms 超时
+// 误删 id 然后重建（表现为启动时 3 个桌宠分多轮才全部出现）。
+test('regression: 刚创建的窗口在宽限期内不因等不到 pong 被判失效', () => {
+  const fs = require('node:fs');
+  const overlay = fs.readFileSync(path.join(ROOT, 'src', 'host', 'overlay.ts'), 'utf8');
+  assert.ok(/overlayCreatedAt/.test(overlay), '应记录窗口创建时间');
+  assert.ok(/OVERLAY_GRACE_MS/.test(overlay), '应有创建宽限期');
+  const alive = overlay.match(/export async function aliveOverlayId[\s\S]*?\n\}/);
+  assert.ok(alive, '缺少 aliveOverlayId');
+  const grace = alive[0].indexOf('overlayCreatedAt');
+  const ping = alive[0].indexOf('pet.ping');
+  assert.ok(grace >= 0 && ping > grace, '宽限期判断必须在发 ping 之前');
+  // 启动流程不再对刚建好的窗口额外探活一次。
+  const lifecycle = fs.readFileSync(path.join(ROOT, 'src', 'host', 'lifecycle.ts'), 'utf8');
+  const start = lifecycle.match(/export async function startAutomatically[\s\S]*?\n\}/);
+  assert.ok(start, '缺少 startAutomatically');
+  assert.ok(!/aliveOverlayId\('pet'\)/.test(start[0]), '启动不应再对刚建窗口探活');
+  assert.ok(/windows\.alive\.pet/.test(start[0]), '应复用 syncOverlayWindows 的存活结果');
+});
+
+// 偶现某同伴（如 GPT）没建出来就一直缺失、只能重启：之前 startAutomatically 只要
+// 主窗口 alive 就返回成功，保存设置也只同步一次，没有人再补建。
+test('regression: 启动必须等所有槽位窗口都存活，不只看主窗口', () => {
+  const fs = require('node:fs');
+  const lifecycle = fs.readFileSync(path.join(ROOT, 'src', 'host', 'lifecycle.ts'), 'utf8');
+  const start = lifecycle.match(/export async function startAutomatically[\s\S]*?\n\}/);
+  assert.ok(start, '缺少 startAutomatically');
+  assert.ok(/PET_SURFACES\.every|allAlive/.test(start[0]), '应检查所有槽位窗口，而非只看主窗口');
+  // 缺失窗口要有周期补建（创建偶发失败后自动拉起，不用重启）。
+  assert.ok(/WINDOW_HEAL_MS/.test(lifecycle), '应有缺失窗口的周期补建定时器');
+  assert.ok(/startWindowHeal/.test(lifecycle), '缺失窗口补建应接入 restartTimers');
+  assert.ok(/restartTimers\(\);[\s\S]*startWhisper/.test(lifecycle) || /startWhisper\(\);[\s\S]*startWindowHeal\(\)/.test(lifecycle), '重启定时器时应启动补建');
+  // 创建按槽位串行并带重试，避免并发 create 在宿主侧偶发失败。
+  const overlay = fs.readFileSync(path.join(ROOT, 'src', 'host', 'overlay.ts'), 'utf8');
+  const sync = overlay.match(/async function doSyncOverlayWindows[\s\S]*?\n\}/);
+  assert.ok(sync && /for \(const surface of PET_SURFACES\)/.test(sync[0]), '创建窗口应按槽位串行进行');
+  assert.ok(/result = await openPet\(surface\);[\s\S]{0,120}if \(!result\.ok\) result = await openPet\(surface\)/.test(sync[0]), '单个窗口创建失败应重试一次');
+  // 并发 alive 探活应共享同一轮 ping，避免覆盖 pongWaiters 回调。
+  assert.ok(/aliveInFlight/.test(overlay), '并发探活应去重');
 });

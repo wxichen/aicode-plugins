@@ -80,12 +80,17 @@ hostHandlers.set('host.fs.list', async (params) => {
 });
 hostHandlers.set('host.fs.stat', async (params) => ({ exists: files.has(String(params.path)), isDir: false, size: 0 }));
 let overlayAlive = true;
+/** 模拟宿主已存在的 surface 窗口；初始主窗口就绪，确保旧测试行为。 */
+const windowsAlive = new Set(['pet']);
 hostHandlers.set('host.overlay.create', async (params) => {
   calls.push({ created: params });
+  const surface = String(params.surface || 'pet');
+  const overlayId = `wxichen.dsh-pet:${surface}`;
   // 模拟宿主行为：同名 surface 已有窗口时直接复用，忽略传入宽高。
-  if (overlayAlive) return { overlayId: 'overlay-1', width: 240, height: 300 };
+  if (overlayAlive && windowsAlive.has(surface)) return { overlayId, width: 240, height: 300 };
   overlayAlive = true;
-  return { overlayId: 'overlay-1', width: params.width, height: params.height };
+  windowsAlive.add(surface);
+  return { overlayId, width: params.width, height: params.height };
 });
 hostHandlers.set('host.overlay.postMessage', async (params) => {
   // 模拟宿主销毁窗口后继续投递：返回 OVERLAY_NOT_FOUND
@@ -94,14 +99,15 @@ hostHandlers.set('host.overlay.postMessage', async (params) => {
     error.code = 'OVERLAY_NOT_FOUND';
     throw error;
   }
-  calls.push({ overlay: params.payload });
+  const target = String(params.overlayId || '');
+  calls.push({ overlay: params.payload, overlayId: target });
   // 模拟真实页面：收到 pet.ping 立刻回 pet.pong。
   // 进程靠这个回应判断窗口是否真的存活——只测「投递不报错」无法区分
   // 「窗口还在」与「宿主接受了投递但窗口已销毁」。
   if (params.payload && params.payload.type === 'pet.ping') {
     setImmediate(() => {
       void invokeHandler('overlay.message', {
-        overlayId: String(params.overlayId),
+        overlayId: target || 'wxichen.dsh-pet:pet',
         payload: { type: 'pet.pong' }
       });
     });
@@ -114,6 +120,10 @@ hostHandlers.set('host.overlay.update', async (params) => {
 });
 hostHandlers.set('host.overlay.close', async (params) => {
   calls.push({ closed: params });
+  const id = String(params.overlayId || '');
+  const surface = id.split(':').pop() || 'pet';
+  windowsAlive.delete(surface);
+  if (surface === 'pet') overlayAlive = true;
   return { ok: true };
 });
 
@@ -316,7 +326,7 @@ async function run() {
 
   // 浮层就绪后应下发状态与已安装素材
   const ready = await invokeHandler('overlay.message', {
-    overlayId: 'overlay-1',
+    overlayId: 'wxichen.dsh-pet:pet',
     payload: { type: 'pet.ready' }
   });
   check(ready && ready.ok === true, 'overlay pet.ready 失败');
@@ -326,7 +336,7 @@ async function run() {
   // 点击：不该抛错，且心情 +1
   const moodBefore = (await invokeHandler('ui.pet.state')).state.mood;
   const tap = await invokeHandler('overlay.message', {
-    overlayId: 'overlay-1',
+    overlayId: 'wxichen.dsh-pet:pet',
     payload: { type: 'pet.tap' }
   });
   check(tap && tap.ok === true, 'overlay pet.tap 失败');
@@ -340,7 +350,7 @@ async function run() {
   check(patted.mood >= moodAfter, '摸头未提升心情');
 
   const unknown = await invokeHandler('overlay.message', {
-    overlayId: 'overlay-1',
+    overlayId: 'wxichen.dsh-pet:pet',
     payload: { type: 'pet.interact', kind: 'nope' }
   });
   check(unknown && unknown.ok === false, '未知互动未返回失败');
@@ -415,7 +425,7 @@ async function run() {
   // 素材分片：写入一个假素材后，页面按名请求应拿到 base64
   files.set('data://assets/写代码.webm', Buffer.from('fake-webm-bytes').toString('base64'));
   const asset = await invokeHandler('overlay.message', {
-    overlayId: 'overlay-1',
+    overlayId: 'wxichen.dsh-pet:pet',
     payload: { type: 'asset.request', name: '写代码' }
   });
   check(asset && asset.ok === true, 'asset.request 失败');
@@ -426,7 +436,7 @@ async function run() {
 
   // 素材名非法时拒绝
   const badAsset = await invokeHandler('overlay.message', {
-    overlayId: 'overlay-1',
+    overlayId: 'wxichen.dsh-pet:pet',
     payload: { type: 'asset.request', name: '../../etc/passwd' }
   });
   check(badAsset && badAsset.ok === false, '非法素材名未被拒绝');
@@ -570,9 +580,43 @@ async function run() {
   const resized = await waitFor(() => calls.some((item) => item.updated), 3000);
   check(resized, 'hooks.installed 没用 overlay.update 校正尺寸');
   const detail = calls.find((item) => item.updated)?.updated;
-  check(detail && detail.overlayId === 'overlay-1', 'update 未指定已有窗口');
+  check(detail && detail.overlayId === 'wxichen.dsh-pet:pet', 'update 未指定已有窗口');
   const rebuiltCount = calls.filter((item) => item.created).length - createdBefore;
   check(rebuiltCount === 0, 'hooks.installed 重建了窗口，应复用旧窗口只改尺寸');
+
+  // 多角色多窗口：槽位 1 设为 gemini 后，应创建第二个窗口（surface=pet2），
+  // 并向该窗口推送它自己的角色数据（roleId=gemini）。
+  const beforePet2 = calls.filter((item) => item.created && item.created.surface === 'pet2').length;
+  const multiSettings = JSON.parse(JSON.stringify(await invokeHandler('ui.pet.state').then((r) => r.settings)));
+  multiSettings.roles = { slots: ['default', 'gemini', ''] };
+  await invokeHandler('ui.settings.save', { settings: multiSettings });
+  const pet2Created = await waitFor(
+    () => calls.filter((item) => item.created && item.created.surface === 'pet2').length > beforePet2,
+    3000
+  );
+  check(pet2Created, '槽位 1 设了角色却没创建 pet2 窗口');
+  const roleMsg = await waitFor(
+    () =>
+      calls.some(
+        (item) =>
+          item.overlay &&
+          item.overlay.type === 'pet.role' &&
+          item.overlay.role &&
+          item.overlay.role.roleId === 'gemini'
+      ),
+    3000
+  );
+  check(roleMsg, '未向 pet2 推送 gemini 的角色数据');
+
+  // 槽位清空后 pet2 窗口应被关闭。
+  const singleSettings = JSON.parse(JSON.stringify(multiSettings));
+  singleSettings.roles = { slots: ['default', '', ''] };
+  await invokeHandler('ui.settings.save', { settings: singleSettings });
+  const pet2Closed = await waitFor(
+    () => calls.some((item) => item.closed && item.closed.overlayId === 'wxichen.dsh-pet:pet2'),
+    3000
+  );
+  check(pet2Closed, '槽位清空后 pet2 窗口未被关闭');
 
   // 插件停用要清理
   const disabled = await invokeHandler('hooks.disabled');

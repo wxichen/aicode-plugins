@@ -149,9 +149,25 @@
       <div class="sp-field">
         <label>动作间隔（秒）</label>
         <div class="sp-pair">
-          <input v-model.number="idleMinSec" class="sp-input num" type="number" min="2" max="600" @change="emitSave" />
+          <input
+            class="sp-input num"
+            type="number"
+            min="2"
+            max="600"
+            :value="idleMinText"
+            @input="onIdleMinInput(($event.target as HTMLInputElement).value)"
+            @change="commitIdleMin"
+          />
           <span class="sp-dash">~</span>
-          <input v-model.number="idleMaxSec" class="sp-input num" type="number" min="2" max="900" @change="emitSave" />
+          <input
+            class="sp-input num"
+            type="number"
+            min="2"
+            max="900"
+            :value="idleMaxText"
+            @input="onIdleMaxInput(($event.target as HTMLInputElement).value)"
+            @change="commitIdleMax"
+          />
         </div>
         <p class="sp-hint">两次随机动作之间的等待区间，实际间隔在这个范围内随机。</p>
       </div>
@@ -194,7 +210,7 @@
 
 <script setup lang="ts">
 /** 「行为」页签：AI 联动、空闲节奏与手感。 */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { PetSettings, WorkTextKey } from '../../core/settings';
 import {
   DEFAULT_WORK_TEXTS,
@@ -402,25 +418,67 @@ const idleWhisper = bflag('idleWhisper');
 const whisperIntervalMinutes = bnum('whisperIntervalMinutes');
 const autoSleepMinutes = bnum('autoSleepMinutes');
 
-/** 秒与毫秒的换算放在组件里，设置模型统一存毫秒。 */
-const idleMinSec = computed({
-  get: () => Math.round(props.settings.behavior.idleMinMs / 1000),
-  set: (value: number) => {
-    const seconds = Math.max(2, Math.min(600, Number(value) || 18));
-    props.settings.behavior.idleMinMs = seconds * 1000;
-    if (props.settings.behavior.idleMaxMs < props.settings.behavior.idleMinMs) {
-      props.settings.behavior.idleMaxMs = props.settings.behavior.idleMinMs;
-    }
-  }
-});
+/**
+ * 秒与毫秒的换算放在组件里，设置模型统一存毫秒。
+ *
+ * 输入框必须用草稿文本：
+ * 之前直接 v-model.number + setter 里 `Number(value) || 18`，
+ * 删空输入框的瞬间值就变成 NaN → 立即被拉回 18，看起来就是「删完自己重置」。
+ * 现在输入过程中只改草稿，失焦（change）时才把合法数字写回设置并保存；
+ * 草稿空/非法时保持原值，不重置。
+ */
+const idleMinText = ref(String(Math.round(props.settings.behavior.idleMinMs / 1000)));
+const idleMaxText = ref(String(Math.round(props.settings.behavior.idleMaxMs / 1000)));
 
-const idleMaxSec = computed({
-  get: () => Math.round(props.settings.behavior.idleMaxMs / 1000),
-  set: (value: number) => {
-    const seconds = Math.max(2, Math.min(900, Number(value) || 45));
-    props.settings.behavior.idleMaxMs = Math.max(seconds * 1000, props.settings.behavior.idleMinMs);
+watch(
+  () => props.settings.behavior.idleMinMs,
+  (value) => {
+    idleMinText.value = String(Math.round(value / 1000));
   }
-});
+);
+watch(
+  () => props.settings.behavior.idleMaxMs,
+  (value) => {
+    idleMaxText.value = String(Math.round(value / 1000));
+  }
+);
+
+function onIdleMinInput(text: string): void {
+  idleMinText.value = text;
+}
+
+function onIdleMaxInput(text: string): void {
+  idleMaxText.value = text;
+}
+
+/** 失焦/确认时把草稿收敛到合法区间并保存；空/非法则恢复当前值。 */
+function commitIdleMin(): void {
+  const parsed = Number(idleMinText.value);
+  if (!Number.isFinite(parsed) || idleMinText.value.trim() === '') {
+    idleMinText.value = String(Math.round(props.settings.behavior.idleMinMs / 1000));
+    return;
+  }
+  const seconds = Math.max(2, Math.min(600, Math.round(parsed)));
+  props.settings.behavior.idleMinMs = seconds * 1000;
+  if (props.settings.behavior.idleMaxMs < props.settings.behavior.idleMinMs) {
+    props.settings.behavior.idleMaxMs = props.settings.behavior.idleMinMs;
+    idleMaxText.value = String(seconds);
+  }
+  idleMinText.value = String(seconds);
+  emitSave();
+}
+
+function commitIdleMax(): void {
+  const parsed = Number(idleMaxText.value);
+  if (!Number.isFinite(parsed) || idleMaxText.value.trim() === '') {
+    idleMaxText.value = String(Math.round(props.settings.behavior.idleMaxMs / 1000));
+    return;
+  }
+  const seconds = Math.max(2, Math.min(900, Math.round(parsed)));
+  props.settings.behavior.idleMaxMs = Math.max(seconds * 1000, props.settings.behavior.idleMinMs);
+  idleMaxText.value = String(Math.round(props.settings.behavior.idleMaxMs / 1000));
+  emitSave();
+}
 
 const tapQuietSec = computed({
   get: () => Math.round(props.settings.behavior.tapQuietMs / 1000),

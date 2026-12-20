@@ -153,6 +153,12 @@ export interface PetSettings {
     /** 是否通过公共镜像加速 GitHub 下载；默认开启。 */
     mirror: boolean;
   };
+  /**
+   * 角色槽位：最多 3 个同屏（宿主每个插件最多 3 个浮层 surface）。
+   * 槽位 0 是主桌宠；槽位 1/2 是同伴，空字符串表示不显示。
+   * `default` 是内置蓝毛小女仆；其他值为 roles.json 里的角色 ID。
+   */
+  roles: { slots: [string, string, string] };
 }
 
 export const MOOD_MIN = 0;
@@ -272,6 +278,9 @@ export const DEFAULT_SETTINGS: PetSettings = {
     provider: 'auto',
     baseUrl: '',
     mirror: true
+  },
+  roles: {
+    slots: ['default', '', '']
   }
 };
 
@@ -378,6 +387,7 @@ export function normalizeSettings(raw: unknown): PetSettings {
   const behaviorRaw = isRecord(input.behavior) ? input.behavior : {};
   const wsRaw = isRecord(input.workStatus) ? input.workStatus : {};
   const assetRaw = isRecord(input.assetSource) ? input.assetSource : {};
+  const rolesRaw = isRecord(input.roles) ? input.roles : {};
 
   // 旧版把空闲设置平铺在顶层，这里兼容读取。
   const legacyWhisper = readBoolean(input.idleWhisper, DEFAULT_SETTINGS.behavior.idleWhisper);
@@ -473,8 +483,25 @@ export function normalizeSettings(raw: unknown): PetSettings {
       baseUrl: typeof assetRaw.baseUrl === 'string' ? assetRaw.baseUrl.trim() : '',
       // 缺省开启：这是体感差异最大的一项，用户可手动关掉。
       mirror: readBoolean(assetRaw.mirror, true)
+    },
+    roles: {
+      slots: normalizeRoleSlots(rolesRaw.slots)
     }
   };
+}
+
+/** 角色 ID 只允许小写字母、数字与连字符；其它一律视为空槽位。 */
+const ROLE_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+function normalizeRoleSlots(raw: unknown): [string, string, string] {
+  const list = Array.isArray(raw) ? raw : [];
+  const pick = (index: number): string => {
+    const value = typeof list[index] === 'string' ? list[index].trim() : '';
+    if (!value) return index === 0 ? 'default' : '';
+    if (value === 'default') return 'default';
+    return ROLE_ID_RE.test(value) ? value : index === 0 ? 'default' : '';
+  };
+  return [pick(0), pick(1), pick(2)];
 }
 
 /** 工作状态文案的默认值；用户留空时用这里的。`{tool}` 会替换成工具名。 */

@@ -13,12 +13,17 @@ import { definePlugin, hostCall, log, type PluginArgs, type PluginHandler } from
 import { CATALOG_JSON } from './catalog-data';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_ROLE_ID,
   findEntry,
   normalizeCatalog,
+  normalizeRolePack,
+  resolveSlotRoleId,
   resolveWorkText,
   voiceOutputReady,
-  type AnimationEntry
+  type AnimationEntry,
+  type RoleEntry
 } from './core';
+import { ROLES_JSON } from './roles-data';
 import {
   errorMessage,
   getSettings,
@@ -32,10 +37,12 @@ import {
 } from './host/store';
 import {
   adoptOverlayId,
-  aliveOverlayId,
+  activeSurfaces,
   closeOverlay,
   notifyPong,
   currentOverlayId,
+  hasAnyOverlay,
+  surfaceOfOverlay,
   lastLaunchError,
   pushAsset,
   pushAssetChunk,
@@ -44,6 +51,9 @@ import {
   publishSettings,
   publishState,
   publishWorkStatus,
+  syncOverlayWindows,
+  PET_SURFACES,
+  type PetSurface
 } from './host/overlay';
 import {
   applyMood,
@@ -73,9 +83,17 @@ import {
   startDownloadInBackground,
   downloadAssetPack,
   installedAssets,
+  installedRoles,
+  isDownloading,
   loadAssetState,
-  removeAsset
+  removeAsset,
+  removeRoleAssets,
+  roleCatalog,
+  roleInstalled,
+  startAllRoleDownloadsInBackground,
+  startRoleDownloadInBackground
 } from './assetPack';
+import { maybeProbeMirrors } from './host/mirrors';
 
 registerLoader(loadAssetState);
 
@@ -90,6 +108,69 @@ function animationCatalog(): AnimationEntry[] {
   return catalog;
 }
 
+/**
+ * 角色包（构建期内联）：进程侧用它告诉浮层当前槽位该播哪个角色的素材。
+ */
+let rolePack: RoleEntry[] | null = null;
+
+function roleList(): RoleEntry[] {
+  if (!rolePack) rolePack = normalizeRolePack(ROLES_JSON).roles;
+  return rolePack;
+}
+
+function roleById(id: string): RoleEntry | null {
+  if (id === DEFAULT_ROLE_ID) return null;
+  return roleList().find((role) => role.id === id) ?? null;
+}
+
+/**
+ * 某个槽位对应哪个角色 ID。槽位为空时返回空串；槽位 0 缺省为 default。
+ */
+function roleIdForSurface(surface: PetSurface): string {
+  const index = PET_SURFACES.indexOf(surface);
+  if (index < 0) return DEFAULT_ROLE_ID;
+  return resolveSlotRoleId(getSettings().roles.slots, index);
+}
+
+/**
+ * 给一个窗口的角色数据包：角色映射 + 已下载素材名（排序后的 `<roleId>--名`）。
+ * `default` 角色的映射用 catalog（空，页面按 catalog 自身的分类取）。
+ */
+function rolePayload(surface: PetSurface): Record<string, unknown> {
+  const roleId = roleIdForSurface(surface);
+  if (roleId === DEFAULT_ROLE_ID) {
+    return { roleId: '', name: '', size: getSettings().pet.size, persona: '', animations: null, assets: [], downloaded: installedAssets() };
+  }
+  const role = roleById(roleId);
+  if (!role) {
+    return { roleId, missing: true, name: roleId, size: getSettings().pet.size, persona: '', animations: null, assets: [], downloaded: installedAssets() };
+  }
+  const downloaded = installedAssets().filter((name) => name.startsWith(roleId + '--'));
+  return {
+    roleId: role.id,
+    name: role.name,
+    size: role.size,
+    persona: role.persona,
+    animations: role.animations,
+    assets: role.assets,
+    downloaded,
+    installed: roleInstalled(role),
+    // 构建期实测的逐段包围盒与锚点，页面用它做尺寸归一（缺它会比默认角色小）。
+    animationBoxes: role.animationBoxes ?? {},
+    animationMs: role.animationMs ?? {},
+    charHeight: role.charHeight ?? 267
+  };
+}
+
+/** 设置与状态推送后，补推一份各窗口自己的角色数据（并行，不逐个窗口串行等）。 */
+async function publishRoles(): Promise<void> {
+  await Promise.all(
+    activeSurfaces().map((surface) =>
+      postOverlay({ type: 'pet.role', role: rolePayload(surface) }, surface).catch(() => {})
+    )
+  );
+}
+
 function settingsPayload() {
   return getSettings();
 }
@@ -97,11 +178,15 @@ function settingsPayload() {
 function overlayState() {
   return {
     launchError: lastLaunchError() || null,
-    overlayOpen: currentOverlayId() !== null
+    overlayOpen: hasAnyOverlay()
   };
 }
 
-/** 按开关同步浮层：关掉要真移除窗口，打开要真创建出来。 */
+/**
+ * 按开关与槽位同步浮层：
+ * - 开关关闭：全部关掉；
+ * - 开启：槽位 0 必须有窗口，1/2 按槽位是否选了角色建/关窗口。
+ */
 async function applyEnabledState(reveal: boolean): Promise<{ opened: boolean; closed: boolean }> {
   const settings = getSettings();
   if (!settings.pet.enabled) {
@@ -110,15 +195,13 @@ async function applyEnabledState(reveal: boolean): Promise<{ opened: boolean; cl
     return { opened: false, closed: true };
   }
   restartTimers();
-  // 已完成窗口创建 + 设置/状态同步，视为「无需动作」。
-  if (await aliveOverlayId()) {
-    await publishSettings();
-    await publishState(state.lastAnimation);
+  if (!reveal) {
+    await Promise.all([publishSettings(), publishState(state.lastAnimation), publishRoles()]);
     return { opened: false, closed: false };
   }
-  if (!reveal) return { opened: false, closed: false };
-  const result = await openPet();
-  return { opened: result.ok, closed: false };
+  const result = await syncOverlayWindows(settings.roles.slots);
+  await Promise.all([publishSettings(), publishState(state.lastAnimation), publishRoles()]);
+  return { opened: result.opened > 0, closed: result.closed > 0 };
 }
 
 async function say(text: string, animation?: string | null): Promise<void> {
@@ -168,12 +251,14 @@ const handlers: Record<string, PluginHandler> = {
   'hooks.boot': async () => {
     await load();
     animationCatalog();
+    maybeProbeMirrors();
     const result = await startAutomatically();
     return { ok: true, overlay: currentOverlayId(), error: result.code };
   },
 
   'hooks.enabled': async () => {
     await load();
+    maybeProbeMirrors();
     await startAutomatically();
     return { ok: true };
   },
@@ -189,6 +274,7 @@ const handlers: Record<string, PluginHandler> = {
   'hooks.installed': async () => {
     await load();
     if (!getSettings().pet.enabled) return { ok: true };
+    maybeProbeMirrors();
     const result = await startAutomatically();
     return { ok: true, overlay: currentOverlayId(), error: result.code };
   },
@@ -202,7 +288,7 @@ const handlers: Record<string, PluginHandler> = {
     await load();
     state.runActive = true;
     state.toolsActive = 0;
-    if (!currentOverlayId()) return { ok: true };
+    if (!hasAnyOverlay()) return { ok: true };
     const settings = getSettings();
     if (settings.workStatusEnabled) {
       await publishWorkStatus(resolveWorkText(settings, 'thinking'));
@@ -216,7 +302,7 @@ const handlers: Record<string, PluginHandler> = {
     state.runActive = true;
     state.toolsActive += 1;
     costWorkMood(1);
-    if (!currentOverlayId()) return { ok: true };
+    if (!hasAnyOverlay()) return { ok: true };
     if (!getSettings().workStatusEnabled) return { ok: true };
     const toolName = readString(args, 'toolName');
     await publishWorkStatus(resolveWorkText(getSettings(), 'tool', toolName));
@@ -228,7 +314,7 @@ const handlers: Record<string, PluginHandler> = {
   'hooks.toolFinished': async (args: PluginArgs) => {
     await load();
     state.toolsActive = Math.max(0, state.toolsActive - 1);
-    if (!currentOverlayId() || !getSettings().workStatusEnabled) return { ok: true };
+    if (!hasAnyOverlay() || !getSettings().workStatusEnabled) return { ok: true };
     if (readString(args, 'status') === 'error') {
       await publishWorkStatus(resolveWorkText(getSettings(), 'toolError'));
       await publishState('工作状态-垂头叹气冒汗');
@@ -243,7 +329,7 @@ const handlers: Record<string, PluginHandler> = {
     const status = readString(args, 'status', 'success');
     const succeeded = status === 'success';
     const settings = getSettings();
-    if (currentOverlayId() && settings.workStatusEnabled) {
+    if (hasAnyOverlay() && settings.workStatusEnabled) {
       applyMood(succeeded ? 6 : -4);
       // 没配语音时台词无处可去（气泡已移除），不白花一次模型调用。
       const line = voiceOutputReady(settings)
@@ -269,14 +355,16 @@ const handlers: Record<string, PluginHandler> = {
     await load();
     // 宿主随消息送来窗口 id。进程重启（插件更新）后自己的 overlayId 是空的，
     // 不接住这个值，后续 publishSettings 就全都发不出去。
-    adoptOverlayId(readString(args, 'overlayId'));
+    const overlayId = readString(args, 'overlayId');
+    adoptOverlayId(overlayId);
+    const surface: PetSurface = surfaceOfOverlay(overlayId) ?? 'pet';
     const payload =
       args.payload && typeof args.payload === 'object' ? (args.payload as Record<string, unknown>) : {};
     const type = typeof payload.type === 'string' ? payload.type : '';
 
     switch (type) {
       case 'pet.pong': {
-        notifyPong();
+        notifyPong(surface);
         return { ok: true };
       }
       case 'pet.diag': {
@@ -296,7 +384,8 @@ const handlers: Record<string, PluginHandler> = {
         // 同 `pet.hello`：配置没读完就推，页面会照默认值重建窗口。
         if (!isLoaded()) return { ok: false, reason: 'not-ready' };
         await publishSettings();
-        await postOverlay({ type: 'pet.assets', names: installedAssets() });
+        await postOverlay({ type: 'pet.role', role: rolePayload(surface) }, surface);
+        await postOverlay({ type: 'pet.assets', names: installedAssets() }, surface);
         await publishState(state.lastAnimation);
         // 窗口重建后页面是全新的，上一轮的状态文字要补发，否则正在跑的任务会看不到进度。
         if (state.lastWorkStatus) await publishWorkStatus(state.lastWorkStatus);
@@ -307,7 +396,8 @@ const handlers: Record<string, PluginHandler> = {
         // 唯一能主动要到设置的方式（旧代码里的 `ui.settings.get` 一直失败）。
         if (!isLoaded()) return { ok: false, reason: 'not-ready' };
         await publishSettings();
-        await postOverlay({ type: 'pet.assets', names: installedAssets() });
+        await postOverlay({ type: 'pet.role', role: rolePayload(surface) }, surface);
+        await postOverlay({ type: 'pet.assets', names: installedAssets() }, surface);
         await publishState(state.lastAnimation);
         if (state.lastWorkStatus) await publishWorkStatus(state.lastWorkStatus);
         return { ok: true };
@@ -359,10 +449,10 @@ const handlers: Record<string, PluginHandler> = {
       }
       case 'asset.request': {
         const name = readString(payload, 'name');
-        return pushAsset(name);
+        return pushAsset(name, surface);
       }
       case 'asset.chunk': {
-        await pushAssetChunk(readString(payload, 'name'), readNumber(payload, 'index', 0));
+        await pushAssetChunk(readString(payload, 'name'), readNumber(payload, 'index', 0), surface);
         return { ok: true };
       }
       case 'asset.download': {
@@ -370,6 +460,7 @@ const handlers: Record<string, PluginHandler> = {
       }
       case 'pet.refresh': {
         await publishSettings();
+        await publishRoles();
         await publishState(state.lastAnimation);
         return { ok: true };
       }
@@ -392,10 +483,10 @@ const handlers: Record<string, PluginHandler> = {
     await load();
     await updateSettings(args.settings);
     const after = getSettings();
-    // 每次保存都按当前开关收敛窗口状态：只依赖「由关转开」的话，
+    // 每次保存都按当前开关与槽位收敛窗口：只依赖「由关转开」的话，
     // 首次安装（enabled 本来就是 true）永远不会创建窗口。
+    // applyEnabledState 内部已推送设置/状态/角色，不再重复推一遍。
     const result = await applyEnabledState(after.pet.enabled);
-    await publishSettings();
     return { settings: after, ...overlayState(), ...result };
   },
 
@@ -409,7 +500,7 @@ const handlers: Record<string, PluginHandler> = {
   'ui.workstatus.preview': async (args: PluginArgs) => {
     await load();
     const settings = getSettings();
-    if (!currentOverlayId()) return { ok: false, reason: 'overlay-closed' };
+    if (!hasAnyOverlay()) return { ok: false, reason: 'overlay-closed' };
     await postOverlay({
       type: 'pet.workstatus.preview',
       textPosition: readNumber(args, 'textPosition', settings.workStatus.textPosition),
@@ -432,21 +523,21 @@ const handlers: Record<string, PluginHandler> = {
     await load();
     await updateSettings(DEFAULT_SETTINGS);
     const result = await applyEnabledState(DEFAULT_SETTINGS.pet.enabled);
-    await publishSettings();
     return { settings: getSettings(), ...overlayState(), ...result };
   },
 
   'ui.pet.state': async () => {
     await load();
-    // 兜底自愈：开关是开的、但窗口其实不存在时顺手补建一次。
+    // 兜底自愈：开关是开的、但主窗口或同伴窗口缺失时顺手补建。
     // 用户打开设置页这一动作本身就是「现在要用桌宠」的明确信号。
-    if (getSettings().pet.enabled && !(await aliveOverlayId())) {
-      await openPet().catch(() => null);
+    if (getSettings().pet.enabled) {
+      await syncOverlayWindows(getSettings().roles.slots).catch(() => null);
     }
     return {
       settings: getSettings(),
       state,
       assets: installedAssets(),
+      rolesInstalled: installedRoles(),
       ...overlayState()
     };
   },
@@ -496,6 +587,77 @@ const handlers: Record<string, PluginHandler> = {
         available: item.core || installed.has(item.name)
       }))
     };
+  },
+
+  /* ------------------------------------------------------------ 角色 */
+
+  /** 16 位角色与安装状态；设置页角色卡片与槽位选择用。 */
+  'ui.roles.list': async () => {
+    await load();
+    const installedMap = installedRoles();
+    const installedNow = installedAssets();
+    return {
+      roles: roleCatalog().map((role) => {
+        const prefix = role.id + '--';
+        const downloadedCount = installedNow.filter((name) => name.startsWith(prefix)).length;
+        return {
+          id: role.id,
+          name: role.name,
+          size: role.size,
+          persona: role.persona,
+          installed: installedMap[role.id] === true,
+          downloadedCount,
+          assetCount: role.assets.length,
+          assets: role.assets,
+          bytes: role.bytes,
+          categories: role.animations.categories,
+          idle: role.animations.idle,
+          turn: role.animations.turn,
+          drag: role.animations.drag,
+          clicks: role.animations.clicks
+        };
+      })
+    };
+  },
+
+  /** 后台下载某个角色的素材；返回 { started }。 */
+  'ui.roles.download': async (args: PluginArgs) => {
+    await load();
+    return startRoleDownloadInBackground(readString(args, 'roleId'));
+  },
+
+  /** 一键下载全部未完整下载的角色（入队依次下载）。 */
+  'ui.roles.downloadAll': async () => {
+    await load();
+    return startAllRoleDownloadsInBackground();
+  },
+
+  /** 删除某个角色的全部已下素材。 */
+  'ui.roles.remove': async (args: PluginArgs) => {
+    await load();
+    const result = await removeRoleAssets(readString(args, 'roleId'));
+    await publishSettings();
+    await publishRoles();
+    return result;
+  },
+
+  'ui.roles.status': async () => {
+    await load();
+    const status = assetStatus();
+    return {
+      running: isDownloading(),
+      installed: installedRoles(),
+      roleId: (status.roleId as string | null) ?? null,
+      queue: Array.isArray(status.queue) ? (status.queue as string[]) : []
+    };
+  },
+
+  /** 下载完成后把新素材同步给各窗口：重新下发角色数据 + 素材列表。 */
+  'ui.roles.refresh': async () => {
+    await load();
+    await publishRoles();
+    await postOverlay({ type: 'pet.assets', names: installedAssets() }, 'all');
+    return { ok: true };
   },
 
   'ui.pet.deleteAsset': async (args: PluginArgs) => {

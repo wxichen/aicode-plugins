@@ -51,21 +51,15 @@
 
     <div class="sp-block">
       <h2>动画清单</h2>
-      <div v-for="group in groups" :key="group.cat" class="anim-group">
-        <div class="anim-title">{{ group.label }}（{{ group.items.length }}）</div>
-        <div class="anim-list">
-          <button
-            v-for="item in group.items"
-            :key="item.name"
-            type="button"
-            class="anim-chip"
-            :class="{ off: item.disabled, core: item.core, missing: !item.available }"
-            :title="item.coresHint"
-            @click="emitToggleAnimation(item.name)"
-          >{{ item.name }}</button>
-        </div>
+      <div class="anim-entry-row">
+        <button class="sp-btn" :disabled="busy" @click="emit('openAnimations')">
+          打开动画清单（搜索 / 折叠）
+        </button>
+        <span class="sp-hint">
+          {{ totalCount }} 个默认角色动画（含扩充），已装 {{ availableCount }} 个；
+          动画清单里还能切换查看其他角色自己的动画
+        </span>
       </div>
-      <p class="sp-hint">点击可禁用某个动画；灰色空心表示尚未下载。</p>
     </div>
 
     <div class="sp-block">
@@ -132,7 +126,7 @@ const emit = defineEmits<{
   (event: 'download'): void;
   (event: 'cancel'): void;
   (event: 'save'): void;
-  (event: 'toggleAnimation', name: string): void;
+  (event: 'openAnimations'): void;
   (event: 'reset'): void;
   (event: 'hide'): void;
 }>();
@@ -160,10 +154,6 @@ function emitCancel(): void {
 
 function emitSave(): void {
   emit('save');
-}
-
-function emitToggleAnimation(name: string): void {
-  emit('toggleAnimation', name);
 }
 
 function emitReset(): void {
@@ -217,5 +207,12 @@ function emitHide(): void {
 .anim-chip.missing {
   border-style: dashed;
   opacity: 0.65;
+}
+
+.anim-entry-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 </style>

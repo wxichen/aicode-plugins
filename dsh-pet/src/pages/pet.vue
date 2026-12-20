@@ -17,7 +17,7 @@
       '--work-status-color': settings.workStatus.color
     }"
   >
-    <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDownEvent" @pointermove="onPointerMoveEvent"></canvas>
+    <canvas ref="canvasEl" class="pet-canvas" @pointerdown="onPointerDownEvent"></canvas>
 
     <!--
       文字不挂背景板：深色底在透明窗上很显眼，且会盖住角色。
@@ -50,8 +50,11 @@ import {
   findEntry,
   isLooping,
   normalizeSettings,
+  normalizeCatalog,
   paintRect,
   pickAnimation,
+  pickRoleAnimation,
+  roleAnimationEntries,
   transition,
   type AnimationCatalog,
   type AnimationEntry,
@@ -59,7 +62,7 @@ import {
   type PetMachine,
   type PetPhase,
   type PetSettings,
-  type TrailSample
+  type RoleEntry
 } from '../core';
 import { maxActionSize as coreMaxActionSize, workStatusPad } from '../core/geometry';
 import type { PetState, SpeechAudio } from '../core/settings';
@@ -102,6 +105,15 @@ let phase: PetPhase = 'boot';
 const catalog = ref<AnimationCatalog | null>(null);
 const items = ref<AnimationEntry[]>([]);
 const downloaded = ref<Set<string>>(new Set());
+
+/**
+ * 当前窗口的角色数据（由进程按槽位推送）。
+ * `roleId` 为空表示默认蓝毛小女仆（catalog）；否则用角色素材条目替换 items。
+ */
+const role = ref<RoleEntry | null>(null);
+const roleId = ref('');
+/** 当前角色已下载的素材名（带 `<roleId>--` 前缀）。 */
+let roleDownloaded = new Set<string>();
 
 /** 拖动期间被推迟的尺寸同步。 */
 let layoutPending = false;
@@ -212,8 +224,6 @@ const engine = shallowRef<AnimationEngine | null>(null);
 /** 角色朝向：1 朝右，-1 朝左。 */
 const facing = ref(1);
 /** 窗口在屏幕上的位置（dp），由宿主同步。 */
-const originX = ref(0);
-const originY = ref(0);
 const windowWidth = ref(240);
 const windowHeight = ref(260);
 /** 是否已至少向宿主下发过一次尺寸校正；用于 `layout()` 的短路判断。 */
@@ -239,6 +249,7 @@ let speechEl: HTMLAudioElement | null = null;
 const corePlayable = computed(() => new Set(items.value.filter((item) => item.core).map((item) => item.name)));
 
 function playableNames(): Set<string> {
+  if (role.value) return new Set(roleDownloaded);
   return new Set([...corePlayable.value, ...downloaded.value]);
 }
 
@@ -257,24 +268,40 @@ async function resolveSource(entry: AnimationEntry): Promise<string | null> {
     rememberUrl(entry.name, url);
     return url;
   }
-  if (!downloaded.value.has(entry.name)) return null;
+  if (role.value) {
+    if (!roleDownloaded.has(entry.name)) return null;
+  } else if (!downloaded.value.has(entry.name)) {
+    return null;
+  }
 
   const task = new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('素材分片超时')), 15000);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const armTimer = (): void => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        assetWaiters.delete(entry.name);
+        reject(new Error('素材分片超时'));
+      }, 15000);
+    };
+    armTimer();
     assetWaiters.set(entry.name, {
+      parts: [],
+      got: 0,
+      total: 0,
+      armTimer,
       resolve: (base64) => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         const url = base64ToBlobUrl(base64, 'video/webm');
         rememberUrl(entry.name, url);
         resolve(url);
       },
       reject: (error) => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         reject(error);
       }
     });
     void aicode.overlay.postMessage({ type: 'asset.request', name: entry.name }).catch((error) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       assetWaiters.delete(entry.name);
       reject(error);
     });
@@ -283,18 +310,62 @@ async function resolveSource(entry: AnimationEntry): Promise<string | null> {
   return task;
 }
 
+/**
+ * 素材分片收集器：进程按 480KB 切片，第一片由 asset.request 推回，
+ * 后续分片要页面用 asset.chunk 逐片拉。只拿第一片拼出来的视频是截断的
+ * （500KB 以上的素材直接解码失败，随机动作卡住不切换）。
+ */
 const assetWaiters = new Map<
   string,
-  { resolve: (base64: string) => void; reject: (error: Error) => void }
+  {
+    parts: string[];
+    got: number;
+    total: number;
+    /** 每收到一片就重计一片的超时：大文件多片不会被总时长误判。 */
+    armTimer: () => void;
+    resolve: (base64: string) => void;
+    reject: (error: Error) => void;
+  }
 >();
 
 function settleAsset(message: Record<string, unknown>): void {
   const name = typeof message.name === 'string' ? message.name : '';
   const waiter = assetWaiters.get(name);
   if (!waiter) return;
+  if (typeof message.error === 'string' && message.error) {
+    assetWaiters.delete(name);
+    waiter.reject(new Error(message.error));
+    return;
+  }
+  const base64 = typeof message.base64 === 'string' ? message.base64 : '';
+  if (!base64) {
+    assetWaiters.delete(name);
+    waiter.reject(new Error('素材为空'));
+    return;
+  }
+  const index = typeof message.index === 'number' ? message.index : 0;
+  const total = typeof message.total === 'number' ? message.total : 1;
+  waiter.total = total;
+  // 按 index 入位（分片可能乱序到达）；重复推送同一个 index 不重复计数。
+  if (waiter.parts[index] === undefined) {
+    waiter.parts[index] = base64;
+    waiter.got += 1;
+  }
+  if (waiter.got < total) {
+    // 单片计时：每推进一片就重置，避免多片累积超过总超时。
+    waiter.armTimer();
+    const nextIndex = waiter.parts.findIndex((part) => part === undefined);
+    void aicode.overlay
+      .postMessage({ type: 'asset.chunk', name, index: nextIndex >= 0 ? nextIndex : index + 1 })
+      .catch((error) => {
+        assetWaiters.delete(name);
+        waiter.reject(error instanceof Error ? error : new Error(String(error)));
+      });
+    return;
+  }
+  // 全部到齐才拼成完整素材：只拿第一片会让 >480KB 的视频截断解码失败。
   assetWaiters.delete(name);
-  if (typeof message.base64 === 'string' && message.base64) waiter.resolve(message.base64);
-  else waiter.reject(new Error(typeof message.error === 'string' ? message.error : '素材为空'));
+  waiter.resolve(waiter.parts.join(''));
 }
 
 /* ---------------------------------------------------------------- 绘制 */
@@ -552,6 +623,14 @@ function paint(now: number): void {
     const inset = settings.value.pet.areaInset;
     const scale = rect.dh / rect.sh;
 
+    // 负留白表示把边往里收：可用区域只会变小，不能反而变大。
+    // 之前直接把四肢的值相减，bottom=-16 会让 availH 比画布还大 16dp，
+    // extraH 把角色下沉，脚就掉出窗口底部被裁掉。
+    const insetTop = Math.max(0, inset.top) * dpr;
+    const insetLeft = Math.max(0, inset.left) * dpr;
+    const insetRight = Math.max(0, inset.right) * dpr;
+    const insetBottom = Math.max(0, inset.bottom) * dpr;
+
     // 横向：让角色本体居中于「扣掉左右留白后」的可用区域。
     // 四边留白相等时，角色正好在窗口正中。
     // 用画布实际尺寸算可用区域：窗口可能因 48dp 下限被放大，
@@ -560,22 +639,22 @@ function paint(now: number): void {
     const ch = canvas.height;
     const bodyH = entry && entry.char[2] > 8 ? entry.char[2] * scale : rect.dh;
 
-    const availW = Math.max(1, cw - inset.left * dpr - inset.right * dpr);
-    const availH = Math.max(1, ch - inset.top * dpr - inset.bottom * dpr);
+    const availW = Math.max(1, cw - insetLeft - insetRight);
+    const availH = Math.max(1, ch - insetTop - insetBottom);
 
     // 窗口被兜底放大时，把富余空间均分到两侧，视觉上仍居中。
     const extraW = Math.max(0, availW - bodyH * 0.62);
     const extraH = Math.max(0, availH - bodyH);
-    const wantCenterX = inset.left * dpr + extraW / 2 + (availW - extraW) / 2;
+    const wantCenterX = insetLeft + extraW / 2 + (availW - extraW) / 2;
     const curCenterX = entry ? rect.dx + (entry.char[0] - rect.sx) * scale : rect.dx + rect.dw / 2;
     rect.dx += Math.round(wantCenterX - curCenterX);
 
     // 纵向：头顶落在上留白 + 富余空间的一半处。
     if (entry && entry.char[2] > 8) {
       const headOffsetInBox = (entry.char[1] - entry.char[2] - rect.sy) * scale;
-      rect.dy = Math.round(inset.top * dpr + extraH / 2 - headOffsetInBox);
+      rect.dy = Math.round(insetTop + extraH / 2 - headOffsetInBox);
     } else {
-      rect.dy = Math.round(inset.top * dpr + extraH / 2);
+      rect.dy = Math.round(insetTop + extraH / 2);
     }
   }
   const mirror = facing.value < 0 && !(entry?.noMirror ?? false);
@@ -664,6 +743,15 @@ function pickForPhase(target: PetPhase): AnimationEntry | null {
   const allowed = (entry: AnimationEntry) => usable(entry) && !disabled.has(entry.name);
   const last = engine.value?.currentName ?? null;
 
+  // 角色包：按角色的语义映射选素材（名字带 `<roleId>--` 前缀）。
+  if (role.value) {
+    const picked = pickRoleAnimation(role.value, target as Parameters<typeof pickRoleAnimation>[1], last);
+    if (picked) {
+      const hit = items.value.find((item) => item.name === picked);
+      if (hit) return hit;
+    }
+  }
+
   const mirrorSafe = facing.value < 0;
   if (target === 'idle') {
     const idle = items.value.filter((item) => item.cat === 'idle' && allowed(item));
@@ -714,17 +802,52 @@ function pickForPhase(target: PetPhase): AnimationEntry | null {
   return null;
 }
 
+/* ---------------------------------------------------------------- 拖拽 */
+
+/** 单次动作的阶段：播完（或播不出来）要回 idle 的。 */
+const ONE_SHOT_PHASES: PetPhase[] = ['random', 'turn', 'click', 'move', 'speak', 'success', 'error', 'sleepExit'];
+
+/**
+ * 动作没播出来时的兜底：不能把状态机留在一次性阶段里。
+ *
+ * 一次性阶段靠视频 ended → clipEnd 才能回 idle。若素材加载失败/超时，
+ * 状态机永远停在 random，永不抽下一个动作，于是画面一直循环上一个待机动画。
+ */
+function recoverPhase(target: PetPhase): void {
+  // 只有状态机还停在这个阶段时才收尾（期间用户点了/进入工作态就不能乱改）。
+  if (phase !== target) return;
+  if (ONE_SHOT_PHASES.includes(target)) {
+    dispatch({ type: 'clipEnd' });
+  } else {
+    scheduleIdle();
+  }
+}
+
 async function playPhase(target: PetPhase, force = false): Promise<void> {
   const entry = pickForPhase(target);
-  if (!entry) return;
-  const url = await resolveSource(entry);
-  if (!url) return;
+  if (!entry) {
+    recoverPhase(target);
+    return;
+  }
+  let url: string | null = null;
+  try {
+    url = await resolveSource(entry);
+  } catch {
+    url = null;
+  }
+  if (!url) {
+    recoverPhase(target);
+    return;
+  }
   const looping = isLooping(target);
   const ok = await engine.value?.play(
     { name: entry.name, url, loop: looping, noMirror: entry.noMirror },
     force
   );
-  if (!ok) return;
+  if (!ok) {
+    recoverPhase(target);
+    return;
+  }
   // 不在这里调 layout：窗口尺寸已按「最大动作」预留，
   // 切动作不需要改窗口，否则每次切换都要等一次宿主 resize，动作会明显延迟。
   scheduleIdle();
@@ -732,12 +855,8 @@ async function playPhase(target: PetPhase, force = false): Promise<void> {
 
 async function onPhaseEntered(next: PetPhase): Promise<void> {
   if (next === 'drag') {
-    // 优先用预解析好的素材：按下指针就立刻切，不等异步加载。
-    if (dragClip) {
-      void engine.value?.play(dragClip, true);
-      return;
-    }
-    void playPhase('drag', true);
+    // 按住/拖动只移动窗口，不改当前动作：不播拖拽素材（开头有拎起前摇），
+    // 也不切回待机（切了就是「改变了现在的动作」）。
     return;
   }
   if (next === 'fly') return;
@@ -847,29 +966,31 @@ function playSpeech(audio: SpeechAudio | null): void {
 
 /* ---------------------------------------------------------------- 手势 */
 
-interface DragSession {
-  startX: number;
-  startY: number;
-  lastX: number;
-  lastY: number;
-  startAt: number;
-  moved: boolean;
-  trail: TrailSample[];
-  pointerId: number;
-  originX: number;
-  originY: number;
+/** 按住 / 拖动只移动窗口，不改动作、不触发动作。 */
+
+/**
+ * 本窗口是不是主桌宠（surface `pet`）。
+ *
+ * 工作状态文字（任务进度）只给主桌宠看：同伴角色也在工作，但不想三个窗都挂一排字。
+ * 通过 `overlay.self()` 的 `overlayId`（`pluginId:surfaceId`）区分窗口。
+ * 默认 true：读不到时按主桌宠处理，不丢已有行为。
+ */
+const isPrimaryWindow = ref(true);
+
+/** 从 host 拿本窗口的 surface id，判定是不是主窗口。 */
+async function resolveWindowIdentity(): Promise<void> {
+  try {
+    const self = await aicode.overlay.self();
+    const id = typeof self.overlayId === 'string' ? self.overlayId : '';
+    const surface = id.split(':').pop() ?? '';
+    if (surface) isPrimaryWindow.value = surface === 'pet';
+  } catch {
+    // 读不到就沿用默认（主窗口）。
+  }
 }
 
-let drag: DragSession | null = null;
-
 /**
- * 从宿主读回窗口的真实位置与尺寸。
- *
- * 位置必须以宿主为准：页面自己从 0 起步的话，拖拽的 moveBy 增量与抛掷的
- * 绝对坐标都会偏，表现为「拖不动」或「甩一下就乱跑」。
- */
-/**
- * 同步窗口位置。
+ * 与宿主同步一次几何（确认浮层桥可用；不再自行维护窗口位置）。
  *
  * **不覆盖 width/height**：这两个值代表「我们想要的窗口尺寸」，
  * 由 `applyWindowSize()` 负责下发并核对。若在这里用宿主的实际尺寸覆盖，
@@ -878,14 +999,11 @@ let drag: DragSession | null = null;
  */
 async function syncOverlayGeometry(): Promise<void> {
   try {
-    const self = await aicode.overlay.self();
-    if (typeof self.x === 'number') originX.value = self.x;
-    if (typeof self.y === 'number') originY.value = self.y;
+    await aicode.overlay.self();
   } catch {
-    // 读不到就沿用当前值，拖拽退化为相对移动。
+    // 读不到不影响后续绘制。
   }
 }
-
 /**
  * 拖拽交给宿主。
  *
@@ -904,66 +1022,33 @@ async function syncOverlayGeometry(): Promise<void> {
 function onImmediatePointerDown(event: PointerEvent): void {
   unlockAudio();
   if (event.button !== 0 && event.pointerType === 'mouse') return;
-  ensureDragClip();
-  if (phase !== 'drag') dispatch({ type: 'dragStart' });
 }
 
 function onPointerDownEvent(event: PointerEvent): void {
   if (event.button !== 0 && event.pointerType === 'mouse') return;
   unlockAudio();
-  // 按下即「被拎起来」：不等宿主 dragStart，也不等素材加载。
-  // 宿主的 dragStart 只用于标记拖拽状态，动画已经在播了。
-  ensureDragClip();
-  if (phase !== 'drag') dispatch({ type: 'dragStart' });
-
-  const now = performance.now() / 1000;
-  drag = {
-    startX: event.clientX,
-    startY: event.clientY,
-    lastX: event.clientX,
-    lastY: event.clientY,
-    startAt: now,
-    moved: false,
-    trail: [{ t: now, x: event.clientX, y: event.clientY }],
-    pointerId: event.pointerId,
-    originX: originX.value,
-    originY: originY.value
-  };
 }
 
-/** 记录轨迹：宿主负责移动窗口，这里只用来估算松手速度。 */
-function onPointerMoveEvent(event: PointerEvent): void {
-  if (!drag || event.pointerId !== drag.pointerId) return;
-  const dx = event.clientX - drag.startX;
-  const dy = event.clientY - drag.startY;
-  if (!drag.moved && Math.hypot(dx, dy) > 6) drag.moved = true;
-  const now = performance.now() / 1000;
-  drag.trail.push({ t: now, x: event.clientX, y: event.clientY });
-  if (drag.trail.length > 60) drag.trail.shift();
-  drag.lastX = event.clientX;
-  drag.lastY = event.clientY;
-}
-
-/** 宿主松手：位置以宿主为准，结束拖拽并回到待机。 */
-function onHostDragEnd(payload: Record<string, unknown>): void {
+/** 宿主松手：位置以宿主为准，不做任何动作切换。 */
+function onHostDragEnd(_payload: Record<string, unknown>): void {
   clearLongPressReset();
-  drag = null;
   dragActive.value = false;
   flushLayout();
-  if (typeof payload.x === 'number') originX.value = payload.x;
-  if (typeof payload.y === 'number') originY.value = payload.y;
-  dispatch({ type: 'dragEnd', settled: true });
+  // 万一状态机还停在 drag（旧路径/外部事件），收尾回待机；正常路径不会进 drag。
+  if (phase === 'drag') dispatch({ type: 'dragEnd', settled: true });
 }
 
 /** 宿主判定为点按（非拖拽）。 */
 function onHostClick(): void {
   clearLongPressReset();
-  drag = null;
   dragActive.value = false;
   playClickSound();
   quietUntil = Date.now() + settings.value.behavior.tapQuietMs;
+  // 点按不是「放下」：直接回待机并播点击回应，不播放下段。
   // 只有真的在拖拽阶段才需要先收尾；否则 dragEnd 会立刻把 tap 动画打断。
-  if (phase === 'drag') dispatch({ type: 'dragEnd', settled: true });
+  if (phase === 'drag') {
+    dispatch({ type: 'dragEnd', settled: true });
+  }
   dispatch({ type: 'tap' });
   void aicode.overlay.postMessage({ type: 'pet.tap' }).catch(() => {});
 }
@@ -974,10 +1059,96 @@ function parse(raw: OverlayMessage): Record<string, unknown> {
   return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 }
 
-/** 两个开关都开着才显示工作状态文字。 */
+/** 两个开关都开着才显示工作状态文字；同伴窗口不显示。 */
 const showWorkStatus = computed(
-  () => settings.value.workStatusEnabled && settings.value.workStatus.textEnabled
+  () =>
+    isPrimaryWindow.value &&
+    settings.value.workStatusEnabled &&
+    settings.value.workStatus.textEnabled
 );
+
+/**
+ * 启动闸门：页面初始化完成但还没收到角色数据时不入待机。
+ *
+ * 否则 boot 当下会先用 catalog（默认角色的素材）进入 idle、立刻画一帧大肥鱼，
+ * 等 `pet.role` 到了才切到实际角色——看起来就是「先闪一下大肥鱼再变 GPT」。
+ * 改为等角色到达再一起入 idle，首帧就是对的形象。
+ */
+let booted = false;
+/** 初始化完成（目录加载 + 引擎建立）后才允许入 idle。 */
+let bootFinished = false;
+/** 等角色数据的超时兜底定时器。 */
+let bootTimer = 0;
+
+/** 页面初始化完成后调；角色数据先到就入 idle，否则等 applyRole 里调。 */
+function enterIdleWhenReady(): void {
+  if (booted) return;
+  // 至少要拿到角色讯息（applyRole 会设 roleReady），且 boot 已完成初始化。
+  if (!roleReady || !bootFinished) return;
+  booted = true;
+  dispatch({ type: 'ready' });
+}
+
+/** 是否已收到过一次角色数据（default 也是角色，空角色同样算）。 */
+let roleReady = false;
+
+/**
+ * 应用窗口的角色数据。
+ *
+ * 角色素材（非 default）会替换当前动画条目池与已下载集合：
+ * 页面后续的 pickForPhase / resolveSource / 素材预热都自动指向该角色的素材。
+ * 角色改变时清掉停在旧角色上的动画并重新拉起一次（回到当前阶段）。
+ */
+function applyRole(raw: Record<string, unknown> | null): void {
+  const nextId = raw && typeof raw.roleId === 'string' ? raw.roleId : '';
+  const next = raw && raw.animations && typeof raw.animations === 'object' ? (raw as { animations: RoleEntry['animations'] }) : null;
+  const nextAssets = Array.isArray(raw?.assets) ? (raw!.assets as string[]) : [];
+  const nextDownloaded = Array.isArray(raw?.downloaded) ? (raw!.downloaded as string[]) : [];
+  const beforeId = roleId.value;
+  // 选了角色但素材没下载完：播不了这个角色，退回默认素材并给出提示，
+  // 避免窗口一片空白（用户可在设置页下载该角色）。
+  const ready = nextDownloaded.length >= nextAssets.length && nextAssets.length > 0;
+  const usableId = nextId && next && ready ? nextId : '';
+  if (nextId && !usableId) {
+    flashNotice(`角色素材还没下载完，先显示默认角色（${nextId}）`, 4000);
+  }
+  roleId.value = usableId;
+  roleDownloaded = new Set(nextDownloaded);
+  if (usableId && next && nextAssets.length > 0) {
+    const roleEntry: RoleEntry = {
+      id: usableId,
+      name: typeof raw?.name === 'string' ? raw.name : usableId,
+      size: typeof raw?.size === 'number' ? raw.size : 462,
+      persona: typeof raw?.persona === 'string' ? raw.persona : '',
+      animations: next.animations,
+      assets: nextAssets,
+      bytes: {},
+      animationBoxes: (raw?.animationBoxes as RoleEntry['animationBoxes']) ?? {},
+      animationMs: (raw?.animationMs as RoleEntry['animationMs']) ?? {},
+      charHeight: typeof raw?.charHeight === 'number' ? raw.charHeight : 267
+    };
+    role.value = roleEntry;
+    items.value = roleAnimationEntries(roleEntry) as unknown as AnimationEntry[];
+  } else {
+    role.value = null;
+    if (catalog.value) items.value = normalizeCatalog(catalog.value);
+  }
+  const first = !roleReady;
+  roleReady = true;
+  if (first) {
+    // 首次角色到达：现在可以入 idle（此前在 boot，不会画默认角色）。
+    enterIdleWhenReady();
+    layout();
+    return;
+  }
+  if (beforeId !== usableId) {
+    // 角色换了：旧素材不可再用，清预解析缓存并回到当前阶段的动画。
+    if (phase === 'idle' || phase === 'drag') {
+      void onPhaseEntered(phase);
+    }
+  }
+  layout();
+}
 
 function applySettings(raw: unknown): void {
   settings.value = normalizeSettings(raw);
@@ -1005,6 +1176,11 @@ function applySettings(raw: unknown): void {
  * 敲一下提示音——使用者往往不在看屏幕，声音是提醒。
  */
 function applyWorkStatus(message: Record<string, unknown>): void {
+  // 同伴窗口不显示任务状态文字，也不敲提示音（否则几个窗一起响）。
+  if (!isPrimaryWindow.value) {
+    workStatusText.value = '';
+    return;
+  }
   const text = typeof message.text === 'string' ? message.text : '';
   workStatusText.value = showWorkStatus.value ? text : '';
   scheduleWorkStatusMeasure();
@@ -1159,6 +1335,9 @@ function onMessage(raw: OverlayMessage): void {
     case 'pet.settings':
       applySettings(message.settings);
       break;
+    case 'pet.role':
+      applyRole(message.role && typeof message.role === 'object' ? (message.role as Record<string, unknown>) : null);
+      break;
     case 'pet.state':
       if (message.state && typeof message.state === 'object') {
         applyState(message.state as Record<string, unknown>);
@@ -1196,17 +1375,12 @@ function onMessage(raw: OverlayMessage): void {
       }
       break;
     case 'dragStart':
+      // 按住/拖动不改动作：只抑制拖动期间的 resize，不动状态机。
       dragActive.value = true;
-      dispatch({ type: 'dragStart' });
       break;
     case 'longPress':
-      // 宿主判定长按后只发这个事件，不会补发 dragStart。
-      // 长按期间要显示「被拎起来」的姿态（菜单已移除，这里只做动作反馈）。
-      ensureDragClip();
+      // 长按同样不改动作、不触发动作；只做拖拽中的状态标记与兜底清理。
       dragActive.value = true;
-      if (phase !== 'drag') dispatch({ type: 'dragStart' });
-      // 兜底：长按后若没有后续 dragEnd（例如原地松手），一段时间后自动复位，
-      // 否则会一直停在拖拽姿态。
       scheduleLongPressReset();
       break;
     case 'dragEnd':
@@ -1269,7 +1443,6 @@ async function warmUp(): Promise<void> {
       const url = await resolveSource(entry);
       if (!url) continue;
       const clip = { name: entry.name, url, loop: isLoopingCat(entry.cat), noMirror: entry.noMirror };
-      if (entry.cat === 'drag' && !dragClip) dragClip = clip;
       sources.push(clip);
     } catch {
       // 单个失败不影响其它。
@@ -1283,34 +1456,22 @@ function isLoopingCat(cat: string): boolean {
   return cat === 'drag' || cat === 'idle' || cat === 'turn';
 }
 
-/** 预解析好的拖拽素材，按下指针即可零等待切换。 */
-let dragClip: { name: string; url: string; loop: boolean; noMirror: boolean } | null = null;
-
-/** 启动时把拖拽素材备好并进缓存，保证长按/拖动立刻有画面。 */
-async function primeDragClip(): Promise<void> {
-  const entry = items.value.find((item) => item.cat === 'drag');
-  if (!entry) return;
-  try {
-    const url = await resolveSource(entry);
-    if (!url) return;
-    dragClip = { name: entry.name, url, loop: true, noMirror: entry.noMirror };
-    await engine.value?.preload(dragClip);
-  } catch {
-    // 失败就退回按需加载。
-  }
-}
-
 let longPressResetTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 长按后无后续事件时自动复位到待机。 */
+/**
+ * 长按后无后续事件时视为已松手：播放下段回待机。
+ *
+ * 宿主长按后不再发任何事件（长按松手既不发 click 也不发 dragEnd），
+ * 插件拿不到松手信号，只能靠超时兑底。
+ */
 function scheduleLongPressReset(): void {
   if (longPressResetTimer) clearTimeout(longPressResetTimer);
   longPressResetTimer = setTimeout(() => {
     longPressResetTimer = null;
-    if (phase !== 'drag') return;
+    // 只清理拖拽标记（没进过 drag 阶段，不动状态机）。
     dragActive.value = false;
-    dispatch({ type: 'dragEnd', settled: true });
-  }, 2500);
+    flushLayout();
+  }, 1000);
 }
 
 function clearLongPressReset(): void {
@@ -1318,19 +1479,15 @@ function clearLongPressReset(): void {
   longPressResetTimer = null;
 }
 
-function ensureDragClip(): void {
-  if (dragClip) return;
-  const entry = items.value.find((item) => item.cat === 'drag');
-  if (!entry) return;
-  void resolveSource(entry).then((url) => {
-    if (url) dragClip = { name: entry.name, url, loop: true, noMirror: entry.noMirror };
-  }).catch(() => {});
-}
+
 
 async function boot(): Promise<void> {
   const loaded = await loadCatalog();
   catalog.value = loaded.catalog;
-  items.value = loaded.items;
+  // 角色数据可能先于目录到达（applyRole 已按角色生成条目池）：
+  // 不能无条件用默认目录覆盖，否则角色条目被冲掉，窗口回落默认角色
+  // （同伴显示成蓝毛小女仆，要等下次刷新重新推 pet.role 才恢复）。
+  items.value = role.value ? (roleAnimationEntries(role.value) as unknown as AnimationEntry[]) : loaded.items;
 
   const canvas = canvasEl.value;
   if (canvas) {
@@ -1347,8 +1504,19 @@ async function boot(): Promise<void> {
   }
 
   await syncOverlayGeometry();
+  await resolveWindowIdentity();
 
-  dispatch({ type: 'ready' });
+  // 先不直接入 idle：等 pet.role（或超时）再进，避免首帧先画默认角色。
+  // 之前直接 dispatch ready 会在角色数据到达前先播一帧大肥鱼，
+  // 然后才切到实际角色（表现为「先闪一下大肥鱼再变 GPT」）。
+  bootTimer = window.setTimeout(() => {
+    bootTimer = 0;
+    // 超时仍没有角色数据（极端情况）：回退到默认角色继续跑，不卡在 boot。
+    if (!roleReady) {
+      roleReady = true;
+      enterIdleWhenReady();
+    }
+  }, 1500);
   startFrameLoop();
   window.addEventListener('resize', mountCanvas);
 
@@ -1361,8 +1529,13 @@ async function boot(): Promise<void> {
 
   // 预载拖拽素材保手感，但不再阻塞上报。
   // 若用户此时就按下，ensureDragClip / 按需加载仍会触发，只是第一下可能略有延迟。
-  void primeDragClip();
   void warmUp();
+
+  // 初始化完成（目录 + 引擎），此时才能允许入 idle。
+  bootFinished = true;
+  // 如果角色数据先于 boot 完成（消息回调可能早于异步 boot），
+  // 这里补一次入口：此时 engine 已建好，能正常播 idle。
+  enterIdleWhenReady();
 
   reportDiag('boot 完成');
 }
@@ -1434,6 +1607,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (offMessage) offMessage();
   stopFrameLoop();
+  if (bootTimer) clearTimeout(bootTimer);
   if (idleTimer) clearTimeout(idleTimer);
   if (noticeTimer) clearTimeout(noticeTimer);
   clearLongPressReset();

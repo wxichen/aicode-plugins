@@ -68,3 +68,24 @@ test('取消后再次启动会复位取消标志', () => {
   const started = mod.startDownloadInBackground();
   assert.strictEqual(started.ok, true, '应能重新启动');
 });
+
+test('角色下载可入队，取消会清空队列', async () => {
+  const mod = loadAssetPack();
+  mod.cancelDownload();
+  assert.deepStrictEqual(mod.queuedRoles(), [], '取消后队列应为空');
+  // 角色列表来自构建内联的角色包；测试不碰宿主 fs，直接用内存初始化。
+  mod.setAssetStateForTest([]);
+  // 未下载过的角色应能入队；正在扩充素材下载时则不行（当前未在下载）。
+  const started = mod.startRoleDownloadInBackground('chatgpt');
+  assert.strictEqual(started.ok, true, '应能启动角色下载');
+  // 紧接着同一角色再点一次不应重复入队。
+  const again = mod.startRoleDownloadInBackground('chatgpt');
+  assert.strictEqual(again.started, false, '重复点同一角色不应再次启动');
+  // 未下载的第二个角色应进入队列。
+  const second = mod.startRoleDownloadInBackground('gemini');
+  assert.strictEqual(second.ok, true, '第二个角色应能入队');
+  assert.ok(mod.queuedRoles().includes('gemini'), '第二个角色应在队列里');
+  // 取消会立刻清空角色队列。
+  mod.cancelDownload();
+  assert.deepStrictEqual(mod.queuedRoles(), [], '取消后队列必须清空');
+});

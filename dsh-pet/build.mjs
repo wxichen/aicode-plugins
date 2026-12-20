@@ -44,6 +44,24 @@ async function syncCatalogData() {
   if (current !== source) await writeFile(target, source, 'utf8');
 }
 
+/**
+ * 把 assets/roles.json 内联进进程代码：角色素材在数据目录、角色映射在包里，
+ * 进程读不到包内资源，需要它来下载角色素材与按角色选动画。
+ */
+async function syncRolesData() {
+  const raw = await readFile('assets/roles.json', 'utf8');
+  const parsed = JSON.parse(raw);
+  const source =
+    '/**\n * 角色包数据的构建期内联版本，由 build.mjs 从 assets/roles.json 生成，请勿手改。\n */\n\n' +
+    "import type { RolePack } from './core/roles';\n\n" +
+    'export const ROLES_JSON: RolePack = ' +
+    JSON.stringify(parsed) +
+    ';\n';
+  const target = path.resolve('src/roles-data.ts');
+  const current = await readFile(target, 'utf8').catch(() => '');
+  if (current !== source) await writeFile(target, source, 'utf8');
+}
+
 async function buildPages() {
   const pages = await buildPluginPages(process.cwd(), { minify: args.has('--minify') });
   for (const page of pages) {
@@ -54,6 +72,7 @@ async function buildPages() {
 
 if (args.has('--watch')) {
   await syncCatalogData();
+  await syncRolesData();
   const ctx = await context(options);
   await ctx.watch();
   await buildPages();
@@ -76,6 +95,7 @@ if (args.has('--watch')) {
   console.log('正在监听 src/ 与 src/pages/，按 Ctrl+C 退出');
 } else {
   await syncCatalogData();
+  await syncRolesData();
   await build(options);
   await buildPages();
   console.log(`构建完成 -> ${path.relative(process.cwd(), outfile)}`);

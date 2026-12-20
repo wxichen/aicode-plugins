@@ -200,26 +200,33 @@ export async function loadMirrors(options: MirrorOptions = {}): Promise<Mirror[]
   return cached.mirrors;
 }
 
-/** 真正去拉远程列表；失败时保留上一次结果，没有就留空。 */
-async function refreshMirrorList(options: MirrorOptions): Promise<void> {
+/** 真正去拉远程列表，返回解析后的镜像；失败时返回空数组。 */
+async function refreshMirrorList(options: MirrorOptions): Promise<Mirror[]> {
   const url = options.listUrl ?? DEFAULT_LIST_URL;
   const text = await fetchText(url, options.listTimeoutMs ?? DEFAULT_LIST_TIMEOUT_MS);
-  if (!text) return;
+  if (!text) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return;
+    return [];
   }
-  const mirrors = parseMirrors(parsed).filter((m) => !dead.has(m.key)).slice(0, MAX_MIRRORS);
-  if (mirrors.length > 0) cached = { at: Date.now(), mirrors };
+  const mirrors = parseMirrors(parsed).filter((m) => !dead.has(m.key));
+  // 测速后的排序比网友数据更准，不再让列表覆盖。
+  if (mirrors.length > 0 && !probeActive) {
+    cached = { at: Date.now(), mirrors: mirrors.slice(0, MAX_MIRRORS) };
+  }
+  return mirrors;
 }
 
 /**
  * 把原始地址展开成「先镜像、后原始」的候选列表。
  *
- * 输入是 GitHub 的原始地址（`https://github.com/owner/repo/...`），
- * 输出第一个是原始地址，其后是各镜像的等价地址。
+ * 输入是 GitHub 地址（`https://github.com/...` 或
+ * `https://raw.githubusercontent.com/...`）。常见镜像服务支持
+ * `<base>/<完整原始 URL>` 的透传形式，raw 地址同样能用；
+ * 之前只认 `pathPrefix === 'https://github.com'`，结果角色素材（raw）
+ * 一个镜像都匹配不上，只能直连原始源或慢的 jsDelivr。
  */
 export function buildCandidates(originalUrl: string, mirrors: Mirror[]): Array<{ url: string; mirror: Mirror | null }> {
   const out: Array<{ url: string; mirror: Mirror | null }> = [];
@@ -231,13 +238,16 @@ export function buildCandidates(originalUrl: string, mirrors: Mirror[]): Array<{
   }
   if (parsed.protocol !== 'https:') return [{ url: originalUrl, mirror: null }];
 
+  // 只有 GitHub 系域名才能被镜像转发；其它域名直接走原始源。
+  const isGitHub = parsed.hostname === 'github.com' || parsed.hostname === 'raw.githubusercontent.com';
+  if (!isGitHub) return [{ url: originalUrl, mirror: null }];
+
   // 常见镜像服务都支持 `<base>/<完整原始 URL>` 的拼接形式。
   // 最多取 3 个候选：26 个逐个试，网差时会拖成几十秒，不如快速回退原始源。
   const MAX_CANDIDATES = 3;
   for (const mirror of mirrors) {
     if (out.length >= MAX_CANDIDATES) break;
     if (dead.has(mirror.key)) continue;
-    if (!originalUrl.startsWith(mirror.pathPrefix)) continue;
     out.push({ url: mirror.base + originalUrl, mirror });
   }
   return out;
@@ -254,6 +264,165 @@ export function markMirrorDead(key: string, reason: string): void {
 export function resetMirrorHealth(): void {
   dead.clear();
   cached = null;
+  probeActive = false;
+  probedAt = 0;
+}
+
+/**
+ * 镜像测速：对每个镜像用真实的素材地址发一个小范围请求，按实测速度排序。
+ *
+ * 远程列表（mirror-speeds.json）里的 speed 是网友不定期测的，对当前网络未必准；
+ * 每次插件启动时在本机重测一轮（不对每个下载都测，那样太慢）。
+ *
+ * 用一个真实素材（扩充动画之一）做测速目标：镜像的转发行为只认真实 URL。
+ * 请求带 `Range: bytes=0-65535`，镜像按 RFC 返回 206 也只下 64KB；
+ * 拿够 64KB 就主动断开，测的是「首段延迟 + 吞吐」，不拖到整个文件。
+ */
+const PROBE_URL =
+  'https://github.com/wxichen/aicode-plugins/releases/download/pet-assets-v1/click-005.webm';
+const PROBE_BYTES = 65536;
+const PROBE_TIMEOUT_MS = 5000;
+/** 同时测多少个镜像：太多会互相抢带宽，反而测不准。 */
+const PROBE_CONCURRENCY = 4;
+/** 最多测几个：列表按网友数据排序，取前若干个即可覆盖最快的候选。 */
+const PROBE_LIMIT = 8;
+/** 测速结果在内存里保留多久：同一会话内不必重复测。 */
+const PROBE_TTL_MS = 30 * 60 * 1000;
+
+let probedAt = 0;
+let probeRunning: Promise<void> | null = null;
+/** 测速完成后置位：远程列表回调回来时不得覆盖实测排序。 */
+let probeActive = false;
+
+/**
+ * 对一个镜像发小范围请求，返回实测速度（KB/s）；失败返回 null。
+ */
+function probeMirror(mirror: Mirror): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = mirror.base + PROBE_URL;
+    const started = Date.now();
+    let settled = false;
+    const finish = (speed: number | null): void => {
+      if (settled) return;
+      settled = true;
+      resolve(speed);
+    };
+    let request: ClientRequest;
+    try {
+      request = httpsGet(
+        url,
+        {
+          agent: agentFor(new URL(url)),
+          timeout: PROBE_TIMEOUT_MS,
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: '*/*',
+            Range: `bytes=0-${PROBE_BYTES - 1}`
+          }
+        },
+        (response) => {
+          const status = response.statusCode ?? 0;
+          if (status !== 200 && status !== 206) {
+            response.resume();
+            request.destroy();
+            finish(null);
+            return;
+          }
+          let received = 0;
+          let done = false;
+          const measure = (): void => {
+            if (done) return;
+            done = true;
+            const ms = Math.max(1, Date.now() - started);
+            finish((received / 1024) * (1000 / ms));
+          };
+          response.on('data', (chunk: Buffer) => {
+            received += chunk.length;
+            if (received < PROBE_BYTES) return;
+            // 拿够一段就停：继续下会把测速拖成整文件下载。
+            request.destroy();
+            measure();
+          });
+          response.on('end', measure);
+          response.on('error', () => finish(null));
+          response.on('aborted', () => {
+            // destroy 是我方主动的，正常在 measure 之后；未测到就算失败。
+            if (!done) finish(null);
+          });
+        }
+      );
+    } catch {
+      finish(null);
+      return;
+    }
+    request.on('timeout', () => request.destroy(new Error('timeout')));
+    request.on('error', () => finish(null));
+  });
+}
+
+/**
+ * 实测全部镜像，按实测速度重排缓存；失败的镜像标死跳过。
+ *
+ * 先拉一次远程列表（按网友数据取 top，最多 PROBE_LIMIT 个，防止测几十个拖太久）；
+ * 测速完成后用实测结果覆盖缓存，后续 loadMirrors 直接用实测排序。
+ */
+export function probeMirrors(options: MirrorOptions = {}): Promise<void> {
+  if (probeRunning) return probeRunning;
+  const run = (async () => {
+    const fromList = await refreshMirrorList(options);
+    const list = (fromList.length > 0 ? fromList : cached?.mirrors ?? BOOTSTRAP_MIRRORS)
+      .filter((m) => !dead.has(m.key))
+      .slice(0, PROBE_LIMIT);
+    if (list.length === 0) return;
+    const speeds = new Map<string, number | null>();
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const mirror = list[cursor++];
+        if (!mirror) return;
+        speeds.set(mirror.key, await probeMirror(mirror));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, list.length) }, () => worker()));
+    const ranked: Mirror[] = [];
+    const failed: Mirror[] = [];
+    for (const mirror of list) {
+      const speed = speeds.get(mirror.key) ?? null;
+      if (speed === null) {
+        failed.push(mirror);
+        continue;
+      }
+      ranked.push({ ...mirror, speed: Math.round(speed * 10) / 10 });
+    }
+    ranked.sort((a, b) => b.speed - a.speed);
+    // 失败（如 429 限流、超时）只排到最后，不拉黑：下次启动还会重测，
+    // 下载时它们仍作为后备候选（buildCandidates 只取前 3 个，通常轮不到）。
+    probeActive = true;
+    probedAt = Date.now();
+    if (ranked.length > 0) {
+      cached = { at: Date.now(), mirrors: [...ranked.slice(0, MAX_MIRRORS), ...failed] };
+      log(`镜像测速完成：${ranked.slice(0, MAX_MIRRORS).map((m) => `${m.key}(${m.speed}KB/s)`).join(', ')}`);
+    } else if (failed.length > 0) {
+      // 全部测速失败：保留原列表顺序，不把 cache 冲掉。
+      probeActive = false;
+    }
+  })();
+  probeRunning = run;
+  void run
+    .catch((error) => {
+      log('镜像测速失败：' + (error instanceof Error ? error.message : String(error)));
+    })
+    .finally(() => {
+      if (probeRunning === run) probeRunning = null;
+    });
+  return run;
+}
+
+/** 启动时触发：本次会话内已测过就不重复。 */
+export function maybeProbeMirrors(options: MirrorOptions = {}): void {
+  if (probeRunning) return;
+  if (probedAt && Date.now() - probedAt < PROBE_TTL_MS) return;
+  void probeMirrors(options);
 }
 
 /** 供设置页展示：当前可用镜像与已拉黑的镜像。 */

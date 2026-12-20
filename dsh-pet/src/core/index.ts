@@ -2,5 +2,6 @@
 export * from './catalog';
 export * from './geometry';
 export * from './physics';
+export * from './roles';
 export * from './settings';
 export * from './state-machine';
