@@ -58,7 +58,7 @@
           </div>
 
           <div class="card-actions">
-            <span class="card-cta">点卡片查看详情</span>
+            <span class="card-cta">点击卡片查看详情</span>
             <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons">
               <aicode-button v-for="(link, index) in item.links" :key="link.url" compact
                 :variant="index === 0 ? 'primary' : undefined" @click.stop="openUrl(link.url)">

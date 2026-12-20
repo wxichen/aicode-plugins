@@ -266,10 +266,10 @@ try {
   if (cards.length === 0) throw new Error('no perk card rendered');
   const cardText = cards[0].textContent;
   console.log('card shows deadline label:', cardText.includes('截止时间'));
-  console.log('card shows detail hint:', cardText.includes('点卡片查看详情'));
+  console.log('card shows detail hint:', cardText.includes('点击卡片查看详情'));
   console.log('card hides method label:', !cardText.includes('获取方法'));
   console.log('card hides model list:', !cardText.includes('可用模型'));
-  if (!cardText.includes('截止时间') || !cardText.includes('点卡片查看详情')) {
+  if (!cardText.includes('截止时间') || !cardText.includes('点击卡片查看详情')) {
     throw new Error('card should show deadline and detail hint');
   }
   if (cardText.includes('获取方法')) throw new Error('card should not show steps');
