@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-21T00:20:00+08:00",
+  "updatedAt": "2026-12-21T11:50:00+08:00",
   "items": [
     {
       "id": "arena-astra",
@@ -193,6 +193,30 @@
         }
       ],
       "note": "非官方 Magpie 插件；DeepAI 条款限制第三方接入，有账号风险；每日额度按设备指纹（同一设备多账号共享一份）；遇 401 VPN 提示需换住宅网络。"
+    },
+    {
+      "id": "linkai-token",
+      "kind": "web",
+      "title": "LinkAI 注册送 100 额度（国模）",
+      "vendor": "LinkAI（哆啦AI 旗下）",
+      "summary": "注册即送 100 额度，可用国产模型，价格便宜；支持破甲（弱化模型安全限制）。",
+      "steps": [
+        "打开 token.cdn01.us 注册（仅支持 @qq.com 邮箱，一邮箱一号）",
+        "填写 QQ 群验证码完成注册（获取方式见注册页提示）",
+        "注册成功后到控制台创建 API Key，API Base 为 https://token.cdn01.us/v1",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 和模型"
+      ],
+      "links": [
+        {
+          "label": "注册 LinkAI（送 100）",
+          "url": "https://token.cdn01.us/register?aff=TWHDJ2UDW59A"
+        },
+        {
+          "label": "打开 LinkAI 控制台",
+          "url": "https://token.cdn01.us/"
+        }
+      ],
+      "note": "第三方中转站，额度与模型随时可能变动；「破甲」指绕过模型安全限制，请自行斟酌合规风险。"
     }
   ]
 }
