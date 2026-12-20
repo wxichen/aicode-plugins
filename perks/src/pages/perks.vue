@@ -25,7 +25,7 @@
       </aicode-icon-button>
     </header>
 
-    <div ref="pageEl" class="page">
+    <div class="page">
       <!-- 列表 -->
       <template v-if="view === 'list'">
         <p v-if="syncingText" class="sync-note">{{ syncingText }}</p>
@@ -95,12 +95,9 @@
 
       <!-- 详情 -->
       <template v-else-if="current">
-        <div class="detail-head">
-          <h2 class="detail-title">{{ current.title }}</h2>
-          <p v-if="current.vendor || current.summary" class="detail-sub">
-            {{ current.vendor }}<template v-if="current.vendor && current.summary"> · </template>{{ current.summary }}
-          </p>
-        </div>
+        <p v-if="current.vendor || current.summary" class="detail-sub">
+          {{ current.vendor }}<template v-if="current.vendor && current.summary"> · </template>{{ current.summary }}
+        </p>
 
         <div v-if="current.links.length" class="detail-links">
           <aicode-button v-for="link in current.links" :key="link.url" compact variant="primary"
@@ -283,7 +280,6 @@ function openItem(item: PerkItem): void {
   openDetail(item);
 }
 
-const pageEl = ref<HTMLElement | null>(null);
 const listScrollTop = ref(0);
 
 /** 页面滚动容器是宿主 WebView 的 document 滚动，不是本地 .page 元素。 */
@@ -297,13 +293,6 @@ function scrollToY(y: number): void {
   if (document.body) document.body.scrollTop = y;
 }
 
-/** 详情页渲染后把页面顶部（标题）滚进视野，兼容滚动容器为宿主 WebView 的情况。 */
-function scrollDetailToTop(): void {
-  scrollToY(0);
-  const el = pageEl.value;
-  if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-}
-
 function openDetail(item: PerkItem): void {
   listScrollTop.value = scrollTopNow();
   currentId.value = item.id;
@@ -311,7 +300,7 @@ function openDetail(item: PerkItem): void {
   notice.value = '';
   showKey.value = false;
   if (item.providerId) void loadProviderModels(item.providerId);
-  void nextTick(scrollDetailToTop);
+  void nextTick(() => scrollToY(0));
 }
 
 function backToList(): void {
@@ -477,9 +466,9 @@ onBeforeUnmount(() => {
 .perk-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   margin-bottom: 10px;
-  padding: 11px 14px;
+  padding: 12px 14px;
   border-radius: 12px;
   background: var(--aicode-card-surface);
   cursor: pointer;
@@ -515,23 +504,26 @@ onBeforeUnmount(() => {
 
 .card-title {
   color: var(--aicode-on-surface);
-  font-size: calc(16px * var(--aicode-font-scale));
+  font-size: calc(15px * var(--aicode-font-scale));
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
+  word-break: break-word;
 }
 
 .card-vendor {
   color: var(--aicode-on-surface-variant);
   font-size: calc(12px * var(--aicode-font-scale));
+  line-height: 1.4;
 }
 
 .badge {
   flex: none;
-  padding: 3px 9px;
+  margin-top: 1px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -559,11 +551,12 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--aicode-on-surface-variant);
   font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.45;
+  line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  word-break: break-word;
 }
 
 .section-label {
@@ -611,14 +604,16 @@ onBeforeUnmount(() => {
 
 .card-line {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
 .deadline-value {
   color: var(--aicode-on-surface-variant);
   font-size: calc(12px * var(--aicode-font-scale));
-  line-height: 1.4;
+  line-height: 1.45;
+  text-align: right;
 }
 
 .card-actions {
@@ -627,7 +622,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .card-buttons {
@@ -635,26 +630,20 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  margin-left: auto;
 }
 
 .card-cta {
   color: var(--aicode-primary);
   font-size: calc(12px * var(--aicode-font-scale));
-  line-height: 1.4;
+  line-height: 1.45;
+  white-space: nowrap;
 }
 
-.detail-head {
-  padding: 4px 4px 12px;
-}
-
-.detail-title {
-  margin: 0;
-  font-size: calc(20px * var(--aicode-font-scale));
-  line-height: 1.35;
-}
-
+/* 详情页：内容统一 16px 左对齐（与宿主 .aicode-group-header 的内边距对齐） */
 .detail-sub {
-  margin: 6px 0 0;
+  margin: 0;
+  padding: 4px 16px 10px;
   color: var(--aicode-on-surface-variant);
   font-size: calc(13px * var(--aicode-font-scale));
   line-height: 1.5;
@@ -664,22 +653,31 @@ onBeforeUnmount(() => {
   margin-bottom: 12px;
 }
 
+:deep(.aicode-group-header) {
+  padding: 12px 16px 6px;
+}
+
+:deep(.aicode-info-row) {
+  padding: 9px 16px;
+  font-size: calc(13px * var(--aicode-font-scale));
+}
+
 .detail-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px 16px;
+  padding: 4px 16px 12px;
 }
 
 .detail-chips {
-  padding: 12px 16px;
+  padding: 4px 16px 12px;
 }
 
 .detail-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 4px 16px 12px;
+  padding: 2px 16px 12px;
 }
 
 .detail-note {
@@ -691,22 +689,22 @@ onBeforeUnmount(() => {
 }
 
 .detail-note-block {
-  padding: 0 4px 12px;
+  padding: 0 16px 12px;
 }
 
 .detail-links {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 4px 12px;
+  padding: 0 16px 10px;
 }
 
 .steps {
   margin: 0;
-  padding: 12px 16px 12px 34px;
+  padding: 2px 16px 12px 34px;
   color: var(--aicode-on-surface);
-  font-size: calc(14px * var(--aicode-font-scale));
-  line-height: 1.6;
+  font-size: calc(13px * var(--aicode-font-scale));
+  line-height: 1.55;
 }
 
 .steps li {
