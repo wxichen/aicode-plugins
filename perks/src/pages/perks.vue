@@ -202,7 +202,7 @@ import {
 } from './bridge';
 
 type View = 'list' | 'detail';
-type Filter = 'all' | 'web' | 'api' | 'signup';
+type Filter = 'all' | 'web' | 'api' | 'magpie';
 
 const view = ref<View>('list');
 const filter = ref<Filter>('all');
@@ -226,9 +226,9 @@ const providerName = '免费模型聚合';
 
 const filterOptions = [
   { value: 'all', label: '全部' },
-  { value: 'web', label: '体验' },
+  { value: 'web', label: '网站' },
   { value: 'api', label: 'API' },
-  { value: 'signup', label: '注册' }
+  { value: 'magpie', label: '插件' }
 ];
 
 const manifestItems = computed<PerkItem[]>(() => state.value?.manifest.items ?? []);
@@ -298,8 +298,8 @@ function beijingFull(value: string): string {
 
 function kindLabel(kind: string): string {
   if (kind === 'api') return 'API';
-  if (kind === 'signup') return '注册领取';
-  return '网页体验';
+  if (kind === 'magpie') return 'Magpie 插件';
+  return '网站';
 }
 
 function previewModels(models: string[]): string[] {
@@ -313,6 +313,7 @@ function maskKey(key: string): string {
 
 /** 卡片右下角提示：点了会做什么。 */
 function actionLabel(item: PerkItem): string {
+  if (item.kind === 'magpie') return '点卡片查看安装步骤';
   if (item.links.length > 0) return `点卡片打开 ${hostOf(item.links[0].url)}`;
   if (item.kind === 'api') return '点卡片查看导入';
   return '点卡片查看详情';
@@ -332,11 +333,11 @@ const confirmMessage = computed(() => {
 });
 
 /**
- * 列表里点卡片：需要去网站注册/领取的先弹窗确认再打开浏览器，避免误触；
- * API 直连类没有外链，进详情看导入与 Key。
+ * 列表里点卡片：网站类需要去对应网站的先弹窗确认再打开浏览器，避免误触；
+ * API 直连和 Magpie 插件类进详情看导入 / 安装步骤。
  */
 function openItem(item: PerkItem): void {
-  if (item.kind !== 'api' && item.links.length > 0) {
+  if (item.kind === 'web' && item.links.length > 0) {
     pendingUrl.value = item.links[0].url;
     pendingTitle.value = item.title;
     confirmOpen.value = true;

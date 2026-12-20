@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-20T20:00:00+08:00",
+  "updatedAt": "2026-12-20T23:55:00+08:00",
   "items": [
     {
       "id": "arena-astra",
@@ -74,7 +74,7 @@
     },
     {
       "id": "hajimi",
-      "kind": "signup",
+      "kind": "web",
       "title": "哈基米 限免 15 天（Gemini）",
       "vendor": "NianhuaAPI",
       "summary": "注册后新建令牌，选择「Google AiStudio｜限时免费」分组即可免费用 Gemini 3.x / 4 系列。",
@@ -110,7 +110,7 @@
     },
     {
       "id": "tokenrouter",
-      "kind": "signup",
+      "kind": "web",
       "title": "DeepSeek V4.1 Flash 1214 免费",
       "vendor": "TokenRouter",
       "summary": "限时在 TokenRouter 上免费提供，统一 API，输入与输出费用均为 $0。",
@@ -128,6 +128,72 @@
         }
       ],
       "note": "需要自行注册并填写自己的 Key。"
+    },
+    {
+      "id": "magpie-freepi",
+      "kind": "magpie",
+      "title": "DeepSeek V4.1 Flash 免费（Magpie / free-pi）",
+      "vendor": "free-pi",
+      "summary": "free-pi 是看广告换免费模型的网关，用 Magpie 插件 magpie-freepi-auth 接入后，AI agent 可直接用 DeepSeek V4.1 Flash 等免费模型。",
+      "models": [
+        "deepseek-v4.1-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash-1017-ultrafast",
+        "glm-5.3-flash",
+        "particle"
+      ],
+      "steps": [
+        "Magpie 里安装插件：magpie plugin add magpie-freepi-auth",
+        "登录：magpie plugin login freepi（GitHub 设备码，浏览器输入代码）",
+        "在 Magpie 模型列表选择 freepi/deepseek-v4.1-flash 等模型",
+        "每日免费额度约 4000 credits（UTC 零点重置），免费层终端有广告"
+      ],
+      "links": [
+        {
+          "label": "打开 free-pi",
+          "url": "https://freepi.ai/pricing"
+        },
+        {
+          "label": "插件仓库",
+          "url": "https://github.com/aqiu817/magpie-freepi"
+        }
+      ],
+      "note": "非官方 Magpie 插件（协议逆向，可能随时失效）；免费额度与倍率以 free-pi 上游为准，免费档会话可能用于训练，勿放敏感代码。"
+    },
+    {
+      "id": "magpie-deepaicode",
+      "kind": "magpie",
+      "title": "DeepSeek V4.1 Flash 等免费模型（Magpie / DeepAI Code）",
+      "vendor": "DeepAI Code",
+      "summary": "DeepAI Code 接入 Magpie 插件 magpie-deepaicode 后，DeepSeek V4.1 Flash 等免费模型不消耗每日 Theos 额度。",
+      "models": [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "mimo-2.6-flash",
+        "qwen-3.8-flash",
+        "minimax-m3.1-flash",
+        "gpt-6-luna",
+        "muse-ember",
+        "solar-mini-4"
+      ],
+      "steps": [
+        "Magpie 里安装插件：magpie plugin add magpie-deepaicode",
+        "登录：magpie plugin login deepaicode（浏览器登录 DeepAI，或读桌面端凭据 / 粘贴 API Key）",
+        "在 Magpie 模型列表选择 deepaicode/deepseek-v4.1-flash 等免费模型",
+        "免费模型不消耗 Theos；每日免费 Theos 按设备指纹 + 账号每天发一次"
+      ],
+      "links": [
+        {
+          "label": "打开 DeepAI",
+          "url": "https://deepai.org"
+        },
+        {
+          "label": "插件仓库",
+          "url": "https://github.com/aqiu817/magpie-deepaicode"
+        }
+      ],
+      "note": "非官方 Magpie 插件；DeepAI 条款限制第三方接入，有账号风险；每日额度按设备指纹（同一设备多账号共享一份）；遇 401 VPN 提示需换住宅网络。"
     }
   ]
 }

@@ -1,6 +1,6 @@
 /** 远程清单与内置默认清单共用的数据结构。 */
 
-export type PerkKind = 'web' | 'api' | 'signup';
+export type PerkKind = 'web' | 'api' | 'magpie';
 
 export interface PerkModelGroup {
   name: string;

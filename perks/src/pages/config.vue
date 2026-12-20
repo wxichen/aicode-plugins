@@ -59,11 +59,11 @@ const source = ref<ViewState>('builtin');
 const refreshing = ref(false);
 const now = ref(Date.now());
 
-const KIND_TITLES: Record<PerkKind, string> = { web: '网页体验', api: 'API 直连', signup: '注册领取' };
+const KIND_TITLES: Record<PerkKind, string> = { web: '网站', api: 'API 直连', magpie: 'Magpie 插件' };
 
 const grouped = computed(() => {
   const out: { kind: PerkKind; title: string; items: PerkItem[] }[] = [];
-  for (const kind of ['web', 'api', 'signup'] as PerkKind[]) {
+  for (const kind of ['web', 'api', 'magpie'] as PerkKind[]) {
     const list = items.value.filter((item) => item.kind === kind);
     if (list.length > 0) out.push({ kind, title: KIND_TITLES[kind], items: list });
   }

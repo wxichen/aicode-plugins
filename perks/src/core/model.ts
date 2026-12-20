@@ -1,6 +1,6 @@
 import type { PerkCache, PerkItem, PerkKind, PerkLink, PerkModelGroup, PerksManifest } from './types';
 
-const KIND_VALUES: PerkKind[] = ['web', 'api', 'signup'];
+const KIND_VALUES: PerkKind[] = ['web', 'api', 'magpie'];
 const MAX_ITEMS = 200;
 
 /** 把任意输入收敛为字符串；非字符串或超长时截断。 */

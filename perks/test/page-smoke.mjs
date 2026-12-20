@@ -318,6 +318,25 @@ try {
   console.log('toast:', JSON.stringify(calls.filter((c) => c[0] === 'toast')));
   if (added.length !== 16) throw new Error('expected 16 addModel calls, got ' + added.length);
   if (keyCalls.length !== 1) throw new Error('expected 1 setApiKey call');
+
+  // Magpie 插件类卡片：点卡片应进详情看安装步骤，不直接打开浏览器
+  const backButtons2 = root.findAll((el) => String(el.attrs['aria-label'] || '').includes('返回'));
+  if (backButtons2.length) backButtons2[0].dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
+  const cardsAgain = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'));
+  const freepiCard = cardsAgain.find((el) => el.textContent.includes('magpie-freepi-auth'));
+  console.log('freepi card rendered:', !!freepiCard);
+  if (!freepiCard) throw new Error('freepi card not rendered');
+  const openBefore = calls.filter((c) => c[0] === 'openUrl').length;
+  freepiCard.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
+  const openAfter = calls.filter((c) => c[0] === 'openUrl').length;
+  console.log('magpie card openUrl unchanged:', openBefore === openAfter);
+  if (openBefore !== openAfter) throw new Error('magpie card should open detail, not browser');
+  if (!root.textContent.includes('magpie plugin add magpie-freepi-auth')) {
+    throw new Error('magpie detail should show install step');
+  }
+  console.log('magpie card detail ok');
   console.log('detail and import flow ok');
 } catch (error) {
   console.error('page exec failed:', error.stack || error.message);
