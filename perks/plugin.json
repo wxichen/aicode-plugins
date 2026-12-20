@@ -6,7 +6,7 @@
     "default": "Free Model Perks",
     "zh-CN": "免费模型福利"
   },
-  "version": "1.0.12",
+  "version": "1.0.13",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -67,6 +67,6 @@
         "icon": "zap"
       }
     ],
-    "configPage": "dist/pages/config.html"
+    "configPage": "dist/pages/perks.html"
   }
 }

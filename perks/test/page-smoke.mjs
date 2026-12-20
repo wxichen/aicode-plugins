@@ -167,7 +167,6 @@ const assets = path.join('dist', 'pages', 'assets');
 const files = readdirSync(assets);
 const pageChunk = files.find((f) => f.startsWith('perks-') && f.endsWith('.js'));
 const helperChunk = files.find((f) => f.startsWith('_plugin-vue_export-helper'));
-const configChunk = files.find((f) => f.startsWith('config-') && f.endsWith('.js'));
 
 const calls = [];
 const storage = new Map();
@@ -241,23 +240,12 @@ async function runPage(chunk) {
   return mod;
 }
 
-const CONFIG_ONLY = process.env.PERKS_CONFIG_ONLY === '1';
 try {
-  await runPage(CONFIG_ONLY ? configChunk : pageChunk);
-  console.log(CONFIG_ONLY ? 'config mounted' : 'page mounted');
+  await runPage(pageChunk);
+  console.log('page mounted');
   await new Promise((r) => setTimeout(r, 500));
   console.log('root children:', root.children.length);
   const text = root.textContent;
-  if (CONFIG_ONLY) {
-    console.log('config text includes title:', text.includes('福利管理'));
-    console.log('config text shows method:', text.includes('获取方法'));
-    console.log('config text shows deadline:', text.includes('结束时间'));
-    console.log('config has no url config:', !text.includes('清单地址'));
-    if (!text.includes('福利管理') || !text.includes('获取方法') || text.includes('清单地址')) {
-      process.exitCode = 1;
-    }
-    process.exit(0);
-  }
   console.log('rendered text includes title:', text.includes('免费模型福利'));
   console.log('rendered text includes item:', text.includes('GPT-6.3 Astra'));
   console.log('rendered text includes api item:', text.includes('免费模型 API'));
