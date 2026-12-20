@@ -57,14 +57,6 @@
             <span class="deadline-value">{{ beijingFull(item.expireAt) }}</span>
           </div>
 
-          <div v-if="item.steps.length" class="card-section">
-            <span class="section-label">获取方法</span>
-            <ol class="card-steps">
-              <li v-for="(step, index) in item.steps.slice(0, 2)" :key="index">{{ step }}</li>
-            </ol>
-            <span v-if="item.steps.length > 2" class="section-more">还有 {{ item.steps.length - 2 }} 步，点卡片查看</span>
-          </div>
-
           <div class="card-actions">
             <span class="card-cta">点卡片查看详情</span>
             <div v-if="item.links.length || (item.kind === 'api' && item.importable)" class="card-buttons">
@@ -574,33 +566,10 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.card-section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .section-label {
   color: var(--aicode-subtle-text);
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
-}
-
-.card-steps {
-  margin: 0;
-  padding-left: 16px;
-  color: var(--aicode-on-surface);
-  font-size: calc(12px * var(--aicode-font-scale));
-  line-height: 1.45;
-}
-
-.card-steps li {
-  margin-bottom: 2px;
-}
-
-.section-more {
-  color: var(--aicode-subtle-text);
-  font-size: calc(12px * var(--aicode-font-scale));
 }
 
 .chip-group {

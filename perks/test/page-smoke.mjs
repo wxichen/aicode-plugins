@@ -260,18 +260,19 @@ try {
     process.exitCode = 1;
   }
 
-  // 卡片：展示获取方法与截止时间
+  // 卡片：只展示标题/状态/简介/截止时间，获取方法与模型列表都在详情页
   const cards = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'));
   console.log('cards:', cards.length);
   if (cards.length === 0) throw new Error('no perk card rendered');
   const cardText = cards[0].textContent;
-  console.log('card shows method label:', cardText.includes('获取方法'));
   console.log('card shows deadline label:', cardText.includes('截止时间'));
   console.log('card shows detail hint:', cardText.includes('点卡片查看详情'));
+  console.log('card hides method label:', !cardText.includes('获取方法'));
   console.log('card hides model list:', !cardText.includes('可用模型'));
-  if (!cardText.includes('获取方法') || !cardText.includes('截止时间') || !cardText.includes('点卡片查看详情')) {
-    throw new Error('card should show method, deadline and detail hint');
+  if (!cardText.includes('截止时间') || !cardText.includes('点卡片查看详情')) {
+    throw new Error('card should show deadline and detail hint');
   }
+  if (cardText.includes('获取方法')) throw new Error('card should not show steps');
   if (cardText.includes('可用模型')) throw new Error('card should not list models');
 
   // 卡片上直接有「打开 Arena」按钮：点击直接打开网站，不需要进详情页
