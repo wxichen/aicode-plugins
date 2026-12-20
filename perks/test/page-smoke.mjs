@@ -261,10 +261,13 @@ try {
   }
 
   // 卡片：只展示标题/状态/简介/截止时间，获取方法与模型列表都在详情页
+  // 清单顺序会调整（新福利置顶），这里按内容找 Arena 卡片而不是写死第一张
   const cards = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'));
   console.log('cards:', cards.length);
   if (cards.length === 0) throw new Error('no perk card rendered');
-  const cardText = cards[0].textContent;
+  const arenaCard = cards.find((el) => el.textContent.includes('GPT-6.3 Astra'));
+  if (!arenaCard) throw new Error('arena card not found');
+  const cardText = arenaCard.textContent;
   console.log('card shows deadline label:', cardText.includes('截止时间'));
   console.log('card shows detail hint:', cardText.includes('点击卡片查看详情'));
   console.log('card hides method label:', !cardText.includes('获取方法'));
@@ -276,7 +279,7 @@ try {
   if (cardText.includes('可用模型')) throw new Error('card should not list models');
 
   // 卡片上直接有「打开 Arena」按钮：点击直接打开网站，不需要进详情页
-  const cardOpenBtn = cards[0].findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 Arena' && el.listeners.click)[0];
+  const cardOpenBtn = arenaCard.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 Arena' && el.listeners.click)[0];
   console.log('card open-site button found:', !!cardOpenBtn);
   if (!cardOpenBtn) throw new Error('card should have an open-site button');
   cardOpenBtn.dispatch('click');
@@ -288,7 +291,7 @@ try {
   }
 
   // 点卡片（非按钮区域）仍进入详情页
-  cards[0].dispatch('click');
+  arenaCard.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
   if (calls.filter((c) => c[0] === 'openUrl').length !== 1) {
     throw new Error('card click should not open browser again');

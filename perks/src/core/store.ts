@@ -95,6 +95,7 @@ export async function pullManifest(deps: FetchDeps, urls: string | string[]): Pr
   const existing = await readCache(deps.fs, deps.cachePath ?? 'data://cache.json');
   const existingUpdatedAt = existing ? manifestUpdatedAtMs(existing.manifest) : 0;
   const errors: string[] = [];
+  let best: { manifest: NonNullable<ReturnType<typeof parseManifestText>['manifest']>; url: string; updatedAt: number } | null = null;
   for (const url of list) {
     try {
       const response = await deps.http.request({
@@ -108,24 +109,29 @@ export async function pullManifest(deps: FetchDeps, urls: string | string[]): Pr
       }
       const parsed = parseManifestText(response.body);
       if (!parsed.manifest) throw new Error(parsed.error || '清单格式不正确');
-      if (existingUpdatedAt > 0) {
-        const remoteUpdatedAt = manifestUpdatedAtMs(parsed.manifest);
-        if (remoteUpdatedAt > 0 && remoteUpdatedAt < existingUpdatedAt) {
-          throw new Error(`stale manifest (updatedAt ${parsed.manifest.updatedAt})`);
-        }
+      const remoteUpdatedAt = manifestUpdatedAtMs(parsed.manifest);
+      if (existingUpdatedAt > 0 && remoteUpdatedAt > 0 && remoteUpdatedAt < existingUpdatedAt) {
+        throw new Error(`stale manifest (updatedAt ${parsed.manifest.updatedAt})`);
       }
-      const now = (deps.now ?? Date.now)();
-      const cache: PerkCache = { manifest: parsed.manifest, fetchedAt: now, source: url };
-      await deps.fs.write(deps.cachePath ?? 'data://cache.json', JSON.stringify(cache));
-      const warnings: string[] = [];
-      if (parsed.manifest.items.length === 0) warnings.push('远程清单没有福利条目');
-      return { cache, usedUrl: url, warnings };
+      if (!best || remoteUpdatedAt > best.updatedAt) {
+        best = { manifest: parsed.manifest, url, updatedAt: remoteUpdatedAt };
+      }
+      // 比本地缓存更新：已经是最新，不用再试后面的镜像。
+      if (existingUpdatedAt > 0 && remoteUpdatedAt > existingUpdatedAt) break;
+      // 与缓存同版本时继续试后面的候选：有的镜像会把旧文件一直返回，后面的可能已有更新版本。
+      if (existingUpdatedAt === 0) break;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       errors.push(`${url}: ${message}`);
     }
   }
-  throw new Error(errors.join('；'));
+  if (!best) throw new Error(errors.join('；'));
+  const now = (deps.now ?? Date.now)();
+  const cache: PerkCache = { manifest: best.manifest, fetchedAt: now, source: best.url };
+  await deps.fs.write(deps.cachePath ?? 'data://cache.json', JSON.stringify(cache));
+  const warnings: string[] = [];
+  if (best.manifest.items.length === 0) warnings.push('远程清单没有福利条目');
+  return { cache, usedUrl: best.url, warnings };
 }
 
 export async function readCache(fs: FsLike, path = 'data://cache.json'): Promise<PerkCache | null> {

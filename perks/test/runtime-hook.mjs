@@ -121,6 +121,10 @@ hostHandlers.set('host.http.request', async (params) => {
       })
     };
   }
+  // 候选第一个是直连 raw：这里模拟直连不可达，验证会回退到最快的镜像
+  if (url.startsWith('https://raw.githubusercontent.com/')) {
+    return { status: 502, headers: {}, body: '' };
+  }
   return { status: 200, headers: {}, body: MANIFEST };
 });
 
@@ -139,9 +143,14 @@ try {
   }
   const mirrorCall = requestedUrls.find((u) => u.includes('mirror-speeds.json'));
   if (!mirrorCall) throw new Error('未拉镜像测速列表');
-  const manifestUrl = requestedUrls.find((u) => u.includes('manifest.json'));
-  if (!manifestUrl || !manifestUrl.startsWith('https://fast.example/')) {
-    throw new Error('未走最快镜像: ' + manifestUrl);
+  // 先直连 raw（模拟 502），再回退到最快的镜像
+  checkRawFirst: {
+    const rawCall = requestedUrls.find((u) => u.startsWith('https://raw.githubusercontent.com/'));
+    if (!rawCall) throw new Error('未先尝试直连 raw');
+  }
+  const manifestUrl = requestedUrls.find((u) => u.includes('manifest.json') && u.startsWith('https://fast.example/'));
+  if (!manifestUrl) {
+    throw new Error('未走最快镜像: ' + JSON.stringify(requestedUrls));
   }
   if (providerRegistrations.length !== 1 || providerRegistrations[0].providerId !== 'freehub'
     || providerRegistrations[0].format !== 'openai'
@@ -161,8 +170,10 @@ try {
   requestedUrls.length = 0;
   httpMode = 'mirror-list-down';
   await invokeHandler('hooks.enabled', {});
-  const fallback = requestedUrls.find((u) => u.includes('manifest.json'));
-  if (!fallback || !fallback.includes('gh-proxy.com')) {
+  // raw 直连先失败，然后回退到静态候选 gh-proxy
+  const triedRaw = requestedUrls.some((u) => u.startsWith('https://raw.githubusercontent.com/'));
+  const fallback = requestedUrls.find((u) => u.includes('manifest.json') && u.includes('gh-proxy.com'));
+  if (!triedRaw || !fallback) {
     throw new Error('未回退静态候选: ' + JSON.stringify(requestedUrls));
   }
   console.log('fallback to static mirror ok:', fallback);

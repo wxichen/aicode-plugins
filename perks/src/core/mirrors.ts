@@ -76,8 +76,9 @@ export async function loadMirrorBases(http: HttpLike): Promise<string[]> {
 }
 
 /**
- * 清单的所有候选地址：优选的代理 + 静态候选，去重，顺序即尝试顺序。
- * 最后再放原始 raw 地址，万一某网络能直连。
+ * 清单的所有候选地址：先原始 raw（官网源，最可信，用来核实是不是最新），
+ * 再优选的代理，最后静态回退候选；去重，顺序即尝试顺序。
+ * 直连 raw 在部分网络不可达，失败就换镜像。
  *
  * cacheBust 会作为查询参数加在每个候选上：部分第三方镜像/CDN 会长期缓存旧文件
  * （曾遇到某个镜像返回几天前的清单），带时间戳能让它回源。
@@ -92,8 +93,8 @@ export function manifestCandidates(mirrorBases: string[], cacheBust: string | nu
     seen.add(url);
     out.push(url);
   };
+  add('');
   for (const base of mirrorBases) add(base);
   for (const base of STATIC_MIRRORS) add(base);
-  add('');
   return out;
 }

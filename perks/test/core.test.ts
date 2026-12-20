@@ -169,9 +169,9 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
 }
 {
   const list = manifestCandidates(['https://fast.example/'], 12345);
-  eq('候选第一个是优选镜像', list[0], 'https://fast.example/' + RAW_MANIFEST + '?t=12345');
+  eq('候选第一个是原始 raw', list[0], RAW_MANIFEST + '?t=12345');
+  eq('候选第二个是优选镜像', list[1], 'https://fast.example/' + RAW_MANIFEST + '?t=12345');
   check('候选包含静态回退', STATIC_MIRRORS.every((base) => list.includes(base + RAW_MANIFEST + '?t=12345')));
-  check('候选最后是原始 raw', list[list.length - 1] === RAW_MANIFEST + '?t=12345');
   eq('候选去重', new Set(list).size, list.length);
   check('候选带缓存破坏参数', list.every((u) => u.endsWith('?t=12345')));
 }
@@ -312,6 +312,43 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
     }
     check('全部是旧清单时抛错', staleRejected);
     eq('旧清单不覆盖新缓存', JSON.parse(writes['data://cache.json']).manifest.items[0].id, 'fresh');
+  }
+
+  // 第一个镜像返回与缓存同版本的旧内容（updatedAt 相同）时，继续找后面更新的镜像
+  {
+    const sameVersionBody = JSON.stringify({
+      schema: 1,
+      updatedAt: '2026-12-21T16:50:00+08:00',
+      items: [{ id: 'same', kind: 'web', title: '同版本旧内容' }]
+    });
+    const newerBody = JSON.stringify({
+      schema: 1,
+      updatedAt: '2026-12-21T17:00:00+08:00',
+      items: [{ id: 'newer', kind: 'web', title: '更新内容' }]
+    });
+    writes['data://cache.json'] = JSON.stringify({
+      manifest: { schema: 1, updatedAt: '2026-12-21T16:50:00+08:00', items: [{ id: 'same', kind: 'web', title: '同版本旧内容' }] },
+      fetchedAt: 1000,
+      source: 'cache'
+    });
+    const triedSame: string[] = [];
+    const out = await pullManifest(
+      {
+        http: {
+          request: async (options: { url: string }) => {
+            triedSame.push(options.url);
+            if (options.url.includes('mirror-a')) return { status: 200, headers: {}, body: sameVersionBody };
+            return { status: 200, headers: {}, body: newerBody };
+          }
+        },
+        fs: fsLike,
+        now: () => 4000
+      },
+      ['https://mirror-a.example/x', 'https://mirror-b.example/x']
+    );
+    check('同版本旧镜像被尝试后继续下一个', triedSame.length === 2);
+    eq('最终采用更新版本', out.cache.manifest.items[0].id, 'newer');
+    eq('采用更新版本的地址', out.usedUrl, 'https://mirror-b.example/x');
   }
 
   // ---- 同步计划 ----
