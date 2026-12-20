@@ -661,6 +661,7 @@ onBeforeUnmount(() => {
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
   line-height: 1.45;
+  text-align: center;
 }
 
 /* 详情页：内容统一 16px 左对齐（与宿主 .aicode-group-header 的内边距对齐） */
