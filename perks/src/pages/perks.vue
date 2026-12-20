@@ -413,6 +413,14 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
 }
 
+/* 页面统一用宿主注入的非衬线字体；WebView 默认字体在部分机型偏细 */
+.aicode-page,
+.page {
+  font-family: var(--aicode-font-sans, system-ui, -apple-system, "Noto Sans CJK SC", sans-serif);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
 .page {
   width: 100%;
   max-width: 860px;
@@ -504,7 +512,7 @@ onBeforeUnmount(() => {
 
 .card-title {
   color: var(--aicode-on-surface);
-  font-size: calc(15px * var(--aicode-font-scale));
+  font-size: calc(16px * var(--aicode-font-scale));
   font-weight: 600;
   line-height: 1.4;
   word-break: break-word;
@@ -513,6 +521,7 @@ onBeforeUnmount(() => {
 .card-vendor {
   color: var(--aicode-on-surface-variant);
   font-size: calc(12px * var(--aicode-font-scale));
+  font-weight: 500;
   line-height: 1.4;
 }
 
@@ -549,8 +558,9 @@ onBeforeUnmount(() => {
 
 .card-summary {
   margin: 0;
-  color: var(--aicode-on-surface-variant);
+  color: var(--aicode-on-surface);
   font-size: calc(13px * var(--aicode-font-scale));
+  font-weight: 400;
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -560,7 +570,7 @@ onBeforeUnmount(() => {
 }
 
 .section-label {
-  color: var(--aicode-subtle-text);
+  color: var(--aicode-on-surface-variant);
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
 }
@@ -610,17 +620,17 @@ onBeforeUnmount(() => {
 }
 
 .deadline-value {
-  color: var(--aicode-on-surface-variant);
+  color: var(--aicode-on-surface);
   font-size: calc(12px * var(--aicode-font-scale));
+  font-weight: 500;
   line-height: 1.45;
   text-align: right;
 }
 
 .card-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   margin-top: 2px;
 }
@@ -630,14 +640,13 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-left: auto;
 }
 
 .card-cta {
   color: var(--aicode-primary);
   font-size: calc(12px * var(--aicode-font-scale));
+  font-weight: 500;
   line-height: 1.45;
-  white-space: nowrap;
 }
 
 /* 详情页：内容统一 16px 左对齐（与宿主 .aicode-group-header 的内边距对齐） */
@@ -647,6 +656,7 @@ onBeforeUnmount(() => {
   color: var(--aicode-on-surface-variant);
   font-size: calc(13px * var(--aicode-font-scale));
   line-height: 1.5;
+  word-break: break-word;
 }
 
 :deep(.aicode-group) {
@@ -659,7 +669,11 @@ onBeforeUnmount(() => {
 
 :deep(.aicode-info-row) {
   padding: 9px 16px;
-  font-size: calc(13px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--aicode-font-scale));
+}
+
+:deep(.aicode-info-row > span:first-child) {
+  font-weight: 500;
 }
 
 .detail-group {
@@ -684,8 +698,9 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 0 16px 12px;
   color: var(--aicode-on-surface-variant);
-  font-size: calc(12px * var(--aicode-font-scale));
+  font-size: calc(13px * var(--aicode-font-scale));
   line-height: 1.5;
+  word-break: break-word;
 }
 
 .detail-note-block {
@@ -703,8 +718,9 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 2px 16px 12px 34px;
   color: var(--aicode-on-surface);
-  font-size: calc(13px * var(--aicode-font-scale));
-  line-height: 1.55;
+  font-size: calc(14px * var(--aicode-font-scale));
+  line-height: 1.6;
+  word-break: break-word;
 }
 
 .steps li {
