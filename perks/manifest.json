@@ -7,7 +7,7 @@
       "kind": "web",
       "title": "GPT-6.3 Astra 免费用 3 天",
       "vendor": "Arena",
-      "summary": "谷歌邮箱登录即可使用，免实名、免验卡；提供 Chat 与 Agent 两种模式。",
+      "summary": "谷歌邮箱登录网页直接使用，免实名、免验卡；提供 Chat 与 Agent 两种模式，网页聊天不需要插件。",
       "expireAt": "2026-12-22T02:00:00+08:00",
       "modelGroups": [
         {
@@ -26,10 +26,10 @@
         }
       ],
       "steps": [
-        "谷歌邮箱登录 arena.ai（免实名、免验卡）",
-        "Chat 模式可选 GPT-6.3 Astra / Gemini 4 / sonnet-5-5",
-        "Agent 模式固定 DeepSeek-V4.1-Flash，不能选模型",
-        "Magpie 插件安装 arena-ai-bridge"
+        "打开 arena.ai，用谷歌邮箱登录（免实名、免验卡）",
+        "Chat 模式可选 GPT-6.3 Astra、Gemini 4、sonnet-5-5",
+        "Agent 模式无法选模型，实测为 DeepSeek-V4.1-Flash",
+        "网页直接聊不需要插件；想在 Magpie / AI agent 里调用 Arena 模型，才需在 Magpie 安装第三方插件 arena-ai-bridge（magpie plugin add arena-ai-bridge，然后登录 Arena 账号）"
       ],
       "links": [
         {
@@ -37,7 +37,7 @@
           "url": "https://arena.ai"
         }
       ],
-      "note": "限免至北京时间 2026-12-22 凌晨 2 点。"
+      "note": "限免至北京时间 2026-12-22 凌晨 2 点。arena-ai-bridge 是第三方 Magpie 插件，网页端使用不需要它。"
     },
     {
       "id": "freehub-api",
