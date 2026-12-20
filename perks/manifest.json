@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-21T11:50:00+08:00",
+  "updatedAt": "2026-12-21T16:10:00+08:00",
   "items": [
     {
       "id": "arena-astra",
@@ -217,6 +217,41 @@
         }
       ],
       "note": "第三方中转站，额度与模型随时可能变动；「破甲」指绕过模型安全限制，请自行斟酌合规风险。"
+    },
+    {
+      "id": "magpie-momo",
+      "kind": "magpie",
+      "title": "Hey Momo 每周 5000 万 Token（Magpie / momo-bridge）",
+      "vendor": "Hey Momo",
+      "summary": "Hey Momo 的私人 AI 助手 Momo 接入 Magpie 插件 momo-bridge 后，可当普通模型聊（流式、OpenAI 兼容）；邀请注册并开始聊天可得 1 亿 Token，每周刷新 5000 万。",
+      "models": [
+        "momo/momo",
+        "momo/momo-low",
+        "momo/momo-medium",
+        "momo/momo-high"
+      ],
+      "steps": [
+        "用邀请链接注册 Hey Momo（QQ 邮箱可注册；访问 hey-momo.com 需开 VPN）",
+        "邀请朋友加入并开始聊天后，双方各得 1 亿 Momo Token（每周 5000 万额度，每周一 0 点按本地时区刷新）",
+        "Magpie 里安装插件：magpie plugin add momo-bridge",
+        "登录：magpie plugin login momo，选邮箱验证码登录（Google / Apple 登录的选「浏览器登录」）",
+        "在 Magpie 模型列表选 momo/momo 就能聊；momo/momo-low|medium|high 调整 Momo 主动性"
+      ],
+      "links": [
+        {
+          "label": "邀请注册 Hey Momo",
+          "url": "https://hey-momo.com/join/KgqjbpcJbSaMumVaxZ4FnuwT7LKMhUIdDNJssO1fRuM"
+        },
+        {
+          "label": "打开 Hey Momo",
+          "url": "https://hey-momo.com/"
+        },
+        {
+          "label": "插件仓库（momo-bridge）",
+          "url": "https://github.com/DaBinBinah/momo-bridge"
+        }
+      ],
+      "note": "非官方 Magpie 插件（走 Momo 网页端接口，个人自用、风险自负）；Momo 是私人助手，不执行客户端工具 / MCP / Skill，暂不支持图片和文件；需开 VPN 访问；每周额度按本地时区周一 0 点刷新，邀请和反馈所得 Token 不过期。"
     }
   ]
 }
