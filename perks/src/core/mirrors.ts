@@ -78,12 +78,16 @@ export async function loadMirrorBases(http: HttpLike): Promise<string[]> {
 /**
  * 清单的所有候选地址：优选的代理 + 静态候选，去重，顺序即尝试顺序。
  * 最后再放原始 raw 地址，万一某网络能直连。
+ *
+ * cacheBust 会作为查询参数加在每个候选上：部分第三方镜像/CDN 会长期缓存旧文件
+ * （曾遇到某个镜像返回几天前的清单），带时间戳能让它回源。
  */
-export function manifestCandidates(mirrorBases: string[]): string[] {
+export function manifestCandidates(mirrorBases: string[], cacheBust: string | number = Date.now()): string[] {
+  const suffix = `?t=${encodeURIComponent(String(cacheBust))}`;
   const seen = new Set<string>();
   const out: string[] = [];
   const add = (base: string): void => {
-    const url = base + RAW_MANIFEST;
+    const url = base + RAW_MANIFEST + suffix;
     if (seen.has(url)) return;
     seen.add(url);
     out.push(url);

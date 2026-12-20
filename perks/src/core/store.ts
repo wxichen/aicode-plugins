@@ -29,6 +29,14 @@ export interface FetchDeps {
   timeoutSeconds?: number;
 }
 
+/** 清单 updatedAt 的毫秒时间戳；缺失或无法解析时返回 0。 */
+export function manifestUpdatedAtMs(manifest: { updatedAt?: string }): number {
+  const value = manifest.updatedAt;
+  if (!value) return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export const DEFAULT_SETTINGS: PerksSettings = {
   lastSyncOk: false,
   lastSyncAt: 0
@@ -83,6 +91,9 @@ export interface PullResult {
 export async function pullManifest(deps: FetchDeps, urls: string | string[]): Promise<PullResult> {
   const list = (Array.isArray(urls) ? urls : [urls]).filter((url) => /^https?:\/\//i.test(url));
   if (list.length === 0) throw new Error('没有可用的远程清单地址');
+  // 旧缓存里的清单用于拒绝「镜像返回旧文件」：远端 updatedAt 更旧就不采用，继续试下一个候选。
+  const existing = await readCache(deps.fs, deps.cachePath ?? 'data://cache.json');
+  const existingUpdatedAt = existing ? manifestUpdatedAtMs(existing.manifest) : 0;
   const errors: string[] = [];
   for (const url of list) {
     try {
@@ -97,6 +108,12 @@ export async function pullManifest(deps: FetchDeps, urls: string | string[]): Pr
       }
       const parsed = parseManifestText(response.body);
       if (!parsed.manifest) throw new Error(parsed.error || '清单格式不正确');
+      if (existingUpdatedAt > 0) {
+        const remoteUpdatedAt = manifestUpdatedAtMs(parsed.manifest);
+        if (remoteUpdatedAt > 0 && remoteUpdatedAt < existingUpdatedAt) {
+          throw new Error(`stale manifest (updatedAt ${parsed.manifest.updatedAt})`);
+        }
+      }
       const now = (deps.now ?? Date.now)();
       const cache: PerkCache = { manifest: parsed.manifest, fetchedAt: now, source: url };
       await deps.fs.write(deps.cachePath ?? 'data://cache.json', JSON.stringify(cache));

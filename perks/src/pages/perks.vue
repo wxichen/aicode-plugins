@@ -358,9 +358,10 @@ async function refresh(): Promise<void> {
     if (!outcome.ok) {
       aicode.toast('刷新失败，已保留当前清单').catch(() => {});
     } else {
-      const beforeIds = before.items.map((item) => item.id).join(',');
-      const afterIds = outcome.state.manifest.items.map((item) => item.id).join(',');
-      aicode.toast(beforeIds === afterIds ? '已是最新' : '已更新福利清单').catch(() => {});
+      // 按完整内容判断，不只看 id：标题、链接、文案改了也算更新。
+      const beforeText = JSON.stringify(before.items);
+      const afterText = JSON.stringify(outcome.state.manifest.items);
+      aicode.toast(beforeText === afterText ? '已是最新' : '已更新福利清单').catch(() => {});
     }
   } finally {
     refreshing.value = false;

@@ -168,11 +168,12 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
   check('空输入返回空数组', parseMirrors(null).length === 0 && parseMirrors({}).length === 0);
 }
 {
-  const list = manifestCandidates(['https://fast.example/']);
-  eq('候选第一个是优选镜像', list[0], 'https://fast.example/' + RAW_MANIFEST);
-  check('候选包含静态回退', STATIC_MIRRORS.every((base) => list.includes(base + RAW_MANIFEST)));
-  check('候选最后是原始 raw', list[list.length - 1] === RAW_MANIFEST);
+  const list = manifestCandidates(['https://fast.example/'], 12345);
+  eq('候选第一个是优选镜像', list[0], 'https://fast.example/' + RAW_MANIFEST + '?t=12345');
+  check('候选包含静态回退', STATIC_MIRRORS.every((base) => list.includes(base + RAW_MANIFEST + '?t=12345')));
+  check('候选最后是原始 raw', list[list.length - 1] === RAW_MANIFEST + '?t=12345');
   eq('候选去重', new Set(list).size, list.length);
+  check('候选带缓存破坏参数', list.every((u) => u.endsWith('?t=12345')));
 }
 (async () => {
   const parsedBody = JSON.stringify({ mirrors: [{ key: 'fast', base: 'https://fast.example/', speed: 9, latency: 1, status: 'ok' }] });
@@ -257,6 +258,61 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
   );
   eq('候选回退成功', result2.usedUrl, 'https://gh-proxy.com/mirror');
   eq('候选回退尝试了两次', calls2.length, 2);
+
+  // 镜像返回旧清单（updatedAt 早于缓存）时拒绝采用，继续试下一个候选
+  {
+    const staleBody = JSON.stringify({
+      schema: 1,
+      updatedAt: '2026-12-19T20:00:00+08:00',
+      items: [{ id: 'old', kind: 'web', title: '旧条目' }]
+    });
+    const freshBody = JSON.stringify({
+      schema: 1,
+      updatedAt: '2026-12-21T20:00:00+08:00',
+      items: [{ id: 'fresh', kind: 'web', title: '新条目' }]
+    });
+    // 先写一份 updatedAt 较新的缓存，模拟设备上已有较新清单
+    writes['data://cache.json'] = JSON.stringify({
+      manifest: { schema: 1, updatedAt: '2026-12-21T00:00:00+08:00', items: [{ id: 'cached', kind: 'web', title: '缓存条目' }] },
+      fetchedAt: 1000,
+      source: 'cache'
+    });
+    const tried: string[] = [];
+    const out = await pullManifest(
+      {
+        http: {
+          request: async (options: { url: string }) => {
+            tried.push(options.url);
+            if (options.url.includes('stale.example')) return { status: 200, headers: {}, body: staleBody };
+            return { status: 200, headers: {}, body: freshBody };
+          }
+        },
+        fs: fsLike,
+        now: () => 2000
+      },
+      ['https://stale.example/x', 'https://fresh.example/x']
+    );
+    eq('旧清单被跳过，采用新清单', out.cache.manifest.items[0].id, 'fresh');
+    check('旧清单被尝试后继续下一个候选', tried.length === 2);
+    eq('缓存更新为新清单', JSON.parse(writes['data://cache.json']).manifest.items[0].id, 'fresh');
+
+    // 全部候选都只有旧清单时抛错并保留原缓存
+    let staleRejected = false;
+    try {
+      await pullManifest(
+        {
+          http: { request: async () => ({ status: 200, headers: {}, body: staleBody }) },
+          fs: fsLike,
+          now: () => 3000
+        },
+        ['https://stale.example/x']
+      );
+    } catch {
+      staleRejected = true;
+    }
+    check('全部是旧清单时抛错', staleRejected);
+    eq('旧清单不覆盖新缓存', JSON.parse(writes['data://cache.json']).manifest.items[0].id, 'fresh');
+  }
 
   // ---- 同步计划 ----
   {
