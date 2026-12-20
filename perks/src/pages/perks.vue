@@ -60,6 +60,11 @@
             <span v-if="item.steps.length > 3" class="section-more">+{{ item.steps.length - 3 }} 步，点卡片查看</span>
           </div>
 
+          <div v-if="item.expireAt" class="card-section card-deadline">
+            <span class="section-label">截止时间</span>
+            <span class="deadline-value">{{ beijingFull(item.expireAt) }}</span>
+          </div>
+
           <div v-if="item.modelGroups.length" class="card-section">
             <span class="section-label">可用模型</span>
             <div v-for="group in item.modelGroups" :key="group.name" class="chip-group">
@@ -74,11 +79,6 @@
               <span v-for="model in previewModels(item.models)" :key="model" class="chip">{{ model }}</span>
               <span v-if="item.models.length > 4" class="chip chip-more">+{{ item.models.length - 4 }}</span>
             </div>
-          </div>
-
-          <div v-if="item.expireAt" class="card-section card-deadline">
-            <span class="section-label">截止时间</span>
-            <span class="deadline-value">{{ beijingFull(item.expireAt) }}</span>
           </div>
 
           <div class="card-actions">
@@ -118,6 +118,12 @@
           </p>
         </div>
 
+        <div v-if="current.links.length" class="detail-links">
+          <aicode-button v-for="link in current.links" :key="link.url" compact variant="primary"
+            @click="openUrl(link.url)">{{ link.label }}</aicode-button>
+          <aicode-button v-if="current.links.length > 1" compact @click="copyLinks(current)">复制链接</aicode-button>
+        </div>
+
         <aicode-group title="状态" :collapsible="false">
           <aicode-info-row label="类型" :value="kindLabel(current.kind)" />
           <template v-if="current.expireAt">
@@ -125,20 +131,6 @@
             <aicode-info-row label="剩余" :value="remainingText(current)" />
           </template>
           <aicode-info-row v-else label="截止时间" value="长期有效" />
-        </aicode-group>
-
-        <aicode-group v-if="current.modelGroups.length" title="可用模型" :collapsible="false">
-          <div v-for="group in current.modelGroups" :key="group.name" class="detail-group">
-            <span class="chip-group-name">{{ group.name }}</span>
-            <div class="chip-wrap">
-              <span v-for="model in group.models" :key="model" class="chip">{{ model }}</span>
-            </div>
-          </div>
-        </aicode-group>
-        <aicode-group v-else-if="current.models.length" title="可用模型" :collapsible="false">
-          <div class="chip-wrap detail-chips">
-            <span v-for="model in current.models" :key="model" class="chip">{{ model }}</span>
-          </div>
         </aicode-group>
 
         <aicode-group v-if="current.steps.length" title="获取方法" :collapsible="false">
@@ -164,16 +156,17 @@
           <p v-if="current.apiKey" class="detail-note">接口为 HTTP 明文，请勿用于敏感内容。</p>
         </aicode-group>
 
-        <aicode-group v-if="current.links.length" title="链接" :collapsible="false">
-          <div v-for="link in current.links" :key="link.url" class="link-row">
-            <span class="link-label">{{ link.label }}</span>
-            <span class="link-url">{{ link.url }}</span>
+        <aicode-group v-if="current.modelGroups.length" title="可用模型" :collapsible="false">
+          <div v-for="group in current.modelGroups" :key="group.name" class="detail-group">
+            <span class="chip-group-name">{{ group.name }}</span>
+            <div class="chip-wrap">
+              <span v-for="model in group.models" :key="model" class="chip">{{ model }}</span>
+            </div>
           </div>
-          <div class="detail-actions">
-            <aicode-button v-for="link in current.links" :key="link.url" compact @click="askOpenUrl(current, link.url)">
-              {{ link.label }}
-            </aicode-button>
-            <aicode-button compact @click="copyLinks(current)">复制全部链接</aicode-button>
+        </aicode-group>
+        <aicode-group v-else-if="current.models.length" title="可用模型" :collapsible="false">
+          <div class="chip-wrap detail-chips">
+            <span v-for="model in current.models" :key="model" class="chip">{{ model }}</span>
           </div>
         </aicode-group>
 
@@ -181,16 +174,6 @@
         <p v-if="notice" class="detail-note detail-note-block" role="status">{{ notice }}</p>
       </template>
     </div>
-
-    <aicode-dialog
-      v-model="confirmOpen"
-      title="打开网站？"
-      :message="confirmMessage"
-      confirm-text="打开"
-      cancel-text="取消"
-      @confirm="confirmOpenSite"
-      @cancel="pendingUrl = ''"
-    />
   </div>
 </template>
 
@@ -220,9 +203,6 @@ const showKey = ref(false);
 const notice = ref('');
 const now = ref(Date.now());
 const importedModels = ref<string[]>([]);
-const confirmOpen = ref(false);
-const pendingUrl = ref('');
-const pendingTitle = ref('');
 let timer: ReturnType<typeof setInterval> | null = null;
 let backStop: (() => void) | null = null;
 let cleanupEvents: (() => void) | null = null;
@@ -332,30 +312,11 @@ function hostOf(url: string): string {
   }
 }
 
-const confirmMessage = computed(() => {
-  if (!pendingUrl.value) return '';
-  return `${pendingTitle.value}\n将用系统浏览器打开：${pendingUrl.value}`;
-});
-
 /**
  * 列表里点卡片：一律进入详情页；详情页里再点「打开网站」按钮弹确认框后打开浏览器。
  */
 function openItem(item: PerkItem): void {
   openDetail(item);
-}
-
-/** 详情页里点链接按钮：先弹确认框，确认后再打开浏览器。 */
-function askOpenUrl(item: PerkItem, url: string): void {
-  pendingUrl.value = url;
-  pendingTitle.value = item.title;
-  confirmOpen.value = true;
-}
-
-function confirmOpenSite(): void {
-  const url = pendingUrl.value;
-  pendingUrl.value = '';
-  confirmOpen.value = false;
-  if (url) openUrl(url);
 }
 
 function openDetail(item: PerkItem): void {
@@ -743,23 +704,11 @@ onBeforeUnmount(() => {
   padding: 0 4px 12px;
 }
 
-.link-row {
+.detail-links {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 16px 0;
-}
-
-.link-label {
-  color: var(--aicode-on-surface);
-  font-size: calc(14px * var(--aicode-font-scale));
-  font-weight: 500;
-}
-
-.link-url {
-  color: var(--aicode-subtle-text);
-  font-size: calc(12px * var(--aicode-font-scale));
-  word-break: break-all;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 4px 12px;
 }
 
 .steps {

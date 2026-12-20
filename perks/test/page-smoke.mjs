@@ -289,30 +289,22 @@ try {
   console.log('detail opened:', detailText.includes('使用步骤') || detailText.includes('获取方法'), detailText.includes('快速导入') || detailText.includes('链接'));
   if (!detailText.includes('获取方法')) throw new Error('detail page did not open: ' + detailText.slice(0, 120));
 
-  // 详情页点「打开 Arena」按钮：先弹确认框，确认后才 openUrl
-  const openLinkBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 打开 Arena' && el.listeners.click)[0]
-    || root.findAll((el) => el.tag === 'button' && el.textContent.includes('打开') && el.listeners.click && el.textContent.includes('Arena'))[0];
+  // 详情页顶部有链接按钮：点直接 openUrl，不再弹确认框
+  const openLinkBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开 Arena' && el.listeners.click)[0];
   console.log('detail link button found:', !!openLinkBtn);
   if (!openLinkBtn) throw new Error('detail link button not found');
+  // 链接按钮应在详情顶部（排在「状态」之前）
+  console.log('link button above status:', detailText.indexOf('打开 Arena') < detailText.indexOf('状态'));
+  if (detailText.indexOf('打开 Arena') > detailText.indexOf('状态')) throw new Error('link button should be at top');
   openLinkBtn.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
-  const openCallsBefore = calls.filter((c) => c[0] === 'openUrl');
-  console.log('openUrl calls before confirm:', JSON.stringify(openCallsBefore));
-  if (openCallsBefore.length !== 0) throw new Error('detail link click should ask for confirmation first');
   const dialogMask = documentLike.body.findAll((el) => String(el.attrs.class || '').includes('aicode-dialog-mask'))[0];
-  console.log('confirm dialog rendered:', !!dialogMask, dialogMask ? dialogMask.textContent.slice(0, 80) : '');
-  if (!dialogMask) throw new Error('confirm dialog not rendered');
-  if (!dialogMask.textContent.includes('打开网站') || !dialogMask.textContent.includes('arena.ai')) {
-    throw new Error('dialog should show site url: ' + dialogMask.textContent);
-  }
-  const confirmBtn = dialogMask.findAll((el) => el.tag === 'button' && el.textContent.trim() === '打开' && el.listeners.click)[0];
-  if (!confirmBtn) throw new Error('confirm button not found');
-  confirmBtn.dispatch('click');
-  await new Promise((r) => setTimeout(r, 100));
+  console.log('no confirm dialog:', !dialogMask);
+  if (dialogMask) throw new Error('link button should open directly without confirm dialog');
   const openCalls = calls.filter((c) => c[0] === 'openUrl');
-  console.log('openUrl calls after confirm:', JSON.stringify(openCalls));
+  console.log('openUrl calls:', JSON.stringify(openCalls));
   if (openCalls.length !== 1 || !String(openCalls[0][1]).includes('arena.ai')) {
-    throw new Error('confirming dialog should open the site');
+    throw new Error('link button should open the site directly');
   }
 
   // 返回列表
