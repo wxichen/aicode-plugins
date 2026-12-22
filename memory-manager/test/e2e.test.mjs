@@ -51,6 +51,7 @@ try {
   assert.equal(context.aicodeRoot, aicodeDir);
   assert.equal(context.globalRoot, path.join(aicodeDir, 'memory'));
   assert.equal(context.projectRoot, path.join(workspace, '.aicode', 'memory'));
+  assert.equal(context.currentProjectDir, '', '本地模式的目录不在 projects/ 下，不能把它当项目目录名回传');
 
   // 空列表
   let global = await invoke('pages.memory.list', { scope: 'global', workspace });
@@ -90,6 +91,11 @@ try {
   assert.ok(existsSync(path.join(workspace, '.aicode', 'memory', 'proj-note.md')));
   const project = await invoke('pages.memory.list', { scope: 'project', workspace });
   assert.equal(project.items.length, 1);
+  // 页面会先拿 context 的 currentProjectDir 再回传 projectDir，本地模式必须仍然列得到
+  const projectAfterCtx = await invoke('pages.memory.list', {
+    scope: 'project', workspace, projectDir: context.currentProjectDir
+  });
+  assert.equal(projectAfterCtx.items.length, 1);
 
   // 路径穿越必须被拒
   await assert.rejects(
@@ -120,6 +126,15 @@ try {
     scope: 'project', workspace: remoteWorkspace, projectDir: 'ywdb-1a2b3c4d'
   });
   assert.equal(chosen.items.length, 1);
+
+  // 远程模式唯一候选：context 应给出 projects/ 下的目录名，页面回传后仍能列出
+  rmSync(path.join(aicodeDir, 'memory', 'projects', 'ywdb-99999999'), { recursive: true, force: true });
+  const remoteCtx = await invoke('pages.memory.context', { workspace: remoteWorkspace });
+  assert.equal(remoteCtx.currentProjectDir, 'ywdb-1a2b3c4d');
+  const remoteAfterCtx = await invoke('pages.memory.list', {
+    scope: 'project', workspace: remoteWorkspace, projectDir: remoteCtx.currentProjectDir
+  });
+  assert.equal(remoteAfterCtx.items.length, 1);
 
   console.log('端到端测试通过');
 } finally {

@@ -5,6 +5,7 @@ import {
   aicodeRoot,
   globalRoot,
   projectCandidateDetails,
+  projectsDirName,
   resolveProject,
   type ProjectResolution
 } from './paths';
@@ -59,7 +60,7 @@ async function context(args: PluginArgs) {
     projectNote: project.note,
     projectCandidates: sorted.map((item) => item.dir),
     candidateCounts: Object.fromEntries(sorted.map((item) => [item.dir, item.count])),
-    currentProjectDir: project.root ? project.root.split('/').pop() ?? '' : ''
+    currentProjectDir: projectsDirName(project.root)
   };
 }
 

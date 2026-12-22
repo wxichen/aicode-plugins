@@ -102,6 +102,15 @@ export function projectCandidateDetails(workspace: string): ProjectCandidate[] {
 }
 
 /**
+ * `projects/` 下的目录名，供页面回传 projectDir；本地工作区的记忆目录不在 projects/ 下，返回空串。
+ * 不能直接取根目录的 basename——本地模式会是 `memory`，回传后被当成 projects/ 下的目录名而找不到。
+ */
+export function projectsDirName(root: string | null): string {
+  if (!root) return '';
+  return path.dirname(root) === projectsRoot() ? path.basename(root) : '';
+}
+
+/**
  * 项目级记忆目录。
  *
  * 本地与 SSH 两种模式靠「工作区在本容器里是否真实存在」区分，这是可核实的事实，
