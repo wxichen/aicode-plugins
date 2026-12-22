@@ -160,6 +160,7 @@ export default defineComponent({
       editingItem: null as MemoryItem | null,
       form: { name: '', description: '', content: '', scope: 'global' as 'global' | 'project' },
       workspace: '',
+      home: '',
       projectDir: '',
       projectNote: '',
       projectCandidates: [] as string[],
@@ -197,6 +198,7 @@ export default defineComponent({
   async mounted() {
     const context = await aicode.context();
     this.workspace = 'workspace' in context ? context.workspace : '';
+    this.home = 'home' in context ? context.home : '';
     await this.refresh();
     this.backStop = await aicode.ui.onBack(() => this.handleBack());
   },
@@ -229,6 +231,7 @@ export default defineComponent({
       try {
         const context = await aicode.invoke<ContextResult>('pages.memory.context', {
           workspace: this.workspace,
+          home: this.home,
           projectDir: this.projectDir
         });
         this.projectNote = context.projectNote;
@@ -239,11 +242,13 @@ export default defineComponent({
         const global = await aicode.invoke<ListResult>('pages.memory.list', {
           scope: 'global',
           workspace: this.workspace,
+          home: this.home,
           projectDir: this.projectDir
         });
         const project = await aicode.invoke<ListResult>('pages.memory.list', {
           scope: 'project',
           workspace: this.workspace,
+          home: this.home,
           projectDir: this.projectDir
         });
         this.globalItems = global.items;
@@ -296,6 +301,7 @@ export default defineComponent({
         await aicode.invoke('pages.memory.save', {
           scope,
           workspace: this.workspace,
+          home: this.home,
           projectDir: this.projectDir,
           name,
           description: this.form.description.trim(),
@@ -336,6 +342,7 @@ export default defineComponent({
         await aicode.invoke('pages.memory.remove', {
           scope: item.scope,
           workspace: this.workspace,
+          home: this.home,
           projectDir: this.projectDir,
           fileName: item.fileName
         });

@@ -53,7 +53,7 @@ function unquote(value: string): string {
   return text;
 }
 
-function parseMemory(text: string, fileName: string, scope: 'global' | 'project'): Memory {
+export function parseMemory(text: string, fileName: string, scope: 'global' | 'project'): Memory {
   let name = fileName.replace(/\.md$/i, '');
   let description = '';
   let body = text;

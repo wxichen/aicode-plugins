@@ -2,12 +2,15 @@
  * 记忆目录定位与格式对齐。
  *
  * 插件运行时进程固定在手机本地容器里（SSH 模式下同样是默认本地容器），而容器的
- * `/root/.aicode` 绑定挂载到 App 私有目录，所以本进程能直接看到记忆文件。
- * 页面桥的 `~/.aicode` 在 SSH 模式下指向服务器、读不到记忆，故读写一律走本进程。
+ * `/root/.aicode` 绑定挂载到 App 私有目录，所以本进程能直接看到全局记忆与 SSH 项目记忆。
+ *
+ * 本地工作区的项目记忆在宿主 `<项目目录>/.aicode/memory`，而插件进程启动时不绑定工作区
+ * （PRoot 容器里的 `/root/workspace` 只是 rootfs 内的空目录），node:fs 读不到，
+ * 必须交给宿主的 `host.fs.*` 按容器路径 `~/workspace/...` 映射过去。
  *
  * 目录约定（与宿主 GlobalMemorySource / ProjectMemorySource 一致）：
  * - 全局：`<aicodeDir>/memory/*.md`
- * - 项目（本地模式）：`<workspace>/.aicode/memory/*.md`
+ * - 项目（本地模式）：`<项目目录>/.aicode/memory/*.md`（宿主侧，经 `host.fs.*` 映射）
  * - 项目（SSH 模式）：`<aicodeDir>/memory/projects/<项目名>-<8位hash>/*.md`
  */
 
@@ -16,9 +19,13 @@ import path from 'node:path';
 
 export type Scope = 'global' | 'project';
 
+/** `host`：本地工作区，目录在宿主私有空间，走 `host.fs.*`；`node`：本进程可直接读写。 */
+export type StoreKind = 'node' | 'host';
+
 export interface ProjectResolution {
-  /** 可读写的目录；无法唯一确定时为 null。 */
+  /** 可读写的目录；无法唯一确定时为 null。本地工作区为 `workspace/.aicode/memory` 等容器路径。 */
   root: string | null;
+  store: StoreKind;
   /** SSH 模式下同名项目对应的多个目录（不同服务器），供使用者选定。 */
   candidates: string[];
   /** 无法确定时的说明，直接展示给使用者。 */
@@ -60,6 +67,19 @@ function listDirs(dir: string): string[] {
 
 function projectBaseName(workspacePath: string): string {
   return workspacePath.replace(/\/+$/, '').split('/').filter(Boolean).pop() ?? '';
+}
+
+/**
+ * 本地容器模式的工作区根固定为 `$HOME/workspace`（宿主 PluginPageEnvironment.workspaceRoot），
+ * 远程 / 插件后端返回的是实际工作区路径。端口上下文给的是当前执行环境的 `home`：
+ * SSH 模式下为服务器 home，本地为容器 `/root`。
+ */
+export function isLocalWorkspace(workspace: string, home: string): boolean {
+  const ws = workspace.replace(/\/+$/, '');
+  if (!ws) return false;
+  const h = home.replace(/\/+$/, '');
+  if (h) return ws === `${h}/workspace`;
+  return existsSync(ws);
 }
 
 /** SSH 模式下该工作区名对应的候选目录名。 */
@@ -105,48 +125,50 @@ export function projectCandidateDetails(workspace: string): ProjectCandidate[] {
  * `projects/` 下的目录名，供页面回传 projectDir；本地工作区的记忆目录不在 projects/ 下，返回空串。
  * 不能直接取根目录的 basename——本地模式会是 `memory`，回传后被当成 projects/ 下的目录名而找不到。
  */
-export function projectsDirName(root: string | null): string {
-  if (!root) return '';
-  return path.dirname(root) === projectsRoot() ? path.basename(root) : '';
+export function projectsDirName(root: string | null, store: StoreKind): string {
+  if (!root || store !== 'node') return '';
+  const resolved = path.resolve(root);
+  return path.dirname(resolved) === path.resolve(projectsRoot()) ? path.basename(resolved) : '';
 }
 
 /**
  * 项目级记忆目录。
  *
- * 本地与 SSH 两种模式靠「工作区在本容器里是否真实存在」区分，这是可核实的事实，
- * 不依赖页面上下文里的 home（SSH 模式下那是远端路径）。
- * SSH 模式下目录名含「host:port:路径」的 hash，插件拿不到该项，只能按 `<项目名>-` 前缀匹配；
- * 命中多个时不做猜测，让使用者选定，避免把记忆写进另一个服务器对应项目的目录。
+ * 本地模式：`<工作区>/.aicode/memory`（容器路径，经宿主的 `host.fs.*` 落到真实项目目录）；
+ * SSH 模式：本进程直连 `memory/projects/<名>-<8位hash>`。目录名含 hash，插件拿不到该项，
+ * 只能按 `<项目名>-` 前缀匹配；命中多个时不猜测，让使用者选定。
  */
-export function resolveProject(workspace: string, projectDirName?: string): ProjectResolution {
+export function resolveProject(workspace: string, home: string, projectDirName?: string): ProjectResolution {
   const workspacePath = workspace.replace(/\/+$/, '');
 
   if (projectDirName) {
     const chosen = path.join(projectsRoot(), projectDirName);
     return existsSync(chosen)
-      ? { root: chosen, candidates: [], note: '' }
-      : { root: null, candidates: [], note: `记忆目录不存在：${projectDirName}` };
+      ? { root: chosen, store: 'node', candidates: [], note: '' }
+      : { root: null, store: 'node', candidates: [], note: `记忆目录不存在：${projectDirName}` };
   }
 
-  if (!workspacePath) return { root: null, candidates: [], note: '当前没有选择工作区，无法管理项目记忆' };
+  if (!workspacePath) return { root: null, store: 'node', candidates: [], note: '当前没有选择工作区，无法管理项目记忆' };
 
-  if (existsSync(workspacePath)) {
-    return { root: path.join(workspacePath, '.aicode', 'memory'), candidates: [], note: '' };
+  if (isLocalWorkspace(workspacePath, home)) {
+    return { root: `${workspacePath}/.aicode/memory`, store: 'host', candidates: [], note: '' };
   }
 
   const candidates = projectCandidates(workspacePath);
   if (candidates.length === 1) {
-    return { root: path.join(projectsRoot(), candidates[0]), candidates, note: '' };
+    return { root: path.join(projectsRoot(), candidates[0]), store: 'node', candidates, note: '' };
   }
   if (candidates.length > 1) {
     return {
       root: null,
+      store: 'node',
       candidates,
       note: `项目名「${projectBaseName(workspacePath)}」对应 ${candidates.length} 个记忆目录，请选择要管理哪一个`
     };
   }
   return {
     root: null,
+    store: 'node',
     candidates: [],
     note: '该项目还没有记忆。记忆只在生成它的执行环境里，先在对话中让我保存一条项目记忆，再来这里管理。'
   };
