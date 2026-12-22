@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "address"
+      ],
+      "description": "add/list/address"
+    },
+    "text": {
+      "type": "string",
+      "description": "add：用户原话（逐字，不要改写）"
+    },
+    "assetIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "add：可选，强制锚定到这些资产（默认按文本匹配）"
+    },
+    "id": {
+      "type": "string",
+      "description": "address：hint id"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "address：接手它的意图 id（会连一条 spawns 边）"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "open",
+        "addressed"
+      ],
+      "description": "list：按状态过滤"
+    },
+    "worker": {
+      "type": "string",
+      "description": "add：记录者标识，默认 human"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 20"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

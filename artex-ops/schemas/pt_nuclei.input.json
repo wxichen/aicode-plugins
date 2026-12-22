@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "ingest",
+        "map"
+      ],
+      "description": "ingest=落库 / map=只做映射预览"
+    },
+    "json": {
+      "type": "string",
+      "description": "nuclei 的 JSON 输出（jsonl 或 JSON 数组）"
+    },
+    "file": {
+      "type": "string",
+      "description": "或给一个 jsonl/json 文件路径"
+    },
+    "severityMin": {
+      "type": "string",
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "description": "低于该严重度不生成 candidate（默认 info）"
+    },
+    "markCoverage": {
+      "type": "boolean",
+      "description": "是否把命中格子标 tested（默认 true）"
+    },
+    "createCandidates": {
+      "type": "boolean",
+      "description": "是否为命中生成 candidate（默认 true）"
+    },
+    "addMissingAssets": {
+      "type": "boolean",
+      "description": "结果里的主机不在资产图时自动登记（默认 true）"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识；给了会记一条过程 step"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,57 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "note",
+        "list",
+        "matrix"
+      ],
+      "description": "note 记录 / list 查看 / matrix 生成变体"
+    },
+    "host": {
+      "type": "string",
+      "description": "note/list：主机"
+    },
+    "waf": {
+      "type": "string",
+      "description": "note：识别到的防护（cloudflare/akamai/safedog/360waf/modsecurity/unknown）；matrix 时用于排序"
+    },
+    "blockedSignature": {
+      "type": "string",
+      "description": "note：拦截特征（状态码、页面关键字、拦截页标题等）"
+    },
+    "blockedFamilies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "note：已被拦的 payload 族"
+    },
+    "workingBypass": {
+      "type": "string",
+      "description": "note：已验证有效的绕过方式"
+    },
+    "family": {
+      "type": "string",
+      "enum": [
+        "sql",
+        "xss",
+        "rce",
+        "ssrf",
+        "ssti",
+        "jndi"
+      ],
+      "description": "matrix：payload 族"
+    },
+    "base": {
+      "type": "string",
+      "description": "matrix：可选，把变体套用到这个基准 payload 上"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

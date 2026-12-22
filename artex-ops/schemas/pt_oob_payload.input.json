@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "探测点 id 或 token（pt_oob_new 的返回）"
+    },
+    "family": {
+      "type": "string",
+      "enum": [
+        "ssrf",
+        "xxe",
+        "rce",
+        "sqli",
+        "jndi",
+        "log4j",
+        "smtp",
+        "ldap"
+      ],
+      "description": "漏洞族"
+    },
+    "target": {
+      "type": "string",
+      "description": "可选：目标地址，仅回填到结果里便于拼请求"
+    }
+  },
+  "required": [
+    "id",
+    "family"
+  ],
+  "additionalProperties": false
+}

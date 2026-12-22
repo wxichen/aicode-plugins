@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "playbook",
+        "model",
+        "invariant",
+        "test",
+        "mutate"
+      ],
+      "description": "playbook/model/invariant/test/mutate"
+    },
+    "domain": {
+      "type": "string",
+      "description": "playbook：ecommerce/saas/finance/community；model：标记本任务所属行业"
+    },
+    "actors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "model：角色/身份（如 user、admin、tenant-a）"
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "model：业务实体（如 order、coupon、balance）"
+    },
+    "notes": {
+      "type": "string",
+      "description": "model：业务规则备注（定价页/会员条款/结算流程里抄来的原话）"
+    },
+    "statement": {
+      "type": "string",
+      "description": "invariant：不变量陈述（可证伪的一句话）"
+    },
+    "classId": {
+      "type": "string",
+      "description": "invariant：对应矩阵类型（如 price-tamper / race-condition / workflow-bypass / tenant-isolation）"
+    },
+    "recipe": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "invariant：验证步骤"
+    },
+    "detect": {
+      "type": "string",
+      "description": "invariant：怎样的响应算\"被违反\""
+    },
+    "id": {
+      "type": "string",
+      "description": "test：不变量 id"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "open",
+        "holds",
+        "violated",
+        "inconclusive"
+      ],
+      "description": "test：结论"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "test：violated 必须给命令/payload + 关键回显"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "test：关联资产（给了就把对应矩阵格子标 tested）"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "invariant：批量导入（对象数组）"
+    },
+    "method": {
+      "type": "string",
+      "description": "mutate：请求方法"
+    },
+    "url": {
+      "type": "string",
+      "description": "mutate：请求 URL"
+    },
+    "headers": {
+      "type": "object",
+      "description": "mutate：请求头"
+    },
+    "body": {
+      "type": "object",
+      "description": "mutate：请求体（对象）"
+    },
+    "stateFilter": {
+      "type": "string",
+      "description": "invariant：按状态过滤"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

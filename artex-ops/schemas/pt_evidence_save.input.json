@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "文件名语义（如 poc-upload-rce）"
+    },
+    "content": {
+      "type": "string",
+      "description": "证据正文（完整请求/响应或命令输出）"
+    },
+    "note": {
+      "type": "string",
+      "description": "可选备注：采集方式、时间、目标"
+    }
+  },
+  "required": [
+    "name",
+    "content"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "properties": {
+    "label": {
+      "type": "string",
+      "description": "稳定短标签，如 upload-endpoint-reachable、waf-cloudflare-on-h1"
+    },
+    "summary": {
+      "type": "string",
+      "description": "一句话结论"
+    },
+    "host": {
+      "type": "string",
+      "description": "可选：所属主机（域名/IP）"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "observed",
+        "inferred"
+      ],
+      "description": "observed=直接看到 / inferred=推断"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "证据：命令或请求 + 关键输出行"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：写这条事实的 worker 标识；给了就会自动记一条过程 step"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "可选：归属意图 id（省略时取该 worker 当前 running 的意图）"
+    }
+  },
+  "required": [
+    "label",
+    "summary"
+  ],
+  "additionalProperties": false
+}

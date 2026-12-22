@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "链标题，如「example.com 从上传到 RCE」"
+    },
+    "chainId": {
+      "type": "string",
+      "description": "可选：重写已有链时传其 id（保留已完成步骤）"
+    },
+    "host": {
+      "type": "string",
+      "description": "可选：该链的主目标（域名/IP）"
+    },
+    "steps": {
+      "type": "array",
+      "description": "有序步骤，最多 24 条",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "步骤标题（一句话，动词开头）"
+          },
+          "pre": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "前置断言：全部成立该步才 ready"
+          },
+          "post": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "后置断言：pt_chain_advance 校验它，不成立不会推进"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "title",
+    "steps"
+  ],
+  "additionalProperties": false
+}

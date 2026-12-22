@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "run",
+        "list"
+      ],
+      "description": "run=执行 / list=历史"
+    },
+    "url": {
+      "type": "string",
+      "description": "被拦截的 URL"
+    },
+    "method": {
+      "type": "string",
+      "description": "HTTP 方法，默认 GET"
+    },
+    "headers": {
+      "type": "object",
+      "description": "基线请求头（Cookie 等）"
+    },
+    "body": {
+      "type": "object",
+      "description": "请求体（JSON 对象）"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "只跑哪些组：path/header/override/method"
+    },
+    "classId": {
+      "type": "string",
+      "description": "无命中时用于标记覆盖的 classId（默认 forced-browsing）"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "description": "单请求超时，默认 9000"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "关联资产 id（省略时按 host 解析/登记）"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 10"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "properties": {
+    "chainId": {
+      "type": "string",
+      "description": "链 id"
+    },
+    "ord": {
+      "type": "integer",
+      "description": "可选：步骤序号（1 起）；省略则取第一个 ready 步骤"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "本次推进的证据摘要（命令/请求 + 关键回显）"
+    },
+    "force": {
+      "type": "boolean",
+      "description": "无证据跳过（记为 unverified），默认 false"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识；给了就会记一条过程 step"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "可选：归属意图 id"
+    }
+  },
+  "required": [
+    "chainId"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,55 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "show"
+      ],
+      "description": "add 新增 / list 列表 / show 取明文"
+    },
+    "id": {
+      "type": "string",
+      "description": "show 时的凭据 id"
+    },
+    "host": {
+      "type": "string",
+      "description": "add/list：所属主机（域名/IP）"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "password",
+        "cookie",
+        "jwt",
+        "sshkey",
+        "hash",
+        "token",
+        "session"
+      ],
+      "description": "add 时的凭据类型"
+    },
+    "username": {
+      "type": "string",
+      "description": "add：用户名"
+    },
+    "secret": {
+      "type": "string",
+      "description": "add：凭据原文（cookie 整串、私钥全文、hash 值等）"
+    },
+    "note": {
+      "type": "string",
+      "description": "add：来源与适用范围备注"
+    },
+    "worker": {
+      "type": "string",
+      "description": "add：可选 worker 标识；给了就会自动记一条过程 step"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,78 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "verdict"
+      ],
+      "description": "add 登记 / list 查看 / verdict 定论"
+    },
+    "id": {
+      "type": "string",
+      "description": "verdict：候选 id"
+    },
+    "host": {
+      "type": "string",
+      "description": "add/list：目标主机"
+    },
+    "title": {
+      "type": "string",
+      "description": "add：一句话描述（如 Apache 2.4.49 路径穿越）"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "template",
+        "cve",
+        "model",
+        "guess"
+      ],
+      "description": "add：来源"
+    },
+    "ref": {
+      "type": "string",
+      "description": "add：模板 id / 扫描器输出 / 参考链接"
+    },
+    "cve": {
+      "type": "string",
+      "description": "add：CVE 编号"
+    },
+    "state": {
+      "type": "string",
+      "description": "list：按状态过滤（candidate/verifying/confirmed/refuted）"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "refuted",
+        "inconclusive",
+        "verifying"
+      ],
+      "description": "verdict：结论"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "verdict：证据摘要（命令/payload + 关键回显）"
+    },
+    "oobId": {
+      "type": "string",
+      "description": "verdict：带外探测点 id（该探测点必须已有回连）"
+    },
+    "note": {
+      "type": "string",
+      "description": "verdict：补充说明/修复建议线索"
+    },
+    "worker": {
+      "type": "string",
+      "description": "add/verdict：可选 worker 标识；给了就会自动记一条过程 step"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

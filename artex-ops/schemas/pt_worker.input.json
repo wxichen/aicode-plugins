@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "brief",
+        "status",
+        "reap"
+      ],
+      "description": "brief/status/reap"
+    },
+    "worker": {
+      "type": "string",
+      "description": "brief：worker 标识（如 w1），会成为 claim 的 owner"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "recon",
+        "sweep",
+        "deepdive",
+        "verify"
+      ],
+      "description": "brief：按阶段生成合同（默认取 mission.phase）"
+    },
+    "cat": {
+      "type": "string",
+      "description": "brief：phase=sweep 时的类目（recon/auth/access/injection/file/client/logic/api/infra/iot）"
+    },
+    "staleMs": {
+      "type": "integer",
+      "description": "status/reap：静默多久算卡住，默认 600000（10 分钟）"
+    },
+    "note": {
+      "type": "string",
+      "description": "brief：可选补充（这个 worker 的偏好/已知线索）"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

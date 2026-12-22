@@ -1,0 +1,89 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "run",
+        "list"
+      ],
+      "description": "run=跑矩阵 / list=历史"
+    },
+    "url": {
+      "type": "string",
+      "description": "目标 URL（可含 {{ID}} 标记）"
+    },
+    "method": {
+      "type": "string",
+      "description": "HTTP 方法，默认 GET"
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "要遍历的资源 id（替换 {{ID}} 或 param）"
+    },
+    "param": {
+      "type": "string",
+      "description": "用查询参数替换 id 时的参数名（不传且 url 无标记时用 id）"
+    },
+    "marker": {
+      "type": "string",
+      "description": "id 占位符，默认 {{ID}}"
+    },
+    "headers": {
+      "type": "object",
+      "description": "所有身份共有的请求头"
+    },
+    "body": {
+      "type": "object",
+      "description": "请求体（JSON 对象）"
+    },
+    "identities": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "身份数组 [{name, headers}]；第一个为 owner/基线"
+    },
+    "credIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "从凭据库取身份：[\"cred-5\",…]（元素为凭据 id 字符串，或 {name, credId} 对象）"
+    },
+    "classId": {
+      "type": "string",
+      "enum": [
+        "idor-bola",
+        "bfla",
+        "tenant-isolation",
+        "forced-browsing",
+        "auth-bypass"
+      ],
+      "description": "要标记的矩阵类型，默认 idor-bola"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "description": "单请求超时，默认 9000"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "关联资产 id（省略时按 host 解析/登记）"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 10"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

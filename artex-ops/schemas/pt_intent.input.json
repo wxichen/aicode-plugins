@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "claim",
+        "done",
+        "list"
+      ],
+      "description": "add/claim/done/list"
+    },
+    "summaries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "add：意图方向（一句话，写清目标资产 + 做什么 + 为什么），最多 8 条"
+    },
+    "hintIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "add：把这次派的第一条意图关联到这些 hint（hint 会离开 open 集，并连 hint —spawns→ intent）"
+    },
+    "priority": {
+      "type": "integer",
+      "description": "add：优先级（大的先领），默认 0"
+    },
+    "worker": {
+      "type": "string",
+      "description": "claim/done：worker 标识（默认 chat）。多 worker 并行时每人领一条、各自收口"
+    },
+    "id": {
+      "type": "string",
+      "description": "done：要收口的 intent id"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "open",
+        "done",
+        "exhausted",
+        "blocked"
+      ],
+      "description": "done：收口状态（exhausted=预算/轮次耗尽、blocked=外部故障）"
+    },
+    "output": {
+      "type": "string",
+      "description": "done：一句话结论（做到了什么 / 卡在哪）"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 20"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

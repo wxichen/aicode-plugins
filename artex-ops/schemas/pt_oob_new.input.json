@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "http",
+        "dns"
+      ],
+      "description": "探测类型：http=HTTP 回连，dns=仅 DNS 解析回连"
+    },
+    "note": {
+      "type": "string",
+      "description": "可选：这条探测点的用途备注（便于回连时辨认）"
+    }
+  },
+  "additionalProperties": false
+}

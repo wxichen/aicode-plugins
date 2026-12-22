@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "可选：探测点 id 或 token；省略则返回全局最近回连"
+    },
+    "since": {
+      "type": "integer",
+      "description": "可选：只返回该毫秒时间戳之后的回连"
+    },
+    "waitMs": {
+      "type": "integer",
+      "description": "可选：等待回连的毫秒数（上限 10000），用于触发后立即确认"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "返回条数，默认 20"
+    }
+  },
+  "additionalProperties": false
+}

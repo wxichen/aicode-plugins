@@ -1,0 +1,66 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "taxonomy",
+        "matrix",
+        "next",
+        "stats",
+        "mark"
+      ],
+      "description": "taxonomy/matrix/next/stats/mark"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "mark：资产 id；matrix：按资产过滤"
+    },
+    "classId": {
+      "type": "string",
+      "description": "mark：单个类型 id（见 action=taxonomy）"
+    },
+    "cat": {
+      "type": "string",
+      "description": "mark：整类批量标记；matrix：按类目过滤"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "untested",
+        "testing",
+        "tested",
+        "na"
+      ],
+      "description": "mark：新状态（na 需 note 说明原因）；matrix：按状态过滤"
+    },
+    "note": {
+      "type": "string",
+      "description": "mark：依据/不适用原因（如「无上传功能」）"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "mark：归属意图 id"
+    },
+    "skipResolved": {
+      "type": "boolean",
+      "description": "mark：整类兜底时只填未定论的格子（不覆盖已单独测过的结论）"
+    },
+    "quiet": {
+      "type": "boolean",
+      "description": "mark：只回标记结果，不回全量覆盖统计（省上下文）"
+    },
+    "worker": {
+      "type": "string",
+      "description": "mark：worker 标识；给了会记一条过程 step"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "next/matrix：返回条数"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

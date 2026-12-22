@@ -1,0 +1,83 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "start",
+        "state",
+        "prove",
+        "report",
+        "workspace",
+        "clean",
+        "stop"
+      ],
+      "description": "start/state/prove/report/workspace/clean/stop"
+    },
+    "goal": {
+      "type": "string",
+      "description": "start：一句话目标（如「拿到 https://demo.test 的管理员权限或证明无法拿到」）"
+    },
+    "scope": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "start：授权范围（域名/IP/CIDR/站点），后续所有意图都应落在其中"
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "start：禁止的操作（如「不碰 /admin 删除接口」「不做 DoS」）"
+    },
+    "goals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "start：可选，把目标拆成多条可独立验收的子目标（必须逐个 prove；省略则用 goal 本身作为唯一目标）"
+    },
+    "title": {
+      "type": "string",
+      "description": "start：可读标题，默认用 goal"
+    },
+    "replace": {
+      "type": "boolean",
+      "description": "start：已有进行中的 mission 时是否重开"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "prove：达成依据（命令/请求 + 回显，或证据文件 sha256/路径）"
+    },
+    "note": {
+      "type": "string",
+      "description": "prove/stop：补充说明"
+    },
+    "force": {
+      "type": "boolean",
+      "description": "prove：承认还有未收口 intent 也收尾"
+    },
+    "reason": {
+      "type": "string",
+      "description": "stop：中止原因"
+    },
+    "includeWork": {
+      "type": "boolean",
+      "description": "clean：清空 work/（默认 true）"
+    },
+    "includeEvidence": {
+      "type": "boolean",
+      "description": "clean：连 evidence/ 一起清（默认 false；清完会同步删除 state 里的证据索引）"
+    },
+    "includeArtifacts": {
+      "type": "boolean",
+      "description": "clean：连 report.md / manifest.json 一起删（默认 false）"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

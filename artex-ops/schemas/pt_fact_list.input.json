@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "q": {
+      "type": "string",
+      "description": "可选：关键字（匹配 label/summary/evidence）"
+    },
+    "host": {
+      "type": "string",
+      "description": "可选：限定主机"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "返回条数，默认 20"
+    }
+  },
+  "additionalProperties": false
+}

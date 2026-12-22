@@ -1,0 +1,54 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "start",
+        "stop",
+        "status",
+        "list",
+        "ingest",
+        "import",
+        "har",
+        "clear"
+      ],
+      "description": "start/stop/status/list/ingest/import/har/clear"
+    },
+    "port": {
+      "type": "integer",
+      "description": "start：端口，默认 18090（0=随机）"
+    },
+    "upstream": {
+      "type": "string",
+      "description": "start：reverse 模式的上游 base URL（如 http://127.0.0.1:18200）；留空=forward 代理模式"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "ingest：抓包请求数组 [{method,url,requestHeaders|headers,requestBody|postData,status,responseHeaders,responseBody}]"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 20"
+    },
+    "saveAuth": {
+      "type": "boolean",
+      "description": "import：把 Cookie/Authorization/x-api-key 存进凭据库，默认 true"
+    },
+    "markCoverage": {
+      "type": "boolean",
+      "description": "import：把 app 的 recon 类目标 tested，默认 true"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

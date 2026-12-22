@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "search",
+        "get",
+        "list"
+      ],
+      "description": "add/search/get/list"
+    },
+    "worker": {
+      "type": "string",
+      "description": "worker 标识（如 w1/w2/chat）；add 时决定归属，search/list 时可过滤"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "可选：所属意图 id；省略时取该 worker 当前 running 的意图"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "claim",
+        "close",
+        "note",
+        "probe",
+        "fact",
+        "asset",
+        "finding",
+        "error",
+        "dead-end",
+        "bypass"
+      ],
+      "description": "add：步骤类型（probe=探测、error=报错、dead-end=死路、bypass=有效绕过）"
+    },
+    "summary": {
+      "type": "string",
+      "description": "add：一句话过程（如「POST /upload 用 .php5 扩展名 → 500，日志报 mime 不匹配」）"
+    },
+    "detail": {
+      "type": "string",
+      "description": "add：可选全文（原始请求/响应片段、报错栈、payload）"
+    },
+    "q": {
+      "type": "string",
+      "description": "search：关键字（必填；匹配 summary+detail）"
+    },
+    "excludeIntent": {
+      "type": "string",
+      "description": "search：排除该意图的过程（通常填自己的意图 id）"
+    },
+    "kinds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "search：只看这些 kind"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "get：step id 列表；省略则返回该意图全部步骤"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "返回条数，默认 20"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

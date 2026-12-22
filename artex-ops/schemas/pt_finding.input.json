@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "state"
+      ],
+      "description": "add/list/state"
+    },
+    "title": {
+      "type": "string",
+      "description": "add：漏洞标题"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "description": "add：严重度"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "add：真实证据（命令/payload + 关键回显）"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "add：关联资产 id（pt_asset 的返回）"
+    },
+    "chainId": {
+      "type": "string",
+      "description": "add：可选，关联攻击链 id"
+    },
+    "cvss": {
+      "type": "number",
+      "description": "add：可选 CVSS 分"
+    },
+    "id": {
+      "type": "string",
+      "description": "state：finding id"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "fixed",
+        "false_positive",
+        "suspected"
+      ],
+      "description": "state：新状态"
+    },
+    "note": {
+      "type": "string",
+      "description": "state：状态变更依据"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 20"
+    },
+    "worker": {
+      "type": "string",
+      "description": "add：可选 worker 标识；给了就会自动记一条过程 step"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "可选：归属意图 id"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

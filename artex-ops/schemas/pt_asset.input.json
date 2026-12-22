@@ -1,0 +1,94 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "mark"
+      ],
+      "description": "add/list/mark"
+    },
+    "assets": {
+      "type": "array",
+      "description": "add：资产列表",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "root_domain",
+              "subdomain",
+              "ip",
+              "service",
+              "app",
+              "endpoint",
+              "credential",
+              "host"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "资产标识（域名/URL/IP:port/路径）"
+          },
+          "host": {
+            "type": "string",
+            "description": "可选：所属主机"
+          },
+          "port": {
+            "type": "integer",
+            "description": "可选：端口"
+          },
+          "url": {
+            "type": "string",
+            "description": "可选：可访问 URL"
+          },
+          "props": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "可选：指纹/参数/标题等结构化属性"
+          }
+        },
+        "required": [
+          "type",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "q": {
+      "type": "string",
+      "description": "list：关键字"
+    },
+    "type": {
+      "type": "string",
+      "description": "list：按类型过滤"
+    },
+    "tested": {
+      "type": "boolean",
+      "description": "list：true=只要已测，false=只要未测"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 40"
+    },
+    "id": {
+      "type": "string",
+      "description": "mark：资产 id"
+    },
+    "worker": {
+      "type": "string",
+      "description": "add/mark：可选 worker 标识；给了就会自动记一条过程 step"
+    },
+    "intentId": {
+      "type": "string",
+      "description": "可选：归属意图 id"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

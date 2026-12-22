@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "factsLimit": {
+      "type": "integer",
+      "description": "事实板返回条数，默认 10"
+    }
+  },
+  "additionalProperties": false
+}

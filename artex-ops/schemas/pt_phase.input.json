@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "status",
+        "set"
+      ],
+      "description": "status/set"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "recon",
+        "sweep",
+        "deepdive",
+        "report"
+      ],
+      "description": "set：目标阶段"
+    },
+    "note": {
+      "type": "string",
+      "description": "set：切换理由（会记进 activity）"
+    },
+    "force": {
+      "type": "boolean",
+      "description": "set：允许非常规迁移"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,67 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "scan",
+        "save",
+        "import"
+      ],
+      "description": "scan=只看结果 / save=写进资产图（默认） / import=导入 HAR"
+    },
+    "url": {
+      "type": "string",
+      "description": "入口 URL（页面地址）"
+    },
+    "js": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "可选：额外要抓的 JS URL（跨域 bundle 时用）"
+    },
+    "maxScripts": {
+      "type": "integer",
+      "description": "最多抓几个同源脚本（含动态 chunk），默认 40"
+    },
+    "depth": {
+      "type": "integer",
+      "description": "动态 chunk 递归层数，默认 2；0=不递归"
+    },
+    "sourcemaps": {
+      "type": "boolean",
+      "description": "是否下载 .map 并解析 sourcesContent，默认 true"
+    },
+    "file": {
+      "type": "string",
+      "description": "import：HAR 文件路径"
+    },
+    "har": {
+      "type": "string",
+      "description": "import：HAR 内容（JSON 字符串）"
+    },
+    "saveAuth": {
+      "type": "boolean",
+      "description": "import：把 HAR 里的 Cookie/Authorization/x-api-key 存进凭据库（默认 true）"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "description": "单请求超时，默认 10000"
+    },
+    "maxBytes": {
+      "type": "integer",
+      "description": "单文件字节上限，默认 1500000"
+    },
+    "markCoverage": {
+      "type": "boolean",
+      "description": "save 时是否把 recon 类目标为 tested，默认 true"
+    },
+    "worker": {
+      "type": "string",
+      "description": "可选：worker 标识；给了会记一条过程 step"
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

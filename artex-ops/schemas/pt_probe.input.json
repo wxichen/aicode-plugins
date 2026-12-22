@@ -1,0 +1,107 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "classes",
+        "run",
+        "list",
+        "retest"
+      ],
+      "description": "classes/run/list/retest"
+    },
+    "classId": {
+      "type": "string",
+      "enum": [
+        "sqli",
+        "xss-reflected",
+        "ssti",
+        "cmdi",
+        "ssrf",
+        "xxe",
+        "path-traversal",
+        "lfi",
+        "open-redirect",
+        "cors-misconfig",
+        "security-headers",
+        "cookie-flags",
+        "verbose-error"
+      ],
+      "description": "探针类别"
+    },
+    "url": {
+      "type": "string",
+      "description": "目标 URL（run 必填）"
+    },
+    "method": {
+      "type": "string",
+      "description": "HTTP 方法，默认 GET"
+    },
+    "param": {
+      "type": "string",
+      "description": "注入的参数名（query 或 body 字段，支持 a.b 路径）；用 marker 时可不传"
+    },
+    "where": {
+      "type": "string",
+      "enum": [
+        "query",
+        "body",
+        "marker"
+      ],
+      "description": "注入位置；不传自动判断（url/body 含 {{INJ}} → marker；body 含该字段 → body；否则 query）"
+    },
+    "marker": {
+      "type": "string",
+      "description": "marker 占位符，默认 {{INJ}}"
+    },
+    "headers": {
+      "type": "object",
+      "description": "请求头（可带 Cookie / Authorization）"
+    },
+    "body": {
+      "type": "object",
+      "description": "请求体（JSON 对象）"
+    },
+    "bodyText": {
+      "type": "string",
+      "description": "请求体原始字符串（表单/XML/JSON 文本，优先于 body）"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "关联资产 id（省略时按 host 自动解析/登记 endpoint 资产）"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "description": "单请求超时，默认 9000（时间型探针需要 > sleep(3)+）"
+    },
+    "oob": {
+      "type": "boolean",
+      "description": "是否创建带外探测点（ssrf/xxe 必需，cmdi 可选；默认 true）"
+    },
+    "waitMs": {
+      "type": "integer",
+      "description": "OOB 回连等待毫秒，默认 900"
+    },
+    "bypass": {
+      "type": "boolean",
+      "description": "WAF 自适应绕过：首轮被拦（40x/429/503 或拦截页）时用编码/注释/大小写变体重发同一 oracle，默认 true"
+    },
+    "waf": {
+      "type": "string",
+      "description": "可选：已知 WAF 名称（cloudflare/akamai/safedog/360waf/modsecurity），用于排序变体"
+    },
+    "id": {
+      "type": "string",
+      "description": "retest：probe 记录 id"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "list：返回条数，默认 10"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

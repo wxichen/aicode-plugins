@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "add",
+        "list",
+        "prove"
+      ],
+      "description": "add/list/prove"
+    },
+    "text": {
+      "type": "string",
+      "description": "add：可判真假的一句话目标"
+    },
+    "id": {
+      "type": "string",
+      "description": "prove：目标 id"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "prove：达成依据（命令/请求 + 回显，或证据文件 sha256/路径）"
+    },
+    "force": {
+      "type": "boolean",
+      "description": "prove：无证据也标记（不推荐，会记在报告里）"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

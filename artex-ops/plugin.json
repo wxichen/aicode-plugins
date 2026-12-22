@@ -1,0 +1,452 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "wxichen.artex-ops",
+  "name": {
+    "default": "ARTEX Ops",
+    "zh-CN": "ARTEX 渗透编排"
+  },
+  "version": "1.0.0",
+  "publisher": "wxichen",
+  "repository": "https://github.com/wxichen/aicode-plugins",
+  "description": {
+    "default": "Conversational penetration-testing orchestration for authorized testing. A state layer plus 31 pt_* tools: mission and phase machine, intent queue, asset graph, attack-chain assertions, evidence-gated findings, 64-class coverage matrix, active probes, auth diffing, bypass variants, OAST callbacks and HAR import. State stays on the phone; outbound requests, OOB listener and recording proxy run in the current execution environment (local container or SSH server via a deployed bridge). Authorized testing, CTF and own assets only.",
+    "zh-CN": "对话式渗透测试编排（仅限授权测试）。由状态层与 31 个 pt_* 工具组成：mission 与阶段机、意图队列与多 worker 交接、资产图、攻击链断言、证据门、64 类漏洞覆盖矩阵、确定性主动探针、多身份认证差分、网关绕过、OAST 回连、HAR 流量导入与业务逻辑不变量。同时支持本地容器与 SSH 远程执行环境：状态留在手机端，出站请求、OOB 监听与录制代理通过部署的桥在当前执行环境运行。仅限已书面授权的渗透测试、CTF、靶场与自有资产使用。"
+  },
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js",
+    "resident": true
+  },
+  "contributes": {
+    "configPage": "dist/pages/config.html",
+    "skills": [
+      {
+        "id": "artex-ops",
+        "file": "skills/artex-ops/SKILL.md"
+      }
+    ],
+    "hooks": [
+      {
+        "id": "boot",
+        "event": "app.started",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "enabled",
+        "event": "plugin.enabled",
+        "handler": "hooks.enabled"
+      }
+    ],
+    "tools": [
+      {
+        "id": "pt_state",
+        "title": {
+          "default": "ARTEX State",
+          "zh-CN": "ARTEX 全球态势"
+        },
+        "description": {
+          "default": "读取本机 ARTEX ops 层的全局态势（唯一入口）：攻击链与其 ready 步骤、事实板、带外探测点与回连数、凭据、防护画像、候选漏洞队列、监听状态。每轮规划或长任务恢复后先调它，不要凭记忆推断链路进度。",
+          "zh-CN": "读取本机 ARTEX ops 层的全局态势（唯一入口）：攻击链与其 ready 步骤、事实板、带外探测点与回连数、凭据、防护画像、候选漏洞队列、监听状态。每轮规划或长任务恢复后先调它，不要凭记忆推断链路进度。"
+        },
+        "inputSchema": "schemas/pt_state.input.json",
+        "handler": "tools.pt_state"
+      },
+      {
+        "id": "pt_next",
+        "title": {
+          "default": "ARTEX Next",
+          "zh-CN": "ARTEX 下一步"
+        },
+        "description": {
+          "default": "本轮该干什么（ARTEX planner 的程序化替代）：读 mission、frontier（intent 队列）、攻击链 ready 步骤、未测资产、待定候选、带外回连，算出一个 decision 和具体下一步动作（带工具名与参数）。每轮开局、每次收口之后都先调它——进度由程序算，不要凭对话或记忆推断。decision=execute 就去做这一条；verify 是去补证据；converge 表示要么 prove 目标、要么补一条全新方向。",
+          "zh-CN": "本轮该干什么（ARTEX planner 的程序化替代）：读 mission、frontier（intent 队列）、攻击链 ready 步骤、未测资产、待定候选、带外回连，算出一个 decision 和具体下一步动作（带工具名与参数）。每轮开局、每次收口之后都先调它——进度由程序算，不要凭对话或记忆推断。decision=execute 就去做这一条；verify 是去补证据；converge 表示要么 prove 目标、要么补一条全新方向。"
+        },
+        "inputSchema": "schemas/pt_next.input.json",
+        "handler": "tools.pt_next"
+      },
+      {
+        "id": "pt_mission",
+        "title": {
+          "default": "ARTEX Mission",
+          "zh-CN": "ARTEX 任务框架"
+        },
+        "description": {
+          "default": "任务框架（ARTEX 的 mission）：action=start 建立目标/范围/约束、action=state 看现状与 intent 统计、action=prove 标记目标达成（必须有真实证据，且有未收口 intent 时会被拒绝）、action=report 生成 Markdown 报告并落盘、action=workspace 看本次 mission 的工作目录（work/ 中间产物 + evidence/ 证据）、action=stop 中止。一个 mission 对应一次完整的对话式渗透，并拥有独立工作目录 <dataDir>/missions/<missionId>/。",
+          "zh-CN": "任务框架（ARTEX 的 mission）：action=start 建立目标/范围/约束、action=state 看现状与 intent 统计、action=prove 标记目标达成（必须有真实证据，且有未收口 intent 时会被拒绝）、action=report 生成 Markdown 报告并落盘、action=workspace 看本次 mission 的工作目录（work/ 中间产物 + evidence/ 证据）、action=stop 中止。一个 mission 对应一次完整的对话式渗透，并拥有独立工作目录 <dataDir>/missions/<missionId>/。"
+        },
+        "inputSchema": "schemas/pt_mission.input.json",
+        "handler": "tools.pt_mission"
+      },
+      {
+        "id": "pt_intent",
+        "title": {
+          "default": "ARTEX Intent",
+          "zh-CN": "ARTEX 意图队列"
+        },
+        "description": {
+          "default": "意图队列（ARTEX 的 frontier，一次一个 worker 一条意图）：action=add 派意图（1..8 条，一句话方向；与在跑/在排队的实质重复会被跳过）、action=claim 原子领取下一条（只做它）、action=done 收口并统计这条意图实际写回了多少 facts/assets/findings（写 0 会被点名）、action=list 查看。串行链请用 pt_chain_plan 记步骤，并行维度才用多条 intent。",
+          "zh-CN": "意图队列（ARTEX 的 frontier，一次一个 worker 一条意图）：action=add 派意图（1..8 条，一句话方向；与在跑/在排队的实质重复会被跳过）、action=claim 原子领取下一条（只做它）、action=done 收口并统计这条意图实际写回了多少 facts/assets/findings（写 0 会被点名）、action=list 查看。串行链请用 pt_chain_plan 记步骤，并行维度才用多条 intent。"
+        },
+        "inputSchema": "schemas/pt_intent.input.json",
+        "handler": "tools.pt_intent"
+      },
+      {
+        "id": "pt_asset",
+        "title": {
+          "default": "ARTEX Asset",
+          "zh-CN": "ARTEX 资产图"
+        },
+        "description": {
+          "default": "资产图（与意图/事实分开的真值库）：action=add 登记资产（按 type+name 去重合并 props）、action=list 检索（可按 q/type/tested 过滤）、action=mark 标记已测。type 取 root_domain/subdomain/ip/service/app/endpoint/credential/host。资产是共享事实，覆盖度（已测/总数）会进 pt_next 的判定。",
+          "zh-CN": "资产图（与意图/事实分开的真值库）：action=add 登记资产（按 type+name 去重合并 props）、action=list 检索（可按 q/type/tested 过滤）、action=mark 标记已测。type 取 root_domain/subdomain/ip/service/app/endpoint/credential/host。资产是共享事实，覆盖度（已测/总数）会进 pt_next 的判定。"
+        },
+        "inputSchema": "schemas/pt_asset.input.json",
+        "handler": "tools.pt_asset"
+      },
+      {
+        "id": "pt_finding",
+        "title": {
+          "default": "ARTEX Finding",
+          "zh-CN": "ARTEX 已确认漏洞"
+        },
+        "description": {
+          "default": "已确认漏洞（与候选队列分开）：action=add 登记（severity=info/low/medium/high/critical，必须给真实证据，只有版本/模板匹配请用 pt_candidate）、action=list 查看、action=state 改处置状态（fixed/false_positive 等）。报告与复测都读这里。",
+          "zh-CN": "已确认漏洞（与候选队列分开）：action=add 登记（severity=info/low/medium/high/critical，必须给真实证据，只有版本/模板匹配请用 pt_candidate）、action=list 查看、action=state 改处置状态（fixed/false_positive 等）。报告与复测都读这里。"
+        },
+        "inputSchema": "schemas/pt_finding.input.json",
+        "handler": "tools.pt_finding"
+      },
+      {
+        "id": "pt_chain_plan",
+        "title": {
+          "default": "ARTEX Chain Plan",
+          "zh-CN": "ARTEX 攻击链规划"
+        },
+        "description": {
+          "default": "建立/重写一条「结构化攻击链」：steps 是有序步骤，每步可带前置 pre 与后置 post 断言。断言语法：fact:<label>、oob:<id>、cred:<host>、defense:<host>、candidate:<id>:confirmed，前缀 ! 表示要求不存在。链一旦建立，只有 pre 全部成立的步骤才是 ready——串行利用链（注入点→取凭据→横向→提权）请逐步推进，不要一次并行前置展开。同名步骤重规划时保留已完成状态。",
+          "zh-CN": "建立/重写一条「结构化攻击链」：steps 是有序步骤，每步可带前置 pre 与后置 post 断言。断言语法：fact:<label>、oob:<id>、cred:<host>、defense:<host>、candidate:<id>:confirmed，前缀 ! 表示要求不存在。链一旦建立，只有 pre 全部成立的步骤才是 ready——串行利用链（注入点→取凭据→横向→提权）请逐步推进，不要一次并行前置展开。同名步骤重规划时保留已完成状态。"
+        },
+        "inputSchema": "schemas/pt_chain_plan.input.json",
+        "handler": "tools.pt_chain_plan"
+      },
+      {
+        "id": "pt_chain_advance",
+        "title": {
+          "default": "ARTEX Chain Advance",
+          "zh-CN": "ARTEX 攻击链推进"
+        },
+        "description": {
+          "default": "推进攻击链的下一步：只对 ready 的步骤（或显式 ord）生效。它会重新校验该步的 post 断言——事实没登记、探测点没有回连、凭据没落库时返回 ok=false 与 missing 列表，并把该步标为 running（不推进）。真的走不通要跳过时显式传 force=true，该步记为 unverified（不伪装成已证实）。",
+          "zh-CN": "推进攻击链的下一步：只对 ready 的步骤（或显式 ord）生效。它会重新校验该步的 post 断言——事实没登记、探测点没有回连、凭据没落库时返回 ok=false 与 missing 列表，并把该步标为 running（不推进）。真的走不通要跳过时显式传 force=true，该步记为 unverified（不伪装成已证实）。"
+        },
+        "inputSchema": "schemas/pt_chain_advance.input.json",
+        "handler": "tools.pt_chain_advance"
+      },
+      {
+        "id": "pt_fact_add",
+        "title": {
+          "default": "ARTEX Fact Add",
+          "zh-CN": "ARTEX 写回事实"
+        },
+        "description": {
+          "default": "把一条真实观察登记进事实板（链断言与后续判断都以此为准）。只写增量、只写看到的：evidence 写「命令/请求 + 最能证明的一两行输出」，confidence 用 observed（直接看到）或 inferred（据现象推断）。同一 label 重复登记会合并为一行。",
+          "zh-CN": "把一条真实观察登记进事实板（链断言与后续判断都以此为准）。只写增量、只写看到的：evidence 写「命令/请求 + 最能证明的一两行输出」，confidence 用 observed（直接看到）或 inferred（据现象推断）。同一 label 重复登记会合并为一行。"
+        },
+        "inputSchema": "schemas/pt_fact_add.input.json",
+        "handler": "tools.pt_fact_add"
+      },
+      {
+        "id": "pt_fact_list",
+        "title": {
+          "default": "ARTEX Fact List",
+          "zh-CN": "ARTEX 事实列表"
+        },
+        "description": {
+          "default": "按关键字/主机检索事实板（最新在前），用于回看已确认的观察，避免重复登记。",
+          "zh-CN": "按关键字/主机检索事实板（最新在前），用于回看已确认的观察，避免重复登记。"
+        },
+        "inputSchema": "schemas/pt_fact_list.input.json",
+        "handler": "tools.pt_fact_list"
+      },
+      {
+        "id": "pt_oob_new",
+        "title": {
+          "default": "ARTEX OOB Probe",
+          "zh-CN": "ARTEX 带外探测点"
+        },
+        "description": {
+          "default": "申请一个带外（OAST）探测点并启动本地监听：返回唯一 token、HTTP 探测 URL 与 DNS 名。盲 SSRF/盲 RCE/XXE/盲 SQLi/JNDI 这类「没回显」的漏洞必须先拿到探测点再发 payload，回连才是 observed 级证据。注意：URL 中的 host 是本机/公网地址，目标必须能回连到它；公网不可达时先在配置里设 oob.publicHost（或端口映射/隧道）。",
+          "zh-CN": "申请一个带外（OAST）探测点并启动本地监听：返回唯一 token、HTTP 探测 URL 与 DNS 名。盲 SSRF/盲 RCE/XXE/盲 SQLi/JNDI 这类「没回显」的漏洞必须先拿到探测点再发 payload，回连才是 observed 级证据。注意：URL 中的 host 是本机/公网地址，目标必须能回连到它；公网不可达时先在配置里设 oob.publicHost（或端口映射/隧道）。"
+        },
+        "inputSchema": "schemas/pt_oob_new.input.json",
+        "handler": "tools.pt_oob_new"
+      },
+      {
+        "id": "pt_oob_poll",
+        "title": {
+          "default": "ARTEX OOB Poll",
+          "zh-CN": "ARTEX 带外回连"
+        },
+        "description": {
+          "default": "拉取带外回连记录（可按探测点 id/token 过滤，可短等）。返回每次回连的协议、路径、来源地址、头部与正文片段——这就是盲漏洞的真实证据，命中后可 pt_fact_add 登记并以 oob:<id> 作为链断言。",
+          "zh-CN": "拉取带外回连记录（可按探测点 id/token 过滤，可短等）。返回每次回连的协议、路径、来源地址、头部与正文片段——这就是盲漏洞的真实证据，命中后可 pt_fact_add 登记并以 oob:<id> 作为链断言。"
+        },
+        "inputSchema": "schemas/pt_oob_poll.input.json",
+        "handler": "tools.pt_oob_poll"
+      },
+      {
+        "id": "pt_oob_payload",
+        "title": {
+          "default": "ARTEX OOB Payload",
+          "zh-CN": "ARTEX 带外 payload"
+        },
+        "description": {
+          "default": "按探测点生成即用 payload（family：ssrf/xxe/rce/sqli/jndi/log4j/smtp/ldap）。返回的每条 payload 已把该探测点的 URL/DNS 名填好，直接放进参数/命令即可。listener 字段说明本机实际能观测什么（http/dns）；ldap/smtp 相关条目只是形态参考，未被监听时不要据此判死。",
+          "zh-CN": "按探测点生成即用 payload（family：ssrf/xxe/rce/sqli/jndi/log4j/smtp/ldap）。返回的每条 payload 已把该探测点的 URL/DNS 名填好，直接放进参数/命令即可。listener 字段说明本机实际能观测什么（http/dns）；ldap/smtp 相关条目只是形态参考，未被监听时不要据此判死。"
+        },
+        "inputSchema": "schemas/pt_oob_payload.input.json",
+        "handler": "tools.pt_oob_payload"
+      },
+      {
+        "id": "pt_cred",
+        "title": {
+          "default": "ARTEX Credentials",
+          "zh-CN": "ARTEX 凭据库"
+        },
+        "description": {
+          "default": "凭据与会话库：action=add 落库（明文写本地文件，回显只给掩码）、action=list 查看、action=show 取明文用于构造命令。拿到口令/cookie/JWT/SSH key/hash 后立刻 add——「取凭据→横向」这条链不能靠上下文记忆维持，压缩或长任务会丢。",
+          "zh-CN": "凭据与会话库：action=add 落库（明文写本地文件，回显只给掩码）、action=list 查看、action=show 取明文用于构造命令。拿到口令/cookie/JWT/SSH key/hash 后立刻 add——「取凭据→横向」这条链不能靠上下文记忆维持，压缩或长任务会丢。"
+        },
+        "inputSchema": "schemas/pt_cred.input.json",
+        "handler": "tools.pt_cred"
+      },
+      {
+        "id": "pt_defense",
+        "title": {
+          "default": "ARTEX Defense",
+          "zh-CN": "ARTEX 防护画像与绕过"
+        },
+        "description": {
+          "default": "防护画像与绕过矩阵：action=note 记录某主机命中的 WAF/拦截特征/已用族/有效绕过；action=list 查看；action=matrix 按族（sql/xss/rce/ssrf/ssti/jndi）生成下一批变体 payload（可传 waf 排序）。被 403/429/验证码拦住时先 note，再 matrix 换变体——不要对同一 payload 反复重试。",
+          "zh-CN": "防护画像与绕过矩阵：action=note 记录某主机命中的 WAF/拦截特征/已用族/有效绕过；action=list 查看；action=matrix 按族（sql/xss/rce/ssrf/ssti/jndi）生成下一批变体 payload（可传 waf 排序）。被 403/429/验证码拦住时先 note，再 matrix 换变体——不要对同一 payload 反复重试。"
+        },
+        "inputSchema": "schemas/pt_defense.input.json",
+        "handler": "tools.pt_defense"
+      },
+      {
+        "id": "pt_candidate",
+        "title": {
+          "default": "ARTEX Candidate",
+          "zh-CN": "ARTEX 候选漏洞"
+        },
+        "description": {
+          "default": "候选漏洞队列：action=add 登记一条待验证线索（模板命中/CVE/模型猜测）、action=list 查看、action=verdict 给结论。硬约束：confirmed 必须给出真实证据（evidence 至少「命令/payload + 关键回显」，或用 oobId 指向已有回连的探测点）——仅凭版本号/CVE/模板匹配不能确认；refuted 要写否定依据。确认后仍应把可复现请求/输出用 pt_evidence_save 固化。",
+          "zh-CN": "候选漏洞队列：action=add 登记一条待验证线索（模板命中/CVE/模型猜测）、action=list 查看、action=verdict 给结论。硬约束：confirmed 必须给出真实证据（evidence 至少「命令/payload + 关键回显」，或用 oobId 指向已有回连的探测点）——仅凭版本号/CVE/模板匹配不能确认；refuted 要写否定依据。确认后仍应把可复现请求/输出用 pt_evidence_save 固化。"
+        },
+        "inputSchema": "schemas/pt_candidate.input.json",
+        "handler": "tools.pt_candidate"
+      },
+      {
+        "id": "pt_evidence_save",
+        "title": {
+          "default": "ARTEX Evidence Save",
+          "zh-CN": "ARTEX 固化证据"
+        },
+        "description": {
+          "default": "把证据原文（请求/响应、命令输出、日志、PoC 脚本）落盘并计算 sha256，返回路径与哈希。漏洞复现、链推进、报告引用都以它为准——正文写进上下文会被压缩剥掉，落盘不会。",
+          "zh-CN": "把证据原文（请求/响应、命令输出、日志、PoC 脚本）落盘并计算 sha256，返回路径与哈希。漏洞复现、链推进、报告引用都以它为准——正文写进上下文会被压缩剥掉，落盘不会。"
+        },
+        "inputSchema": "schemas/pt_evidence_save.input.json",
+        "handler": "tools.pt_evidence_save"
+      },
+      {
+        "id": "pt_trace",
+        "title": {
+          "default": "ARTEX Trace",
+          "zh-CN": "ARTEX 过程库"
+        },
+        "description": {
+          "default": "worker 之间的过程级信息交换（ARTEX 的 activity 库）：action=add 记一条执行过程（试了什么/回了什么，包含死路与 WAF 细节）、action=search 在**其他 worker** 的过程里按关键字检索（自动排除自己那条意图，命中项带 intentId）、action=get 取某条意图的具体步骤全文、action=list 看谁跑过哪些意图。过程 ≠ 事实：事实是结论，过程是别人还能接着挖的原始痕迹。写回时带 worker 参数会自动记一条 step。",
+          "zh-CN": "worker 之间的过程级信息交换（ARTEX 的 activity 库）：action=add 记一条执行过程（试了什么/回了什么，包含死路与 WAF 细节）、action=search 在**其他 worker** 的过程里按关键字检索（自动排除自己那条意图，命中项带 intentId）、action=get 取某条意图的具体步骤全文、action=list 看谁跑过哪些意图。过程 ≠ 事实：事实是结论，过程是别人还能接着挖的原始痕迹。写回时带 worker 参数会自动记一条 step。"
+        },
+        "inputSchema": "schemas/pt_trace.input.json",
+        "handler": "tools.pt_trace"
+      },
+      {
+        "id": "pt_worker",
+        "title": {
+          "default": "ARTEX Worker",
+          "zh-CN": "ARTEX worker"
+        },
+        "description": {
+          "default": "把子 agent 当 worker 用：action=brief 生成一段可直接投给 subagent 的作业说明（身份/范围/claim/写回/过程交换/回报格式）、action=status 看每个 worker 领了哪条意图、走了几步、静默多久、action=reap 把静默超时的 worker 手里的意图放回 frontier（防止僵尸 worker 卡死队列）。",
+          "zh-CN": "把子 agent 当 worker 用：action=brief 生成一段可直接投给 subagent 的作业说明（身份/范围/claim/写回/过程交换/回报格式）、action=status 看每个 worker 领了哪条意图、走了几步、静默多久、action=reap 把静默超时的 worker 手里的意图放回 frontier（防止僵尸 worker 卡死队列）。"
+        },
+        "inputSchema": "schemas/pt_worker.input.json",
+        "handler": "tools.pt_worker"
+      },
+      {
+        "id": "pt_graph",
+        "title": {
+          "default": "ARTEX Graph",
+          "zh-CN": "ARTEX 双图查询"
+        },
+        "description": {
+          "default": "双图查询（ARTEX 的探索图 + 资产图 + 锚点）：action=nodes 看两边节点计数与边/锚点数、action=coverage 看范围内覆盖度（分母=授权范围资产，已测=标记过或锚定过事实/漏洞）、action=edges/anchors 看原始边与锚点、action=around 绕某个 assetId 或 node（如 intent:intent-4 / fact:fact-8）看血缘：谁产出了它、它落在哪台资产、有哪些子资产。",
+          "zh-CN": "双图查询（ARTEX 的探索图 + 资产图 + 锚点）：action=nodes 看两边节点计数与边/锚点数、action=coverage 看范围内覆盖度（分母=授权范围资产，已测=标记过或锚定过事实/漏洞）、action=edges/anchors 看原始边与锚点、action=around 绕某个 assetId 或 node（如 intent:intent-4 / fact:fact-8）看血缘：谁产出了它、它落在哪台资产、有哪些子资产。"
+        },
+        "inputSchema": "schemas/pt_graph.input.json",
+        "handler": "tools.pt_graph"
+      },
+      {
+        "id": "pt_hint",
+        "title": {
+          "default": "ARTEX Hint",
+          "zh-CN": "ARTEX 用户提示"
+        },
+        "description": {
+          "default": "人给的提示（hint）节点：action=add 把用户原话记成 hint（不占 frontier，但会进 pt_next 的 reasons；文本里提到的资产自动挂锚点）、action=list 查看、action=address 手动标为已接手（并连 hint —spawns→ intent）。hint 是\"人指的方向\"，不是意图；派意图时用 pt_intent add hintIds=[…] 关联，它会自动离开 open 集。",
+          "zh-CN": "人给的提示（hint）节点：action=add 把用户原话记成 hint（不占 frontier，但会进 pt_next 的 reasons；文本里提到的资产自动挂锚点）、action=list 查看、action=address 手动标为已接手（并连 hint —spawns→ intent）。hint 是\"人指的方向\"，不是意图；派意图时用 pt_intent add hintIds=[…] 关联，它会自动离开 open 集。"
+        },
+        "inputSchema": "schemas/pt_hint.input.json",
+        "handler": "tools.pt_hint"
+      },
+      {
+        "id": "pt_goal",
+        "title": {
+          "default": "ARTEX Goal",
+          "zh-CN": "ARTEX 子目标"
+        },
+        "description": {
+          "default": "目标分解（ARTEX 的 goals + prove_goal）：action=add 加一个可独立验收的子目标、action=list 查看、action=prove 用真实证据把某个目标标为达成。pt_mission prove 要求所有目标都已达成（除非 force），所以量化验收标准要拆成多条。",
+          "zh-CN": "目标分解（ARTEX 的 goals + prove_goal）：action=add 加一个可独立验收的子目标、action=list 查看、action=prove 用真实证据把某个目标标为达成。pt_mission prove 要求所有目标都已达成（除非 force），所以量化验收标准要拆成多条。"
+        },
+        "inputSchema": "schemas/pt_goal.input.json",
+        "handler": "tools.pt_goal"
+      },
+      {
+        "id": "pt_coverage",
+        "title": {
+          "default": "ARTEX Coverage",
+          "zh-CN": "ARTEX 覆盖矩阵"
+        },
+        "description": {
+          "default": "漏洞测试类型矩阵（按「资产 × 类目」计算，防止只打一类就收工）：action=taxonomy 列出全部类型（含适用资产与一句打法）、action=matrix 看明细（可按 assetId/cat/state 过滤）、action=next 取下一批未覆盖的格子、action=stats 按类目看覆盖率、action=mark 标记某个格子或整类（state=tested|na|testing，na 必须写 note 说明为什么不适用）。有未覆盖格子时 pt_next 不许收敛。",
+          "zh-CN": "漏洞测试类型矩阵（按「资产 × 类目」计算，防止只打一类就收工）：action=taxonomy 列出全部类型（含适用资产与一句打法）、action=matrix 看明细（可按 assetId/cat/state 过滤）、action=next 取下一批未覆盖的格子、action=stats 按类目看覆盖率、action=mark 标记某个格子或整类（state=tested|na|testing，na 必须写 note 说明为什么不适用）。有未覆盖格子时 pt_next 不许收敛。"
+        },
+        "inputSchema": "schemas/pt_coverage.input.json",
+        "handler": "tools.pt_coverage"
+      },
+      {
+        "id": "pt_phase",
+        "title": {
+          "default": "ARTEX Phase",
+          "zh-CN": "ARTEX 阶段机"
+        },
+        "description": {
+          "default": "阶段状态机：recon（挖面）→ sweep（按类目横扫）→ deepdive（串行利用链）→ report（收口）。action=status 看当前阶段与允许的迁移；action=set 切换（非法迁移会被拒，除非 force）。阶段决定 pt_next 推什么、worker brief 的合同是什么——防止\"面还没摸清就开始逐个试 payload\"。",
+          "zh-CN": "阶段状态机：recon（挖面）→ sweep（按类目横扫）→ deepdive（串行利用链）→ report（收口）。action=status 看当前阶段与允许的迁移；action=set 切换（非法迁移会被拒，除非 force）。阶段决定 pt_next 推什么、worker brief 的合同是什么——防止\"面还没摸清就开始逐个试 payload\"。"
+        },
+        "inputSchema": "schemas/pt_phase.input.json",
+        "handler": "tools.pt_phase"
+      },
+      {
+        "id": "pt_probe",
+        "title": {
+          "default": "ARTEX Probe",
+          "zh-CN": "ARTEX 主动探针"
+        },
+        "description": {
+          "default": "主动漏洞探针（确定性 oracle 引擎，会真实发请求）：给端点 + 注入位（param 字段，或 url/body 里的 {{INJ}} 标记）与类别，先发 baseline 再逐条发 payload，用保守判据判定（SQL 报错/布尔对/延时、反射未编码、模板算术、命令延时/带外、SSRF/XXE 回连、文件签名、3xx Location、CORS 任意 Origin 反射、安全头/Cookie/错误栈）。命中即：证据落盘 + 生成 confirmed 候选 + 登记事实 + 覆盖格标 tested；未命中也会把覆盖格标 tested（有资产时）。action=classes 列出可测类别；action=run 执行；action=list 看历史；action=retest id=<probeId> 复测（still/fixed）。",
+          "zh-CN": "主动漏洞探针（确定性 oracle 引擎，会真实发请求）：给端点 + 注入位（param 字段，或 url/body 里的 {{INJ}} 标记）与类别，先发 baseline 再逐条发 payload，用保守判据判定（SQL 报错/布尔对/延时、反射未编码、模板算术、命令延时/带外、SSRF/XXE 回连、文件签名、3xx Location、CORS 任意 Origin 反射、安全头/Cookie/错误栈）。命中即：证据落盘 + 生成 confirmed 候选 + 登记事实 + 覆盖格标 tested；未命中也会把覆盖格标 tested（有资产时）。action=classes 列出可测类别；action=run 执行；action=list 看历史；action=retest id=<probeId> 复测（still/fixed）。"
+        },
+        "inputSchema": "schemas/pt_probe.input.json",
+        "handler": "tools.pt_probe"
+      },
+      {
+        "id": "pt_authz",
+        "title": {
+          "default": "ARTEX Authz",
+          "zh-CN": "ARTEX 认证差分"
+        },
+        "description": {
+          "default": "认证差分矩阵（IDOR/BFLA/租户隔离）：同一请求在多个身份下重放（identities[0]=owner/基线，其余=应被拒绝的身份），比较状态码 + 响应体相似度（数字归一后词集合 Jaccard）。非基线身份也拿到 2xx/3xx 且与 owner 响应相似（≥0.6）→ 证据落盘 + confirmed 候选 + observed 事实 + 覆盖格 tested。身份用 identities=[{name,headers}] 或 credIds=[cred-id]（cookie/token/jwt 自动拼成 Cookie/Authorization 头）。请求可用 url 里的 {{ID}} 标记 + ids=[…]、或 param=参数替换、或单条 url（BFLA 场景）。action=run|list。",
+          "zh-CN": "认证差分矩阵（IDOR/BFLA/租户隔离）：同一请求在多个身份下重放（identities[0]=owner/基线，其余=应被拒绝的身份），比较状态码 + 响应体相似度（数字归一后词集合 Jaccard）。非基线身份也拿到 2xx/3xx 且与 owner 响应相似（≥0.6）→ 证据落盘 + confirmed 候选 + observed 事实 + 覆盖格 tested。身份用 identities=[{name,headers}] 或 credIds=[cred-id]（cookie/token/jwt 自动拼成 Cookie/Authorization 头）。请求可用 url 里的 {{ID}} 标记 + ids=[…]、或 param=参数替换、或单条 url（BFLA 场景）。action=run|list。"
+        },
+        "inputSchema": "schemas/pt_authz.input.json",
+        "handler": "tools.pt_authz"
+      },
+      {
+        "id": "pt_bypass",
+        "title": {
+          "default": "ARTEX Bypass",
+          "zh-CN": "ARTEX 绕过矩阵"
+        },
+        "description": {
+          "default": "网关/响应码绕过（真实发请求）：给定一个被拦截的端点（基线 401/403/405/429…），按组自动发变体——path（尾斜杠 // /./ %2e ;.json 大小写 %2f 反斜杠等下）、header（X-Forwarded-For / X-Real-IP / X-Originating-IP / X-Forwarded-Host / Forwarded / Referer）、override（X-Original-URL / X-Rewrite-URL / X-Original-URI / X-Forwarded-Prefix）、method（换方法 / X-HTTP-Method-Override）。命中 = 拦截码变 2xx/3xx，或同码但响应体差异大（sim<0.4 且更大）→ 证据 + confirmed 候选 + 覆盖格 tested（forced-browsing / auth-bypass / method-tampering）。action=run|list。",
+          "zh-CN": "网关/响应码绕过（真实发请求）：给定一个被拦截的端点（基线 401/403/405/429…），按组自动发变体——path（尾斜杠 // /./ %2e ;.json 大小写 %2f 反斜杠等下）、header（X-Forwarded-For / X-Real-IP / X-Originating-IP / X-Forwarded-Host / Forwarded / Referer）、override（X-Original-URL / X-Rewrite-URL / X-Original-URI / X-Forwarded-Prefix）、method（换方法 / X-HTTP-Method-Override）。命中 = 拦截码变 2xx/3xx，或同码但响应体差异大（sim<0.4 且更大）→ 证据 + confirmed 候选 + 覆盖格 tested（forced-browsing / auth-bypass / method-tampering）。action=run|list。"
+        },
+        "inputSchema": "schemas/pt_bypass.input.json",
+        "handler": "tools.pt_bypass"
+      },
+      {
+        "id": "pt_record",
+        "title": {
+          "default": "ARTEX Record",
+          "zh-CN": "ARTEX 录制流量"
+        },
+        "description": {
+          "default": "录制型流量代理（本机，零依赖）：start 在 127.0.0.1:<port> 起 HTTP 记录代理——forward 代理模式（浏览器/curl 的代理指过来，绝对 URI）或 reverse 模式（start 时给 upstream，把相对请求转给目标）；每条请求/响应记到 <dataDir>/traffic.ndjson；HTTPS 以 CONNECT 隧道记录（无 CA 不解密，TLS 内容用浏览器导出 HAR → pt_recon action=import）。ingest 把抓包请求数组（与浏览器 network_request 结构一致）转成记录；import 把已录流量转成资产（可选把 Cookie/Authorization 存进凭据库）；har 导出 HAR；stop/status/list/clear。",
+          "zh-CN": "录制型流量代理（本机，零依赖）：start 在 127.0.0.1:<port> 起 HTTP 记录代理——forward 代理模式（浏览器/curl 的代理指过来，绝对 URI）或 reverse 模式（start 时给 upstream，把相对请求转给目标）；每条请求/响应记到 <dataDir>/traffic.ndjson；HTTPS 以 CONNECT 隧道记录（无 CA 不解密，TLS 内容用浏览器导出 HAR → pt_recon action=import）。ingest 把抓包请求数组（与浏览器 network_request 结构一致）转成记录；import 把已录流量转成资产（可选把 Cookie/Authorization 存进凭据库）；har 导出 HAR；stop/status/list/clear。"
+        },
+        "inputSchema": "schemas/pt_record.input.json",
+        "handler": "tools.pt_record"
+      },
+      {
+        "id": "pt_recon",
+        "title": {
+          "default": "ARTEX Recon",
+          "zh-CN": "ARTEX 静态资产发现"
+        },
+        "description": {
+          "default": "静态资产发现（唯一会出站请求的工具）：抓页面 + 同源 JS bundle，并递归动态 chunk（import()/chunk 字面量）、解析 sourcemap 的 sourcesContent，挖出被 SPA 藏起来的接口/参数/功能点/线索。action=scan 只看结果；action=save 写进资产图并把 recon 类目标 tested；action=import 读取浏览器导出的 HAR（登录后运行时流量），同样落资产。",
+          "zh-CN": "静态资产发现（唯一会出站请求的工具）：抓页面 + 同源 JS bundle，并递归动态 chunk（import()/chunk 字面量）、解析 sourcemap 的 sourcesContent，挖出被 SPA 藏起来的接口/参数/功能点/线索。action=scan 只看结果；action=save 写进资产图并把 recon 类目标 tested；action=import 读取浏览器导出的 HAR（登录后运行时流量），同样落资产。"
+        },
+        "inputSchema": "schemas/pt_recon.input.json",
+        "handler": "tools.pt_recon"
+      },
+      {
+        "id": "pt_nuclei",
+        "title": {
+          "default": "ARTEX Nuclei",
+          "zh-CN": "ARTEX nuclei 桥接"
+        },
+        "description": {
+          "default": "把 nuclei 的 -json 输出灌进类型矩阵：命中的模板 → 标记对应「资产 × 类型」格子为 tested，并按严重度生成 pt_candidate（不直接生成 finding，确认仍需人工/独立复验）；无法归属类型的模板（如 CVE-xxxx）只生成 candidate，不动矩阵。也支持 dryRun 只看映射结果。",
+          "zh-CN": "把 nuclei 的 -json 输出灌进类型矩阵：命中的模板 → 标记对应「资产 × 类型」格子为 tested，并按严重度生成 pt_candidate（不直接生成 finding，确认仍需人工/独立复验）；无法归属类型的模板（如 CVE-xxxx）只生成 candidate，不动矩阵。也支持 dryRun 只看映射结果。"
+        },
+        "inputSchema": "schemas/pt_nuclei.input.json",
+        "handler": "tools.pt_nuclei"
+      },
+      {
+        "id": "pt_biz",
+        "title": {
+          "default": "ARTEX Biz",
+          "zh-CN": "ARTEX 业务逻辑"
+        },
+        "description": {
+          "default": "业务逻辑层：把\"要懂业务才能想到的洞\"变成可证伪的不变量清单。action=playbook 取行业规则清单（电商/SaaS/金融/社区，每条=不变量+验证配方+判定信号）；action=model 记业务模型（角色/实体/规则备注）；action=invariant 增/列不变量（带 classId 会自动关联矩阵格子）；action=test 记录结论（holds/violated/inconclusive，violated 必须给证据）；action=mutate 把一条真实请求变异成金额/数量/币种/重复参数/换方法/并发重放等变体。",
+          "zh-CN": "业务逻辑层：把\"要懂业务才能想到的洞\"变成可证伪的不变量清单。action=playbook 取行业规则清单（电商/SaaS/金融/社区，每条=不变量+验证配方+判定信号）；action=model 记业务模型（角色/实体/规则备注）；action=invariant 增/列不变量（带 classId 会自动关联矩阵格子）；action=test 记录结论（holds/violated/inconclusive，violated 必须给证据）；action=mutate 把一条真实请求变异成金额/数量/币种/重复参数/换方法/并发重放等变体。"
+        },
+        "inputSchema": "schemas/pt_biz.input.json",
+        "handler": "tools.pt_biz"
+      }
+    ]
+  }
+}

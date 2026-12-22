@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "nodes",
+        "coverage",
+        "edges",
+        "anchors",
+        "around"
+      ],
+      "description": "nodes/coverage/edges/anchors/around"
+    },
+    "assetId": {
+      "type": "string",
+      "description": "around：资产 id（pt_asset 的返回）"
+    },
+    "node": {
+      "type": "string",
+      "description": "around：节点引用，形如 intent:intent-4 / fact:fact-8 / finding:finding-16"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "返回条数，默认 50"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}
