@@ -70,6 +70,14 @@ export const DEFAULT_ALLOW_LIST: AllowList = {
   qqUsers: []
 };
 
+export const DEFAULT_QQ_GROUPS: QQGroupConfig = {
+  enabled: false,
+  groupIds: []
+};
+
+/** 群 openid 的单条上限与群数上限，防止误把枚举贴进来。 */
+const MAX_GROUPS = 200;
+
 export interface BridgeConfig {
   /**
    * 每个通道自己的回复方式。
@@ -95,6 +103,23 @@ export interface BridgeConfig {
   accounts: ChannelAccount[];
   /** 来源白名单（仅 QQ 使用）。 */
   allowList: AllowList;
+  /**
+   * QQ 群聊。默认关闭：机器人被拉进群不等于愿意让那个群驱动这台设备，
+   * 必须由主人在配置页里逐个放行群 openid。
+   */
+  qqGroups: QQGroupConfig;
+}
+
+/**
+ * 群聊白名单。
+ *
+ * 只按群放行，不按人：群里任何一个成员 @ 机器人都能触发，
+ * 与私聊白名单是两个维度：私聊认人，群聊认群。
+ */
+export interface QQGroupConfig {
+  enabled: boolean;
+  /** 允许 @ 机器人 的群 openid。 */
+  groupIds: string[];
 }
 
 /** QQ 开放平台个人账号最多建 5 个机器人，微信侧同样按这个上限收着。 */
@@ -110,7 +135,8 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   // 官方机器人被动回复有条数上限，默认不额外占用一条
   typingHint: false,
   accounts: [],
-  allowList: { ...DEFAULT_ALLOW_LIST }
+  allowList: { ...DEFAULT_ALLOW_LIST },
+  qqGroups: { ...DEFAULT_QQ_GROUPS }
 };
 
 /**
@@ -252,6 +278,7 @@ function mergeConfig(partial: Partial<BridgeConfig> | undefined): BridgeConfig {
     replyMode: normalizeReplyMode(partial?.replyMode),
     streamMinChars: clampNumber(partial?.streamMinChars, 200, 50, 2000),
     allowList: normalizeAllowList(partial?.allowList),
+    qqGroups: normalizeQqGroups(partial?.qqGroups),
     accounts
   };
 }
@@ -310,6 +337,29 @@ export function normalizeAllowList(raw: unknown): AllowList {
     allowAll: source.allowAll === true,
     qqUsers: normalizeIdList(source.qqUsers)
   };
+}
+
+/** 群白名单：关掉就一律不认，免得残留列表在重新开启时一起生效。 */
+export function normalizeQqGroups(raw: unknown): QQGroupConfig {
+  const source = (raw ?? {}) as Partial<QQGroupConfig>;
+  const groupIds = normalizeIdList(source.groupIds)
+    .filter((id) => id.length <= 128)
+    .slice(0, MAX_GROUPS);
+  return {
+    enabled: source.enabled === true,
+    groupIds
+  };
+}
+
+/**
+ * 判断一个群是否允许驱动 AiCode。
+ * 与私聊白名单无关：群是新的入口，默认谁都不放行。
+ */
+export function isGroupAllowed(list: QQGroupConfig, groupId: string): boolean {
+  if (!list.enabled) return false;
+  const id = groupId.trim();
+  if (!id) return false;
+  return list.groupIds.includes(id);
 }
 
 /**
@@ -382,10 +432,21 @@ export function makePeerId(kind: ChannelKind, accountId: string, userId: string)
   return kind === 'qq' ? `qq:${accountId}:c2c:${userId}` : `wx:${accountId}:${userId}`;
 }
 
+/**
+ * 群的对端 id。
+ * 群单独一段 `group:<群openid>`，与同一账号下的私聊天然隔开：
+ * 同一个人先在私聊里绑了一个会话，再在群里 @ 机器人，不能串到上一个会话。
+ */
+export function makeGroupPeerId(accountId: string, groupId: string): string {
+  return `qq:${accountId}:group:${groupId}`;
+}
+
 export interface ParsedPeerId {
   kind: ChannelKind;
   accountId: string;
   userId: string;
+  /** 群聊时为群 openid；私聊为空。 */
+  groupId?: string;
 }
 
 /** 解析对端 id；单账号时期写下的旧格式也能认出来。 */
@@ -402,6 +463,11 @@ export function parsePeerId(peerId: string): ParsedPeerId | undefined {
     if (cut < 0) return undefined;
     const accountId = rest.slice(0, cut);
     const tail = rest.slice(cut + 1);
+    if (tail.startsWith('group:')) {
+      const groupId = tail.slice('group:'.length);
+      // 群没有单一「对端」，userId 用群本身占位，绑定与审批都按群走
+      return { kind: 'qq', accountId, userId: groupId, groupId };
+    }
     if (!tail.startsWith('c2c:')) return undefined;
     return { kind: 'qq', accountId, userId: tail.slice('c2c:'.length) };
   }

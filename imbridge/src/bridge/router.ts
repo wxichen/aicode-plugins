@@ -65,6 +65,8 @@ export const HELP = [
   '/mode → 查看或切换回复模式（complete / stream）',
   '/help → 显示本说明（也认 /帮助）',
   '',
+  '在 QQ 群里：@机器人 发送内容即可问答，每个群一个独立会话；群是否可用由主人在配置页放行。',
+  '',
   '以下为 AiCode 内置指令，会转给当前会话执行：',
   '/plan / /build → 切换执行模式（只出方案 / 直接动手）',
   '/send <路径> → 把工作区里的文件发回聊天',
@@ -183,7 +185,8 @@ async function ensureBinding(ctx: InboundContext): Promise<PeerBinding> {
  * 一个通道有多个机器人时，光有通道前缀不够，会把两个号的会话混在一起。
  */
 function bindingTitle(peerId: string, account: ChannelAccount | undefined): string {
-  const kind = peerId.startsWith('wx:') ? '微信' : 'QQ';
+  const isGroup = peerId.includes(':group:');
+  const kind = peerId.startsWith('wx:') ? '微信' : isGroup ? 'QQ 群' : 'QQ';
   const prefix = account && account.label ? `${account.label} · ${kind}` : kind;
   return `${prefix} · ${peerId.slice(-6)}`;
 }

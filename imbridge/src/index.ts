@@ -30,6 +30,8 @@ import {
   normalizeIdList,
   mergeReplyMode,
   isSourceAllowed,
+  isGroupAllowed,
+  makeGroupPeerId,
   accountsOfKind,
   makePeerId,
   parsePeerId,
@@ -40,6 +42,12 @@ import {
   type ChannelKind,
   type ReplyMode
 } from './store.js';
+
+// 宿主当前版本的二进制 IPC 通道未绑定 host.* 请求处理器：SDK 一旦经该通道发 hostCall
+// 就会收到 BINARY_UNSUPPORTED。清掉通道变量后 SDK 改走 NDJSON（宿主完整支持）。
+delete process.env.AICODE_IPC_SOCKET;
+delete process.env.AICODE_IPC_TOKEN;
+
 
 // ---------------------------------------------------------------------------
 // 运行态
@@ -55,11 +63,21 @@ interface AccountRuntime {
   lastMessageAt: number;
   /** 最近一次收到消息的对端 id，用于让用户在配置页找到自己的 id。 */
   lastSenderId: string;
+  /** 最近一次收到消息的群 openid；配置页用它填群白名单。 */
+  lastGroupId: string;
   connectedAt: number;
 }
 
 function emptyRuntime(): AccountRuntime {
-  return { channel: null, status: 'idle', error: '', lastMessageAt: 0, lastSenderId: '', connectedAt: 0 };
+  return {
+    channel: null,
+    status: 'idle',
+    error: '',
+    lastMessageAt: 0,
+    lastSenderId: '',
+    lastGroupId: '',
+    connectedAt: 0
+  };
 }
 
 const runtimes = new Map<string, AccountRuntime>();
@@ -136,16 +154,29 @@ async function handleInboundMessage(
 
   runtime.lastMessageAt = Date.now();
   runtime.lastSenderId = message.userId;
+  if (message.kind === 'group') runtime.lastGroupId = message.groupId ?? '';
 
-  // 白名单默认是空的，必须先让用户把自己的 id 填进去。
-  // 不回复任何内容：机器人还没公开时，回一句话就等于告诉陌生人「这里活着」。
-  // 微信不设白名单：一个 bot 只有扫码人自己能聊，别人加不上。
-  if (!isSourceAllowed(account.kind, message.userId, config.allowList)) {
+  // 群聊：按群放行，不按人。群里任何一个成员 @ 机器人 都能触发，
+  // 所以白名单的粒度是群；群里是谁发的不影响是否需要响应。
+  if (message.kind === 'group') {
+    const groupId = message.groupId ?? '';
+    if (!isGroupAllowed(config.qqGroups, groupId)) {
+      // 不回复：向未授权的群回话等于告诉群里「这里有条鱼」
+      await log(`${account.label} 拒绝未授权的群 ${groupId.slice(0, 16)}…`, 'warn');
+      return;
+    }
+  } else if (!isSourceAllowed(account.kind, message.userId, config.allowList)) {
+    // 白名单默认是空的，必须先让用户把自己的 id 填进去。
+    // 不回复任何内容：机器人还没公开时，回一句话就等于告诉陌生人「这里活着」。
+    // 微信不设白名单：一个 bot 只有扫码人自己能聊，别人加不上。
     await log(`${account.label} 拒绝未授权来源 ${message.userId.slice(0, 24)}`, 'warn');
     return;
   }
 
-  const peerId = makePeerId(account.kind, account.id, message.userId);
+  const isGroup = message.kind === 'group';
+  const peerId = isGroup
+    ? makeGroupPeerId(account.id, message.groupId ?? '')
+    : makePeerId(account.kind, account.id, message.userId);
 
   // 纯转发：不对消息做意图判断，也不调任何模型，直接交给会话
   if (config.typingHint) {
@@ -264,7 +295,8 @@ async function replyTo(
   }
 
   const qq = message as QQInbound;
-  if (qq.kind !== 'c2c') return;
+  // 群聊也走同一份额度计数：额度按 msg_id 算，每个群消息各自一份，
+  // 不会和私聊抢额度。以前这里直接 return，导致群消息永远收不到回复。
   await sendWithinQuota(account, qq, plain, isFinal);
 }
 
@@ -564,13 +596,20 @@ async function cancelQqBind(accountId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /** 向指定账号的指定用户发一条纯文本。 */
-async function sendTextTo(account: ChannelAccount, userId: string, text: string): Promise<void> {
+async function sendTextTo(
+  account: ChannelAccount,
+  userId: string,
+  text: string,
+  groupId = ''
+): Promise<void> {
   const ch = runtimeOf(account.id).channel;
   if (!ch) throw new Error(`${account.label} 通道未连接`);
   const plain = toPlainText(text);
   if (!plain) return;
   if (account.kind === 'weixin') {
     await (ch as WeixinChannel).sendText(userId, plain);
+  } else if (groupId) {
+    await (ch as QQBotChannel).sendGroup(groupId, plain);
   } else {
     await (ch as QQBotChannel).sendC2C(userId, plain);
   }
@@ -632,7 +671,7 @@ definePlugin({
         autoAllowTools: config.autoAllowTools,
         onRequest: async (approval: PendingApproval, total: number) => {
           const text = formatApprovalMessage(approval.toolName, approval.summary, total);
-          await sendTextTo(peer.account, peer.userId, text);
+          await sendTextTo(peer.account, peer.userId, text, peer.groupId);
         }
       });
     },
@@ -663,6 +702,7 @@ definePlugin({
               error: runtime.error,
               lastMessageAt: runtime.lastMessageAt,
               lastSenderId: runtime.lastSenderId,
+              lastGroupId: runtime.lastGroupId,
               hasSecret: account.kind === 'qq' ? Boolean(await loadAccountSecret(account.id)) : false,
               hasCredential:
                 account.kind === 'weixin' ? Boolean(await loadAccountCredential(account.id)) : false,
@@ -877,6 +917,8 @@ definePlugin({
       typingHint?: boolean;
       allowAll?: boolean;
       qqUsers?: unknown;
+      qqGroupsEnabled?: boolean;
+      qqGroupIds?: unknown;
     }) => {
       const patch: Partial<BridgeConfig> = {};
       if (args.replyMode !== undefined) {
@@ -902,6 +944,18 @@ definePlugin({
         patch.allowList = {
           allowAll: typeof args.allowAll === 'boolean' ? args.allowAll : current.allowList.allowAll,
           qqUsers: args.qqUsers !== undefined ? normalizeIdList(args.qqUsers) : current.allowList.qqUsers
+        };
+      }
+
+      if (args.qqGroupsEnabled !== undefined || args.qqGroupIds !== undefined) {
+        const current = await loadConfig();
+        patch.qqGroups = {
+          enabled:
+            typeof args.qqGroupsEnabled === 'boolean' ? args.qqGroupsEnabled : current.qqGroups.enabled,
+          groupIds:
+            args.qqGroupIds !== undefined
+              ? normalizeIdList(args.qqGroupIds).filter((id) => id.length <= 128).slice(0, 200)
+              : current.qqGroups.groupIds
         };
       }
 
@@ -937,6 +991,7 @@ definePlugin({
           };
         }),
         allowList: config.allowList,
+        qqGroups: config.qqGroups,
         pendingApprovals: pendingApprovalCount()
       };
     },
@@ -950,14 +1005,16 @@ definePlugin({
 
       let account: ChannelAccount | undefined;
       let userId = '';
+      let groupId = '';
 
       if (raw) {
         const parsed = parsePeerId(raw);
-        if (!parsed) throw new Error('peerId 格式不对，应形如 qq:<账号id>:c2c:<openid> 或 wx:<账号id>:<id>');
+        if (!parsed) throw new Error('peerId 格式不对，应形如 qq:<账号id>:c2c:<openid>、qq:<账号id>:group:<群openid> 或 wx:<账号id>:<id>');
         account = parsed.accountId
           ? config.accounts.find((item) => item.id === parsed.accountId)
           : accountsOfKind(config, parsed.kind)[0];
         userId = parsed.userId;
+        groupId = parsed.groupId ?? '';
       } else {
         const active = await resolveActiveAccount();
         account = active?.account;
@@ -969,8 +1026,11 @@ definePlugin({
         throw new Error(`「${account.label}」尚未连接`);
       }
 
-      await sendTextTo(account, userId, text);
-      return { ok: true, peerId: makePeerId(account.kind, account.id, userId) };
+      await sendTextTo(account, userId, text, groupId);
+      return {
+        ok: true,
+        peerId: groupId ? makeGroupPeerId(account.id, groupId) : makePeerId(account.kind, account.id, userId)
+      };
     }
   }
 });
@@ -986,7 +1046,7 @@ function flowSnapshot(flow: QrFlow): QrFlow {
  */
 async function resolvePeerBySession(
   sessionId: string
-): Promise<{ account: ChannelAccount; userId: string } | undefined> {
+): Promise<{ account: ChannelAccount; userId: string; groupId: string } | undefined> {
   if (!sessionId) return undefined;
   const config = await loadConfig();
 
@@ -999,7 +1059,7 @@ async function resolvePeerBySession(
     const parsed = parsePeerId(binding.peerId);
     if (!parsed?.accountId) continue;
     const account = config.accounts.find((item) => item.id === parsed.accountId);
-    if (account) return { account, userId: parsed.userId };
+    if (account) return { account, userId: parsed.userId, groupId: parsed.groupId ?? '' };
   }
 
   return undefined;
@@ -1031,7 +1091,11 @@ async function sendFileToPeer(
       await (ch as WeixinChannel).sendMedia(message.userId, media);
     } else {
       const qq = message as QQInbound;
-      await (ch as QQBotChannel).sendC2CMedia(message.userId, media, qq.messageId);
+      if (qq.kind === 'group') {
+        await (ch as QQBotChannel).sendGroupMedia(qq.groupId ?? '', media, qq.messageId);
+      } else {
+        await (ch as QQBotChannel).sendC2CMedia(message.userId, media, qq.messageId);
+      }
     }
     await log(`已发送文件 ${file.name}（${Math.round(file.size / 1024)} KB）`, 'info');
     return { ok: true };

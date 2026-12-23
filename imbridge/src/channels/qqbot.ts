@@ -72,6 +72,14 @@ function parseAttachments(raw: unknown): QQAttachment[] {
   return list;
 }
 
+/**
+ * 剥掉群消息正文里的 @ 标记。
+ * 平台会把 @机器人 写成 `<@!openid>` 这种形式，留着会变成交给会话的噪声。
+ */
+function stripAtMentions(text: string): string {
+  return text.replace(/<@!?[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export interface QQInbound {
   /** 会话类型：c2c 单聊、group 群聊。 */
   kind: 'c2c' | 'group';
@@ -264,6 +272,62 @@ export class QQBotChannel {
   }
 
   /**
+   * 往群里发图片/文件。
+   * 群的上传端点是 `/v2/groups/<群>/files`，与单聊的 `/v2/users/<openid>/files` 不互通，
+   * 拿单聊上传的 file_info 发群消息会被平台拒掉。
+   */
+  async sendGroupMedia(
+    groupOpenid: string,
+    file: { name: string; base64: string; kind: 'image' | 'file' },
+    msgId?: string
+  ): Promise<void> {
+    const token = await this.ensureToken();
+
+    const uploadResponse = await fetch(`${API_BASE}/v2/groups/${encodeURIComponent(groupOpenid)}/files`, {
+      method: 'POST',
+      headers: { Authorization: `QQBot ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file_type: file.kind === 'image' ? 1 : 4,
+        file_name: file.name,
+        file_data: file.base64,
+        srv_send_msg: false
+      })
+    });
+
+    const uploadText = await uploadResponse.text();
+    if (!uploadResponse.ok) {
+      throw new QQBotApiError(
+        uploadResponse.status,
+        `群文件上传失败 HTTP ${uploadResponse.status}: ${uploadText.slice(0, 200)}`
+      );
+    }
+
+    const uploaded = parseJson<{ file_info?: string; code?: number; message?: string }>(uploadText);
+    if (!uploaded.file_info) {
+      throw new QQBotApiError(uploaded.code ?? -1, uploaded.message ?? '上传响应缺少 file_info');
+    }
+
+    const body: Record<string, unknown> = {
+      msg_type: 7,
+      media: { file_info: uploaded.file_info }
+    };
+    if (msgId) {
+      body.msg_id = msgId;
+      body.msg_seq = this.nextSeq(msgId);
+    }
+
+    const response = await fetch(`${API_BASE}/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `QQBot ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new QQBotApiError(response.status, `群文件发送失败 HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+  }
+
+  /**
    * 同一个 msg_id 的被动回复要递增 msg_seq，重复用相同值会被平台去重（40054005）。
    * 按 msgId 记录已用序号，新一轮对话自然重置。
    */
@@ -438,7 +502,6 @@ export class QQBotChannel {
 
     let inbound: QQInbound | undefined;
 
-    // 只接私聊；群聊事件直接忽略，不进入后续流程
     if (type === 'C2C_MESSAGE_CREATE') {
       const author = data.author as { user_openid?: string; id?: string } | undefined;
       const userId = author?.user_openid ?? author?.id ?? '';
@@ -449,6 +512,26 @@ export class QQBotChannel {
         inbound = {
           kind: 'c2c',
           userId,
+          text,
+          messageId: data.id != null ? String(data.id) : undefined,
+          attachments: attachments.length > 0 ? attachments : undefined
+        };
+      }
+    }
+
+    // 群聊只有被 @ 到机器人才会收到事件；正文里带着 <@!bot> 标记，要先剥掉
+    if (type === 'GROUP_AT_MESSAGE_CREATE') {
+      const groupId = String(data.group_openid ?? '').trim();
+      const author = data.author as { member_openid?: string; user_openid?: string; id?: string } | undefined;
+      const userId = (author?.member_openid ?? author?.user_openid ?? author?.id ?? '').trim();
+      const text = stripAtMentions(String(data.content ?? ''));
+      const attachments = parseAttachments(data.attachments);
+      // 白名单判定交给上层：这里只负责把事件翻译成统一结构
+      if (groupId && userId) {
+        inbound = {
+          kind: 'group',
+          userId,
+          groupId,
           text,
           messageId: data.id != null ? String(data.id) : undefined,
           attachments: attachments.length > 0 ? attachments : undefined

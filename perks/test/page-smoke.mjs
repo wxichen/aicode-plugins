@@ -144,29 +144,17 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 globalThis.addEventListener = () => {};
 globalThis.removeEventListener = () => {};
 
-// 宿主资源路径可在别的环境通过 PERKS_HOST_UI_DIR 指定；找不到时跳过本测试。
-const HOST_UI_DIR = process.env.PERKS_HOST_UI_DIR || '/tmp/AiCode-src/app/src/main/assets/plugin-ui';
-const vuePath = path.join(HOST_UI_DIR, 'vue.global.prod.js');
-const uiPath = path.join(HOST_UI_DIR, 'aicode-ui-vue.js');
-if (!existsSync(vuePath) || !existsSync(uiPath)) {
-  console.log('跳过页面冒烟测试：未找到宿主插件 UI 资源（PERKS_HOST_UI_DIR=' + HOST_UI_DIR + '）');
-  process.exit(0);
+const pageDir = path.join('dist', 'pages');
+const assets = path.join(pageDir, 'assets');
+const html = readFileSync(path.join(pageDir, 'perks.html'), 'utf8');
+const entryMatch = html.match(/<script[^>]*type="module"[^>]*src="\.\/assets\/([^"]+\.js)"/);
+const pageChunk = entryMatch ? entryMatch[1]
+  : readdirSync(assets).find((f) => f.startsWith('perks-') && f.endsWith('.js'));
+if (!pageChunk || !existsSync(path.join(assets, pageChunk))) {
+  console.error('未找到页面入口 chunk：' + String(pageChunk));
+  process.exit(1);
 }
-
-// 宿主 Vue global build 以 IIFE 挂到 window.Vue；用经典脚本执行，避免 ESM 包装丢失全局赋值。
-const vueCode = readFileSync(vuePath, 'utf8');
-vm.runInThisContext(vueCode, { filename: 'vue.global.prod.js' });
-console.log('Vue loaded:', typeof globalThis.Vue);
-
-// 宿主组件库（aicode-* 组件）是 IIFE，读 window.Vue 后挂 window.AicodeUI。
-const uiCode = readFileSync(uiPath, 'utf8');
-vm.runInThisContext(uiCode, { filename: 'aicode-ui-vue.js' });
-console.log('AicodeUI loaded:', typeof globalThis.AicodeUI);
-
-const assets = path.join('dist', 'pages', 'assets');
-const files = readdirSync(assets);
-const pageChunk = files.find((f) => f.startsWith('perks-') && f.endsWith('.js'));
-const helperChunk = files.find((f) => f.startsWith('_plugin-vue_export-helper'));
+console.log('page chunk:', pageChunk);
 
 const calls = [];
 const storage = new Map();
@@ -202,9 +190,19 @@ globalThis.aicode = {
   }
 };
 
+// 固定测试时钟：内置清单会随真实日期过期，页面按 Date.now() 分组；锁在清单更新当天保证断言稳定。
+const FIXED_NOW = Date.parse('2026-12-21T18:00:00+08:00');
+class FixedDate extends Date {
+  constructor(...args) {
+    if (args.length === 0) super(FIXED_NOW);
+    else super(...args);
+  }
+  static now() { return FIXED_NOW; }
+}
+
 // vm 模块在独立 context 里运行，全局对象要显式挂到该 context 上（globalThis 上的赋值不会自动继承）。
 const sandbox = {
-  console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, Promise, Date, Math, JSON,
+  console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, Promise, Date: FixedDate, Math, JSON,
   Object, Array, String, Number, Boolean, Symbol, Map, Set, WeakMap, WeakSet, Error, TypeError, RangeError,
   RegExp, Function, Proxy, Reflect, Uint8Array, Int32Array, Float64Array, ArrayBuffer, DataView,
   encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
@@ -213,8 +211,13 @@ const sandbox = {
   HTMLElement: El, SVGElement: El, Node: El, Text: El, Comment: El, Element: El,
   Event: globalThis.Event, CustomEvent: globalThis.Event, MouseEvent: globalThis.Event, KeyboardEvent: globalThis.Event,
   requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame,
-  Vue: globalThis.Vue,
-  AicodeUI: globalThis.AicodeUI,
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  innerWidth: 1024,
+  innerHeight: 768,
+  scrollY: 0,
+  scrollTo: () => {},
   aicode: globalThis.aicode,
   console,
   navigator: { userAgent: 'node' },
@@ -391,3 +394,5 @@ try {
   console.error('page exec failed:', error.stack || error.message);
   process.exitCode = 1;
 }
+// 页面挂载了 60s 定时器（setInterval），不显式退出会让 Node 一直等下去。
+process.exit(process.exitCode || 0);

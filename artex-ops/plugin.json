@@ -6,7 +6,7 @@
     "default": "ARTEX Ops",
     "zh-CN": "ARTEX 渗透编排"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {

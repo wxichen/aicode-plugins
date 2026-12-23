@@ -296,6 +296,54 @@
       </div>
 
       <div class="group">
+        <button class="group-row" @click="toggle('groups')">
+          <span class="group-main">
+            <span class="group-title">QQ 群聊</span>
+            <span class="group-value">
+              {{ config.qqGroups.enabled ? `${config.qqGroups.groupIds.length} 个群` : '已关闭' }}
+            </span>
+          </span>
+          <span class="chev" :class="{ open: open.groups }">›</span>
+        </button>
+
+        <div v-if="open.groups" class="group-body">
+          <p class="muted-line">
+            默认关闭。开启后，只有名单里的群里 @机器人 才会进会话；群里每个群各自一个会话，
+            与私聊、群与群之间上下文互不相干。
+          </p>
+
+          <div class="row-toggle">
+            <span>
+              启用群聊
+              <em>关闭时，所有群消息一律不响应</em>
+            </span>
+            <aicode-switch
+              v-model="config.qqGroups.enabled"
+              @update:model-value="saveGroups"
+            />
+          </div>
+
+          <aicode-field label="允许的群 openid">
+            <aicode-textarea v-model="qqGroupIds" placeholder="逗号或换行分隔，一行一个" />
+          </aicode-field>
+
+          <div v-if="recentGroups.length > 0" class="muted-line">
+            最近收到过消息的群（点一下加进名单）：
+            <button
+              v-for="item in recentGroups"
+              :key="item.groupId"
+              class="linkish"
+              @click="useRecentGroup(item.groupId)"
+            >{{ item.label }}</button>
+          </div>
+
+          <div class="actions">
+            <aicode-button compact :disabled="busy" @click="saveGroups">保存群聊设置</aicode-button>
+          </div>
+        </div>
+      </div>
+
+      <div class="group">
         <button class="group-row" @click="toggle('tools')">
           <span class="group-main">
             <span class="group-title">自动放行的工具</span>
@@ -368,6 +416,12 @@ interface AllowList {
   qqUsers: string[];
 }
 
+/** QQ 群聊白名单：只按群放行，不按人。 */
+interface QQGroupConfig {
+  enabled: boolean;
+  groupIds: string[];
+}
+
 interface AccountView {
   id: string;
   kind: 'qq' | 'weixin';
@@ -385,6 +439,8 @@ interface AccountView {
   error: string;
   lastMessageAt: number;
   lastSenderId: string;
+  /** 最近一次收到消息的群 openid，用来填群白名单。 */
+  lastGroupId: string;
   hasSecret: boolean;
   hasCredential: boolean;
   weixinLogin: QrFlow;
@@ -396,11 +452,13 @@ interface BridgeStatus {
   error: string;
   accounts: AccountView[];
   allowList: AllowList;
+  qqGroups: QQGroupConfig;
   pendingApprovals: number;
 }
 
 interface BridgeConfig {
   allowList: AllowList;
+  qqGroups: QQGroupConfig;
   replyMode: { qq: ReplyMode; weixin: ReplyMode };
   streamMinChars: number;
   autoAllowTools: string[];
@@ -423,12 +481,14 @@ const status = reactive<BridgeStatus>({
   error: '',
   accounts: [],
   allowList: { allowAll: false, qqUsers: [] },
+  qqGroups: { enabled: false, groupIds: [] },
   pendingApprovals: 0
 });
 
 // 初值跟随后端默认，避免接口失败时把旧默认值显示成当前设置
 const config = reactive<BridgeConfig>({
   allowList: { allowAll: false, qqUsers: [] },
+  qqGroups: { enabled: false, groupIds: [] },
   // 与后端默认保持一致：QQ 受 4 条额度限制走整段，微信不限条数走增量
   replyMode: { qq: 'complete', weixin: 'stream' },
   streamMinChars: 200,
@@ -501,7 +561,20 @@ const overviewText = computed(() => {
 
 const qqUserCount = computed(() => config.allowList.qqUsers.length);
 
+/** 各 QQ 账号最近收到的群，供配置页一键加进白名单。 */
+const recentGroups = computed(() =>
+  status.accounts
+    .filter((account) => account.lastGroupId)
+    .map((account) => ({
+      groupId: account.lastGroupId,
+      label: `${account.label}：${account.lastGroupId.slice(0, 10)}…`
+    }))
+);
+
 const qqUsers = ref('');
+
+/** 群白名单同样用一段文本编辑，逗号或换行分隔。 */
+const qqGroupIds = ref('');
 
 const busy = ref(false);
 
@@ -566,7 +639,7 @@ const replyModes: Record<'qq' | 'weixin', ReplyModeOption[]> = {
 const replyModeShort = (mode: ReplyMode): string =>
   mode === 'stream' ? '边跑边推' : mode === 'summary' ? '只发结论' : '整段回传';
 
-const open = reactive({ reply: false, allow: false, tools: false, commands: false });
+const open = reactive({ reply: false, allow: false, groups: false, tools: false, commands: false });
 
 function toggle(key: keyof typeof open): void {
   open[key] = !open[key];
@@ -642,6 +715,11 @@ async function loadConfig(): Promise<void> {
 
     const list = next.allowList ?? { allowAll: false, qqUsers: [] };
     qqUsers.value = (list.qqUsers ?? []).join(', ');
+
+    // 老版本没有 qqGroups 字段，缺省就是关闭
+    const groups = next.qqGroups ?? { enabled: false, groupIds: [] };
+    config.qqGroups = { enabled: groups.enabled === true, groupIds: groups.groupIds ?? [] };
+    qqGroupIds.value = (groups.groupIds ?? []).join('\n');
   } catch {
     // 首次安装还没写入时用默认值
   }
@@ -747,6 +825,27 @@ function saveAllowList(): Promise<void> {
     });
     aicode.toast('白名单已保存');
   });
+}
+
+function saveGroups(): Promise<void> {
+  return withBusy(async () => {
+    await invoke('ui.saveConfig', {
+      qqGroupsEnabled: config.qqGroups.enabled,
+      qqGroupIds: qqGroupIds.value
+    });
+    aicode.toast('群聊设置已保存');
+  });
+}
+
+/** 把某个账号最近收到的群 openid 填进输入框，省得手抄。 */
+function useRecentGroup(groupId: string): void {
+  if (!groupId) return;
+  const list = qqGroupIds.value
+    .split(/[,，\s\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (list.includes(groupId)) return;
+  qqGroupIds.value = [...list, groupId].join('\n');
 }
 
 function onChunkChange(value: string): void {
@@ -1158,6 +1257,19 @@ body {
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--aicode-subtle-text);
+}
+
+/* 最近群号：长得像链接，点一下加进白名单输入框 */
+.linkish {
+  display: inline;
+  margin: 0 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aicode-primary, var(--aicode-on-surface));
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .danger-row {
