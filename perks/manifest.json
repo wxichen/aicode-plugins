@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-21T17:50:00+08:00",
+  "updatedAt": "2026-12-24T11:58:00+08:00",
   "items": [
     {
       "id": "arena-astra",
@@ -37,39 +37,6 @@
         }
       ],
       "note": "限免至北京时间 2026-12-22 凌晨 2 点。arena-ai-bridge 是第三方 Magpie 插件（magpie plugin add arena-ai-bridge），网页端使用不需要它。"
-    },
-    {
-      "id": "freehub-api",
-      "kind": "api",
-      "title": "免费模型 API（直连）",
-      "vendor": "免费模型聚合",
-      "summary": "OpenAI 兼容接口，覆盖 DeepSeek、MiniMax、Kimi、GLM、MiMo、Qwen、豆包、Gemini 等 16 个模型。",
-      "providerId": "freehub",
-      "apiKey": "cq-fd4c39561661c43858c1653ead42b9599c73",
-      "importable": true,
-      "models": [
-        "deepseek-flash",
-        "deepseek-v4-pro",
-        "MiniMax-M4",
-        "MiniMax-M3.1-Flash",
-        "kimi-k3.1-pro",
-        "glm-5.4",
-        "glm-5.3-flashx",
-        "mimo-v2.6-flash",
-        "mimo-v2.6-pro",
-        "qwen4-max",
-        "qwen3.8-max",
-        "qwen3.8-omni-flash",
-        "doubao-seed-2-2-turbo-261215",
-        "doubao-seed-2-1-pro-260915",
-        "coze-2-2-turbo-261215",
-        "gemini-flash-lite-latest"
-      ],
-      "steps": [
-        "点下方「导入到提供商」自动写入模型与 Key",
-        "到「设置 → 提供商 → 免费模型聚合」选默认模型"
-      ],
-      "note": "接口为 HTTP 明文，请勿用于敏感内容；Key 可能随远程清单轮换。"
     },
     {
       "id": "hajimi",
