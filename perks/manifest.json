@@ -1,7 +1,25 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-24T15:10:00+08:00",
+  "updatedAt": "2026-12-24T15:30:00+08:00",
   "items": [
+    {
+      "id": "test-notify-popup",
+      "kind": "web",
+      "title": "测试福利（弹窗测试用）",
+      "vendor": "测试",
+      "summary": "这是一条临时测试福利，用来验证新增福利时的系统通知弹窗。",
+      "steps": [
+        "这条是临时测试条目，弹窗验证后会被删除",
+        "点「打开」可以打开 example.com 确认链接可用"
+      ],
+      "links": [
+        {
+          "label": "打开",
+          "url": "https://example.com/"
+        }
+      ],
+      "note": "临时测试条目，验证完弹窗后会删除。"
+    },
     {
       "id": "quwork-gateway",
       "kind": "gateway",
