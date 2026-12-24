@@ -259,6 +259,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { badgeText, computeTime, formatBeijing, formatRemaining, type PerkTime } from '../core/model';
 import type { PerkItem } from '../core/types';
 import {
+  addedPerkToast,
   currentProviderModels,
   importToProvider,
   loadInitialState,
@@ -496,6 +497,8 @@ async function refresh(): Promise<void> {
     state.value = outcome.state;
     if (!outcome.ok) {
       aicode.toast('刷新失败，已保留当前清单').catch(() => {});
+    } else if (outcome.added.length > 0) {
+      aicode.toast(addedPerkToast(outcome.added)).catch(() => {});
     } else {
       // 按完整内容判断，不只看 id：标题、链接、文案改了也算更新。
       const beforeText = JSON.stringify(before.items);
@@ -768,6 +771,10 @@ function tick(): void {
 
 onMounted(async () => {
   state.value = await loadInitialState();
+  if (state.value.justSynced && state.value.source === 'remote' && state.value.added && state.value.added.length > 0) {
+    // 打开页面时那次自动拉取发现新增福利，也用页面内 toast 提醒
+    aicode.toast(addedPerkToast(state.value.added)).catch(() => {});
+  }
   timer = setInterval(tick, 60000);
   backStop = await aicode.ui.onBack(() => handleBack());
   cleanupEvents = aicode.events.on((event) => {

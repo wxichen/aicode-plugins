@@ -15,6 +15,7 @@ import {
   STATIC_MIRRORS
 } from '../src/core/mirrors';
 import { planProviderSync, sanitizeModelName, syncTargetOf } from '../src/core/sync';
+import { diffNewPerks, readNotifiedIds, writeNotifiedIds } from '../src/core/notify';
 import type { PerkCache, PerkItem } from '../src/core/types';
 
 let failed = 0;
@@ -391,6 +392,49 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
     eq('超 499 截断', plan.add.length, 499);
     eq('跳过数量', plan.skipped.length, 11);
   }
+  // ---- 新增福利去重 ----
+  {
+    const manifest = {
+      schema: 1 as const,
+      updatedAt: '',
+      items: [
+        { id: 'a', kind: 'web' as const, title: '旧福利', vendor: '', summary: '', urgentHours: 24, modelGroups: [], models: [], steps: [], links: [], importable: false },
+        { id: 'new', kind: 'web' as const, title: '新福利', vendor: '', summary: '', urgentHours: 24, modelGroups: [], models: [], steps: [], links: [], importable: false }
+      ]
+    };
+    // 首次同步（没有任何历史）：不算新增
+    const first = diffNewPerks(manifest, [], []);
+    eq('首次同步不提醒', first.titles, []);
+    eq('首次同步记下全部 id', first.ids.slice().sort(), ['a', 'new']);
+    // 之前有 a，现在多了 new → 提醒 new
+    const second = diffNewPerks(manifest, ['a'], ['a']);
+    eq('新增一条提醒标题', second.titles, ['新福利']);
+    eq('新增后记下 new', second.ids.includes('new'), true);
+    // 再跑一次：new 已在 notified 里 → 不再提醒
+    const third = diffNewPerks(manifest, ['a'], ['a', 'new']);
+    eq('已提醒过不再提醒', third.titles, []);
+    // 老缓存丢了（previousIds 空），但 notified 里有 → 仍不提醒
+    const fourth = diffNewPerks(manifest, [], ['a', 'new']);
+    eq('缓存清掉也不重复提醒', fourth.titles, []);
+    // notified 里有 a 但没有 new（比如页面没跑过）：提醒 new
+    const fifth = diffNewPerks(manifest, ['a'], ['a']);
+    eq('未提醒过的新福利照样提醒', fifth.titles, ['新福利']);
+  }
+  await (async () => {
+    const store: Record<string, string> = {};
+    const fs = {
+      read: async (path: string) => {
+        if (!(path in store)) throw new Error('ENOENT');
+        return { content: store[path] };
+      },
+      write: async (path: string, content: string) => { store[path] = content; }
+    };
+    eq('空文件读出空数组', await readNotifiedIds(fs), []);
+    await writeNotifiedIds(fs, ['a', 'b', 'a']);
+    eq('写出去重', await readNotifiedIds(fs), ['a', 'b']);
+    eq('写到默认路径', Object.keys(store), ['data://notified.json']);
+  })();
+
   if (failed > 0) {
     console.error(`核心逻辑测试失败 ${failed} 项`);
     process.exit(1);

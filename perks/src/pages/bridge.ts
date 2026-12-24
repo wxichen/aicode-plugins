@@ -14,6 +14,7 @@ import {
   writeSynced
 } from '../core/store';
 import { planProviderSync, sanitizeModelName, syncTargetOf } from '../core/sync';
+import { diffNewPerks, readNotifiedIds, writeNotifiedIds } from '../core/notify';
 import type { PerkCache, PerkItem, PerksManifest, PerksSettings } from '../core/types';
 import {
   CACHE_PATH,
@@ -31,6 +32,8 @@ export interface LoadedState {
   /** 是否刚从远程成功同步过（用于「已同步」标记）。 */
   justSynced: boolean;
   settings: PerksSettings;
+  /** 本次自动刷新新增的福利标题。 */
+  added?: string[];
 }
 
 const httpLike = {
@@ -58,6 +61,17 @@ export async function loadCache(): Promise<PerkCache | null> {
 export interface RefreshOutcome {
   ok: boolean;
   state: LoadedState;
+  /** 本次刷新新增的福利标题（用于页面内 toast）。 */
+  added: string[];
+}
+
+
+/** 新增福利的 toast 文案；没有新增返回空串。 */
+export function addedPerkToast(titles: string[]): string {
+  if (titles.length === 0) return '';
+  const shown = titles.slice(0, 3).join('、');
+  const more = titles.length > 3 ? `等 ${titles.length} 个` : '';
+  return `新增福利：${shown}${more}`;
 }
 
 /**
@@ -72,6 +86,13 @@ export async function refreshRemote(cache: PerkCache | null, settings: PerksSett
       { http: httpLike, fs: fsLike, cachePath: CACHE_PATH, timeoutSeconds: MIRROR_TIMEOUT_SECONDS },
       manifestCandidates(mirrorBases)
     );
+    const beforeIds = cache ? cache.manifest.items.map((item) => item.id) : [];
+    const notifiedIds = await readNotifiedIds(fsLike);
+    const diff = diffNewPerks(result.cache.manifest, beforeIds, notifiedIds);
+    const added = diff.titles;
+    if (added.length > 0 || beforeIds.length === 0) {
+      await writeNotifiedIds(fsLike, diff.ids).catch(() => {});
+    }
     const nextSettings: PerksSettings = {
       lastSyncOk: true,
       lastSyncAt: result.cache.fetchedAt
@@ -79,6 +100,7 @@ export async function refreshRemote(cache: PerkCache | null, settings: PerksSett
     await persistSettings(nextSettings).catch(() => {});
     return {
       ok: true,
+      added,
       state: {
         manifest: result.cache.manifest,
         fetchedAt: result.cache.fetchedAt,
@@ -95,6 +117,7 @@ export async function refreshRemote(cache: PerkCache | null, settings: PerksSett
     await persistSettings(nextSettings).catch(() => {});
     return {
       ok: false,
+      added: [],
       state: {
         manifest: cache?.manifest ?? builtinManifest,
         fetchedAt: cache?.fetchedAt ?? 0,
@@ -122,7 +145,7 @@ export async function loadInitialState(): Promise<LoadedState> {
     };
   }
   const outcome = await refreshRemote(cache, settings);
-  return outcome.state;
+  return { ...outcome.state, added: outcome.added };
 }
 
 export interface ImportOutcome {

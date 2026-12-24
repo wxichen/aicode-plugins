@@ -241,6 +241,26 @@ try {
   if (notifyCalls.length !== notifyCountBefore) throw new Error('无新增不应发通知');
   console.log('no duplicate notify ok');
 
+  // 7) 去重落盘：缓存被清掉后重新拉同一份清单，不应重复提醒
+  const notified = files.get('data://notified.json');
+  if (!notified || !notified.includes('new-one')) throw new Error('应写入已提醒记录: ' + String(notified));
+  files.delete('data://cache.json');
+  await invokeHandler('hooks.enabled', {});
+  if (notifyCalls.length !== notifyCountBefore) {
+    throw new Error('已提醒过的福利不应重复发通知: ' + JSON.stringify(notifyCalls.slice(notifyCountBefore)));
+  }
+  console.log('persisted dedupe ok');
+
+  // 8) 再来一条全新的福利仍能弹（去重不会把真的新增盖掉）
+  remoteItems = [...remoteItems, { id: 'brand-new', kind: 'web', title: '全新福利', links: [] }];
+  files.delete('data://cache.json');
+  await invokeHandler('hooks.enabled', {});
+  if (notifyCalls.length !== notifyCountBefore + 1) throw new Error('全新福利应发通知');
+  if (!String(notifyCalls[notifyCalls.length - 1].body).includes('全新福利')) {
+    throw new Error('通知应包含全新福利标题: ' + JSON.stringify(notifyCalls[notifyCalls.length - 1]));
+  }
+  console.log('fresh perk notify ok');
+
   console.log('runtime hook test ok');
   child.kill();
   process.exit(0);

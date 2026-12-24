@@ -1,8 +1,8 @@
 import { definePlugin, hostCall, log, type PluginHandler } from '@jieapi/plugin-sdk';
 import { cacheAgeMs, pullManifest, readCache, type HttpLike, type FsLike } from './core/store';
 import { loadMirrorBases, manifestCandidates, MIRROR_TIMEOUT_SECONDS } from './core/mirrors';
+import { diffNewPerks, readNotifiedIds, writeNotifiedIds } from './core/notify';
 import { CACHE_PATH, PROVIDER_BASE_URL, PROVIDER_FORMAT, PROVIDER_ID, PROVIDER_NAME } from './core/types';
-import type { PerksManifest } from './core/types';
 import { QuworkService } from './core/quwork/service';
 
 // 宿主当前版本的二进制 IPC 通道未绑定 host.* 请求处理器：SDK 一旦经该通道发 hostCall
@@ -28,13 +28,6 @@ const fsLike: FsLike = {
 const quwork = new QuworkService({
   log: (message) => log(message)
 });
-
-/** 新清单里新增的福利标题（以 id 判断新增；首次同步不算新增）。 */
-function addedTitles(before: PerksManifest | null, after: PerksManifest): string[] {
-  if (!before || before.items.length === 0) return [];
-  const known = new Set(before.items.map((item) => item.id));
-  return after.items.filter((item) => !known.has(item.id)).map((item) => item.title);
-}
 
 /** 用系统通知（屏幕顶部弹出、自动消失）告知有新的福利。 */
 async function tipNewPerks(titles: string[]): Promise<void> {
@@ -74,11 +67,17 @@ async function syncManifest(reason: string): Promise<{ ok: boolean; message: str
       { http: httpLike, fs: fsLike, cachePath: CACHE_PATH, timeoutSeconds: MIRROR_TIMEOUT_SECONDS },
       manifestCandidates(mirrors)
     );
-    const added = addedTitles(before ? before.manifest : null, result.cache.manifest);
+    const previousIds = before ? before.manifest.items.map((item) => item.id) : [];
+    const notifiedIds = await readNotifiedIds(fsLike);
+    const diff = diffNewPerks(result.cache.manifest, previousIds, notifiedIds);
     log(`福利清单已刷新（${reason}）：${result.cache.manifest.items.length} 条，来源 ${result.usedUrl}`);
-    if (added.length > 0) {
-      log(`发现新福利：${added.join('、')}`);
-      await tipNewPerks(added);
+    if (diff.titles.length > 0) {
+      log(`发现新福利：${diff.titles.join('、')}`);
+      await writeNotifiedIds(fsLike, diff.ids);
+      await tipNewPerks(diff.titles);
+    } else if (previousIds.length === 0) {
+      // 首次同步：把当前条目记为基线并落盘，以后才算新增
+      await writeNotifiedIds(fsLike, diff.ids).catch(() => {});
     }
     return { ok: true, message: `已刷新 ${result.cache.manifest.items.length} 条` };
   } catch (error) {
