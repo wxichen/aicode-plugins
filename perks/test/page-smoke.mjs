@@ -178,15 +178,18 @@ globalThis.aicode = {
         providerReady: true,
         providerError: '',
         account: {
-          loggedIn: false, phone: '', uid: '', apiKeyMasked: '', inviteCode: '',
-          inviteBound: false, inviteMessage: '', points: null, expireAt: 0
+          loggedIn: false, id: '', phone: '', uid: '', active: false, apiKeyMasked: '', inviteCode: '',
+          inviteBound: false, inviteMessage: '', wechatBound: false, points: null, expireAt: 0,
+          checkedInToday: false, consecutiveDays: 0, checkinMessage: ''
         },
+        accounts: [],
         models: [{ id: 'deepseek-flash', name: 'DeepSeek' }],
-        inviteTarget: '985960'
+        inviteTarget: '985960',
+        autoCheckin: true
       };
     }
     if (handler === 'quwork.sendCode') return { ok: false, message: '请输入正确的 11 位手机号' };
-    return { ok: true };
+    return { ok: true, state: { accounts: [], autoCheckin: true } };
   },
   fs: {
     read: async (p) => { const value = storage.get(p); if (value === undefined) throw new Error('ENOENT'); return { content: value }; },

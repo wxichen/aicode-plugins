@@ -37,6 +37,7 @@ export interface AccountPoints {
   permanent: string;
   limited: string;
   credit: string;
+  wechatBound: boolean;
 }
 
 function errorMessage(r: HttpResult): string {
@@ -188,7 +189,8 @@ export async function fetchAccountPoints(token: string): Promise<PlatformResult<
       total: String(entitlement.total_points ?? '0'),
       permanent: String(entitlement.permanent_points ?? '0'),
       limited: String(entitlement.limited_points ?? '0'),
-      credit: String(entitlement.credit_points ?? '0')
+      credit: String(entitlement.credit_points ?? '0'),
+      wechatBound: d.wechat_bound === true
     }
   };
 }
@@ -230,6 +232,62 @@ export async function refreshPlatformToken(token: string): Promise<{ ok: boolean
   };
 }
 
+export interface DailyRewardStatus {
+  canClaim: boolean;
+  claimed: boolean;
+  points: number;
+  consecutiveDays: number;
+  nextRefreshAt: number;
+  wechatRequired: boolean;
+}
+
+/** 签到状态。 */
+export async function fetchDailyRewardStatus(token: string): Promise<PlatformResult<DailyRewardStatus>> {
+  const r = await httpRequest(`${QUWORK_PLATFORM_BASE}/api/user/daily-reward/status`, {
+    headers: platformGetHeaders(token),
+    timeoutMs: 20_000
+  });
+  const out = unwrap<Record<string, unknown>>(r);
+  if (!out.ok) return { ok: false, message: out.message };
+  const d = out.data ?? {};
+  return {
+    ok: true,
+    message: out.message,
+    data: {
+      canClaim: d.can_claim === true,
+      claimed: d.claimed === true,
+      points: Number(d.points) || 0,
+      consecutiveDays: Number(d.consecutive_days) || 0,
+      nextRefreshAt: Number(d.next_refresh_at) || 0,
+      wechatRequired: d.wechat_required === true
+    }
+  };
+}
+
+/** 签到。上游未绑微信时会返回 wechat_bind_required。 */
+export async function claimDailyReward(
+  token: string
+): Promise<PlatformResult<{ granted: number; points: number; consecutiveDays: number }>> {
+  const r = await httpRequest(`${QUWORK_PLATFORM_BASE}/api/user/daily-reward/claim`, {
+    method: 'POST',
+    headers: { ...platformGetHeaders(token), 'Content-Type': 'application/json' },
+    body: '{}',
+    timeoutMs: 20_000
+  });
+  const out = unwrap<Record<string, unknown>>(r);
+  if (!out.ok) return { ok: false, message: out.message };
+  const d = out.data ?? {};
+  return {
+    ok: true,
+    message: out.message,
+    data: {
+      granted: Number(d.granted) || 0,
+      points: Number(d.points) || 0,
+      consecutiveDays: Number(d.consecutive_days) || 0
+    }
+  };
+}
+
 function platformGetHeaders(token: string): Record<string, string> {
   return {
     Accept: 'application/json',
@@ -237,4 +295,62 @@ function platformGetHeaders(token: string): Record<string, string> {
     'X-QurWork-Env': 'prod',
     'X-QurWork-Version': QUWORK_CLIENT_VERSION
   };
+}
+
+/** 微信扫码授权页（redirect_uri 必须是已备案的官方域名）。 */
+export function wechatAuthorizeUrl(state: string): string {
+  const qs = new URLSearchParams({
+    appid: 'wxac3315fe86ebb901',
+    redirect_uri: 'https://llm.rrzu.com/oauth/wechat',
+    response_type: 'code',
+    scope: 'snsapi_login',
+    state
+  });
+  return `https://open.weixin.qq.com/connect/qrconnect?${qs.toString()}#wechat_redirect`;
+}
+
+/** 从用户粘回来的回调地址里取 code / state。 */
+export function parseWechatCallback(input: string): { code: string; state: string } {
+  const raw = String(input ?? '').trim();
+  const qs = new URLSearchParams(raw.includes('?') ? raw.slice(raw.indexOf('?') + 1).replace(/#.*$/, '') : raw.replace(/^#/, ''));
+  return { code: String(qs.get('code') ?? '').trim(), state: String(qs.get('state') ?? '').trim() };
+}
+
+/** 用授权 code 换一次性 wechat_token（10 分钟有效）。 */
+export async function exchangeWechatCode(code: string, state: string): Promise<PlatformResult<string>> {
+  const qs = new URLSearchParams({ code, platform: QUWORK_PLATFORM, state });
+  const r = await httpRequest(`${QUWORK_PLATFORM_BASE}/api/oauth/wechat?${qs.toString()}`, {
+    headers: { Accept: 'application/json' },
+    timeoutMs: 20_000
+  });
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(r.text) as Record<string, unknown>;
+  } catch {
+    return { ok: false, message: r.status ? `HTTP ${r.status}` : '响应不是 JSON' };
+  }
+  if (body.success === false) {
+    return { ok: false, message: typeof body.message === 'string' && body.message ? body.message : '微信授权失败' };
+  }
+  const data = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
+  const nested = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
+  const token = String(nested.wechat_token ?? data.wechat_token ?? data.wechatToken ?? '').trim();
+  if (!token) return { ok: false, message: '微信没有返回绑定凭证' };
+  return { ok: true, message: '', data: token };
+}
+
+/** 把微信绑定到已登录账号。 */
+export async function bindWechat(
+  token: string,
+  wechatToken: string
+): Promise<{ ok: boolean; message: string }> {
+  const r = await httpRequest(`${QUWORK_PLATFORM_BASE}/api/user/wechat/bind`, {
+    method: 'POST',
+    headers: { ...platformGetHeaders(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wechat_token: wechatToken }),
+    timeoutMs: 20_000
+  });
+  const out = unwrap<Record<string, unknown>>(r);
+  if (!out.ok) return { ok: false, message: out.message };
+  return { ok: true, message: typeof out.data?.message === 'string' && out.data.message ? out.data.message : '微信绑定成功' };
 }

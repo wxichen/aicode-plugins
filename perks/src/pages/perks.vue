@@ -126,17 +126,40 @@
 
         <template v-if="current.kind === 'gateway'">
           <aicode-group title="QuWork 账号" :collapsible="false">
-            <template v-if="quworkState && quworkState.account.loggedIn">
-              <aicode-info-row label="账号" :value="quworkState.account.phone || quworkState.account.uid" />
-              <aicode-info-row label="积分" :value="quworkState.account.points ? quworkState.account.points.total : '—'" />
-              <aicode-info-row label="邀请码" :value="quworkInviteText" />
-              <aicode-info-row label="本地网关" :value="quworkState.running ? quworkState.baseUrl : (quworkState.error || '未启动')" />
-              <div class="action-grid detail-actions">
-                <aicode-button compact :disabled="quworkBusy" @click="quworkRefresh">
-                  {{ quworkBusy ? '刷新中…' : '刷新积分' }}
-                </aicode-button>
-                <aicode-button compact :disabled="quworkBusy" @click="quworkLogout">退出登录</aicode-button>
+            <template v-if="quworkAccounts.length">
+              <div v-for="acc in quworkAccounts" :key="acc.id" class="qw-account">
+                <div class="qw-account-head">
+                  <span class="qw-account-name">{{ acc.phone || acc.uid }}</span>
+                  <span class="qw-account-tag">{{ acc.active ? '当前网关' : '备用' }}</span>
+                </div>
+                <aicode-info-row label="积分" :value="acc.points ? acc.points.total : '—'" />
+                <aicode-info-row label="微信" :value="acc.wechatBound ? '已绑定' : '未绑定'" />
+                <aicode-info-row label="签到" :value="checkinTextOf(acc)" />
+                <aicode-info-row label="邀请码" :value="inviteTextOf(acc)" />
+                <div class="action-grid detail-actions">
+                  <aicode-button compact :disabled="quworkBusy || acc.checkedInToday" @click="quworkCheckin(acc.id)">
+                    {{ acc.checkedInToday ? '今日已签' : '签到' }}
+                  </aicode-button>
+                  <aicode-button compact :disabled="quworkBusy" @click="quworkRefreshAccount(acc.id)">
+                    刷新积分
+                  </aicode-button>
+                  <aicode-button compact :disabled="quworkBusy || acc.active" @click="quworkSetActive(acc.id)">
+                    设为当前
+                  </aicode-button>
+                  <aicode-button v-if="!acc.wechatBound" compact :disabled="quworkBusy" @click="quworkWechatStart(acc.id)">
+                    绑定微信
+                  </aicode-button>
+                  <aicode-button v-if="!acc.inviteBound" compact :disabled="quworkBusy" @click="quworkBindInvite(acc.id)">
+                    绑定邀请码
+                  </aicode-button>
+                  <aicode-button compact :disabled="quworkBusy" @click="quworkLogout(acc.id)">
+                    退出这个账号
+                  </aicode-button>
+                </div>
               </div>
+              <aicode-info-row label="本地网关" :value="quworkState && quworkState.running ? quworkState.baseUrl : ((quworkState && quworkState.error) || '未启动')" />
+              <aicode-info-row label="每日自动签到" value="每天 0 点后自动签（需已绑微信）" />
+              <aicode-switch :model-value="!!(quworkState && quworkState.autoCheckin)" :disabled="quworkBusy" @update:model-value="quworkSetAutoCheckin" />
             </template>
             <template v-else>
               <aicode-field label="手机号">
@@ -153,9 +176,42 @@
                   {{ quworkBusy ? '登录中…' : '登录 / 注册' }}
                 </aicode-button>
               </div>
-              <p class="detail-note">未注册的手机号登录后自动创建账号，并自动绑定邀请码 {{ quworkInviteTarget || current.inviteCode || '—' }}。</p>
+              <p class="detail-note">未注册的手机号登录后自动创建账号。新人先得 200 积分，绑定微信后再得 800 积分（共 1000）；绑定邀请码需先绑微信。</p>
+            </template>
+            <template v-if="quworkWechatUrl">
+              <p class="detail-note">已打开微信扫码页；扫码后把浏览器地址栏整段粘到下面：</p>
+              <aicode-field label="微信回调地址">
+                <aicode-input v-model="quworkWechatCallback" :disabled="quworkBusy" placeholder="粘贴扫码完成后的地址栏" />
+              </aicode-field>
+              <div class="action-grid detail-actions">
+                <aicode-button compact variant="primary" :disabled="quworkBusy" @click="quworkWechatFinish">
+                  完成微信绑定
+                </aicode-button>
+                <aicode-button compact :disabled="quworkBusy" @click="quworkWechatCancel">取消</aicode-button>
+              </div>
             </template>
             <p v-if="quworkMessage" class="detail-note" role="status">{{ quworkMessage }}</p>
+            <div v-if="quworkAccounts.length" class="action-grid detail-actions">
+              <aicode-button compact @click="quworkAddAccount">
+                {{ quworkAdding ? '取消添加' : '添加账号' }}
+              </aicode-button>
+            </div>
+            <template v-if="quworkAccounts.length && quworkAdding">
+              <aicode-field label="手机号">
+                <aicode-input v-model="quworkPhone" :disabled="quworkBusy" placeholder="11 位手机号" />
+              </aicode-field>
+              <aicode-field label="验证码">
+                <aicode-input v-model="quworkCode" :disabled="quworkBusy" placeholder="短信验证码" />
+              </aicode-field>
+              <div class="action-grid detail-actions">
+                <aicode-button compact :disabled="quworkBusy || quworkSending" @click="quworkSendCode">
+                  {{ quworkSending ? '发送中…' : '发送验证码' }}
+                </aicode-button>
+                <aicode-button compact variant="primary" :disabled="quworkBusy" @click="quworkLogin">
+                  {{ quworkBusy ? '登录中…' : '登录 / 注册' }}
+                </aicode-button>
+              </div>
+            </template>
           </aicode-group>
         </template>
 
@@ -227,14 +283,20 @@ const importedModels = ref<string[]>([]);
 
 interface QuworkPublicAccount {
   loggedIn: boolean;
+  id: string;
   phone: string;
   uid: string;
+  active: boolean;
   apiKeyMasked: string;
   inviteCode: string;
   inviteBound: boolean;
   inviteMessage: string;
+  wechatBound: boolean;
   points: { total: string; permanent: string; limited: string } | null;
   expireAt: number;
+  checkedInToday: boolean;
+  consecutiveDays: number;
+  checkinMessage: string;
 }
 
 interface QuworkState {
@@ -244,8 +306,10 @@ interface QuworkState {
   providerReady: boolean;
   providerError: string;
   account: QuworkPublicAccount;
+  accounts: QuworkPublicAccount[];
   models: Array<{ id: string; name: string }>;
   inviteTarget: string;
+  autoCheckin: boolean;
 }
 
 const quworkState = ref<QuworkState | null>(null);
@@ -254,6 +318,10 @@ const quworkCode = ref('');
 const quworkMessage = ref('');
 const quworkBusy = ref(false);
 const quworkSending = ref(false);
+const quworkAdding = ref(false);
+const quworkWechatUrl = ref('');
+const quworkWechatAccount = ref('');
+const quworkWechatCallback = ref('');
 let timer: ReturnType<typeof setInterval> | null = null;
 let backStop: (() => void) | null = null;
 let cleanupEvents: (() => void) | null = null;
@@ -389,6 +457,8 @@ function openDetail(item: PerkItem): void {
   notice.value = '';
   showKey.value = false;
   quworkMessage.value = '';
+  quworkAdding.value = false;
+  quworkWechatCancel();
   if (item.providerId) void loadProviderModels(item.providerId);
   if (item.kind === 'gateway') void loadQuworkState();
   void nextTick(() => scrollToY(0));
@@ -464,12 +534,54 @@ function openUrl(url: string): void {
 }
 
 const quworkInviteTarget = computed(() => quworkState.value?.inviteTarget || current.value?.inviteCode || '');
-const quworkInviteText = computed(() => {
-  const account = quworkState.value?.account;
-  if (!account) return '—';
+const quworkAccounts = computed<QuworkPublicAccount[]>(() => {
+  const list = quworkState.value?.accounts ?? [];
+  if (list.length > 0) return list;
+  const one = quworkState.value?.account;
+  return one && one.loggedIn ? [one] : [];
+});
+
+function inviteTextOf(account: QuworkPublicAccount): string {
   if (account.inviteBound) return account.inviteCode || quworkInviteTarget.value || '已绑定';
   return account.inviteMessage || '未绑定';
-});
+}
+
+function checkinTextOf(account: QuworkPublicAccount): string {
+  if (account.checkedInToday) {
+    const days = account.consecutiveDays > 0 ? `，已连签 ${account.consecutiveDays} 天` : '';
+    return `今日已签${days}`;
+  }
+  if (!account.wechatBound) return '未绑微信，签到要求先绑微信';
+  return account.checkinMessage || '今日未签';
+}
+
+async function quworkCheckin(accountId: string): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  quworkMessage.value = '';
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.checkin', { accountId });
+    quworkState.value = result.state;
+    quworkMessage.value = result.message;
+  } catch (error) {
+    quworkMessage.value = `签到失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+async function quworkSetAutoCheckin(enabled: boolean): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  try {
+    quworkState.value = await aicode.invoke<QuworkState>('quwork.setAutoCheckin', { enabled });
+    quworkMessage.value = enabled ? '已开启每日自动签到' : '已关闭每日自动签到';
+  } catch (error) {
+    quworkMessage.value = `设置失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
 
 async function loadQuworkState(): Promise<void> {
   try {
@@ -515,7 +627,10 @@ async function quworkLogin(): Promise<void> {
   try {
     const result = await aicode.invoke<{ ok: boolean; message: string }>('quwork.login', { phone, code });
     quworkMessage.value = result.message;
-    if (result.ok) quworkCode.value = '';
+    if (result.ok) {
+      quworkCode.value = '';
+      quworkAdding.value = false;
+    }
     await loadQuworkState();
   } catch (error) {
     quworkMessage.value = `登录失败：${error instanceof Error ? error.message : String(error)}`;
@@ -524,11 +639,11 @@ async function quworkLogin(): Promise<void> {
   }
 }
 
-async function quworkRefresh(): Promise<void> {
+async function quworkRefreshAccount(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
   quworkBusy.value = true;
   try {
-    quworkState.value = await aicode.invoke<QuworkState>('quwork.refresh', {});
+    quworkState.value = await aicode.invoke<QuworkState>('quwork.refresh', { accountId });
     quworkMessage.value = '已刷新积分';
   } catch (error) {
     quworkMessage.value = `刷新失败：${error instanceof Error ? error.message : String(error)}`;
@@ -537,11 +652,11 @@ async function quworkRefresh(): Promise<void> {
   }
 }
 
-async function quworkLogout(): Promise<void> {
+async function quworkLogout(accountId?: string): Promise<void> {
   if (quworkBusy.value) return;
   quworkBusy.value = true;
   try {
-    const result = await aicode.invoke<{ ok: boolean; state: QuworkState }>('quwork.logout', {});
+    const result = await aicode.invoke<{ ok: boolean; state: QuworkState }>('quwork.logout', accountId ? { accountId } : {});
     quworkState.value = result.state;
     quworkMessage.value = '已退出登录';
   } catch (error) {
@@ -549,6 +664,91 @@ async function quworkLogout(): Promise<void> {
   } finally {
     quworkBusy.value = false;
   }
+}
+
+async function quworkSetActive(accountId: string): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.setActive', { accountId });
+    quworkState.value = result.state;
+    quworkMessage.value = result.message;
+  } catch (error) {
+    quworkMessage.value = `切换失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+async function quworkBindInvite(accountId: string): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  quworkMessage.value = '';
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.bindInvite', { accountId });
+    quworkState.value = result.state;
+    quworkMessage.value = result.message;
+  } catch (error) {
+    quworkMessage.value = `绑定失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+async function quworkWechatStart(accountId: string): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  quworkMessage.value = '';
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message?: string; url?: string }>('quwork.wechatStart', { accountId });
+    if (!result.ok || !result.url) {
+      quworkMessage.value = result.message || '获取微信授权页失败';
+      return;
+    }
+    quworkWechatUrl.value = result.url;
+    quworkWechatAccount.value = accountId;
+    quworkWechatCallback.value = '';
+    await aicode.ui.openUrl(result.url);
+    quworkMessage.value = '已打开微信授权页，扫码后把地址栏整段粘回下面';
+  } catch (error) {
+    quworkMessage.value = `打开授权页失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+function quworkWechatCancel(): void {
+  quworkWechatUrl.value = '';
+  quworkWechatAccount.value = '';
+  quworkWechatCallback.value = '';
+}
+
+async function quworkWechatFinish(): Promise<void> {
+  if (quworkBusy.value) return;
+  const callbackUrl = quworkWechatCallback.value.trim();
+  if (!callbackUrl) {
+    quworkMessage.value = '请粘贴扫码完成后的回调地址';
+    return;
+  }
+  quworkBusy.value = true;
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.wechatFinish', {
+      callbackUrl,
+      accountId: quworkWechatAccount.value || undefined
+    });
+    quworkState.value = result.state;
+    quworkMessage.value = result.message;
+    if (result.ok) quworkWechatCancel();
+  } catch (error) {
+    quworkMessage.value = `绑定微信失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+function quworkAddAccount(): void {
+  quworkAdding.value = !quworkAdding.value;
+  quworkMessage.value = '';
 }
 
 function copyText(text: string, message: string): void {
@@ -936,6 +1136,46 @@ onBeforeUnmount(() => {
   font-size: calc(13px * var(--aicode-font-scale));
   line-height: 1.55;
   word-break: break-word;
+}
+
+.qw-account {
+  margin: 0 16px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--aicode-surface-variant);
+}
+
+.qw-account-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.qw-account-name {
+  color: var(--aicode-on-surface);
+  font-size: calc(14px * var(--aicode-font-scale));
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.qw-account-tag {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--aicode-primary-soft);
+  color: var(--aicode-primary);
+  font-size: calc(11px * var(--aicode-font-scale));
+}
+
+.qw-account :deep(.aicode-info-row) {
+  padding: 4px 0;
+}
+
+.qw-account .detail-actions {
+  padding: 0;
+  margin-top: 8px;
 }
 
 .detail-note-block {

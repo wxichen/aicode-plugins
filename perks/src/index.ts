@@ -36,19 +36,28 @@ function addedTitles(before: PerksManifest | null, after: PerksManifest): string
   return after.items.filter((item) => !known.has(item.id)).map((item) => item.title);
 }
 
-/** 用宿主顶部提示（会话页面也能看到）告知有新的福利。 */
+/** 用系统通知（屏幕顶部弹出、自动消失）告知有新的福利。 */
 async function tipNewPerks(titles: string[]): Promise<void> {
   if (titles.length === 0) return;
   const shown = titles.slice(0, 3).join('、');
   const more = titles.length > 3 ? `等 ${titles.length} 个` : '';
   try {
-    await hostCall('host.tip', {
+    await hostCall('host.notify', {
       title: '免费模型福利更新',
-      text: `新增福利：${shown}${more}`
+      body: `新增福利：${shown}${more}`,
+      key: 'perks-update'
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    log(`福利更新提示发送失败：${message}`);
+    log(`福利更新通知发送失败（${message}），改用对话内提示`);
+    try {
+      await hostCall('host.tip', {
+        title: '免费模型福利更新',
+        text: `新增福利：${shown}${more}`
+      });
+    } catch (tipError) {
+      log(`福利更新提示也失败：${tipError instanceof Error ? tipError.message : String(tipError)}`);
+    }
   }
 }
 
@@ -140,17 +149,40 @@ const handlers: Record<string, PluginHandler> = {
   'quwork.login': async (args) => {
     return quwork.login(text(args.phone), text(args.code));
   },
-  'quwork.logout': async () => {
-    await quwork.logout();
+  'quwork.logout': async (args) => {
+    await quwork.logout(text(args.accountId) || undefined);
     return { ok: true, state: await quwork.state() };
   },
-  'quwork.refresh': async () => {
-    await quwork.refreshPoints();
+  'quwork.refresh': async (args) => {
+    await quwork.refreshPoints(text(args.accountId) || undefined);
     return quwork.state();
   },
   'quwork.refreshModels': async () => {
     const result = await quwork.refreshModels();
     return { ...result, state: await quwork.state() };
+  },
+  'quwork.setActive': async (args) => {
+    const result = await quwork.setActive(text(args.accountId));
+    return { ...result, state: await quwork.state() };
+  },
+  'quwork.bindInvite': async (args) => {
+    const result = await quwork.retryBindInvite(text(args.accountId) || undefined);
+    return { ...result, state: await quwork.state() };
+  },
+  'quwork.wechatStart': async (args) => {
+    return quwork.wechatStart(text(args.accountId) || undefined);
+  },
+  'quwork.wechatFinish': async (args) => {
+    const result = await quwork.wechatFinish(text(args.callbackUrl), text(args.accountId) || undefined);
+    return { ...result, state: await quwork.state() };
+  },
+  'quwork.checkin': async (args) => {
+    const result = await quwork.checkin(text(args.accountId) || undefined);
+    return { ...result, state: await quwork.state() };
+  },
+  'quwork.setAutoCheckin': async (args) => {
+    await quwork.setAutoCheckin(args.enabled === true);
+    return quwork.state();
   }
 };
 

@@ -13,6 +13,10 @@ import { pathToFileURL } from 'node:url';
 // 假上游：同时充当平台 API 与模型平面
 const calls = [];
 let inviteResponse = { success: true, message: '绑定成功', data: { message: '绑定成功' } };
+let wechatBound = false;
+let checkedIn = false;
+let loginUid = 18560;
+let loginPhone = '13800000000';
 const upstream = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -30,7 +34,7 @@ const upstream = http.createServer((req, res) => {
           llm_token: 'sk-llm-token',
           expire: 1799000000,
           is_new: true,
-          user: { id: 18560, phone: '13800000000' }
+          user: { id: loginUid, phone: loginPhone }
         }
       });
       return;
@@ -54,8 +58,33 @@ const upstream = http.createServer((req, res) => {
     if (req.url.startsWith('/api/user/self')) {
       reply(200, {
         success: true,
-        data: { points_entitlement: { total_points: '1000.00', permanent_points: '1000.00', limited_points: '0.00' } }
+        data: {
+          wechat_bound: wechatBound,
+          points_entitlement: { total_points: '1000.00', permanent_points: '1000.00', limited_points: '0.00' }
+        }
       });
+      return;
+    }
+    if (req.url.startsWith('/api/user/daily-reward/status')) {
+      reply(200, { success: true, data: { can_claim: !checkedIn, claimed: checkedIn, points: 100, consecutive_days: 3, next_refresh_at: 0, wechat_required: !wechatBound } });
+      return;
+    }
+    if (req.url.startsWith('/api/user/daily-reward/claim')) {
+      if (!wechatBound) {
+        reply(200, { success: false, message: '请先绑定微信后再签到', data: { error_code: 'wechat_bind_required', wechat_bind_required: true } });
+        return;
+      }
+      checkedIn = true;
+      reply(200, { success: true, data: { granted: 100, points: 100, consecutive_days: 3 } });
+      return;
+    }
+    if (req.url.startsWith('/api/oauth/wechat')) {
+      reply(200, { success: true, data: { wechat_token: 'WX_TOKEN' } });
+      return;
+    }
+    if (req.url.startsWith('/api/user/wechat/bind')) {
+      wechatBound = true;
+      reply(200, { success: true, message: '绑定成功', data: {} });
       return;
     }
     if (req.url.endsWith('/v1/models')) {
@@ -148,14 +177,39 @@ globalThis.__hostCall = async (method, params) => {
 };
 
 const store = {
-  account: null,
+  accounts: [],
+  activeId: '',
   gatewayToken: 'gw-token',
   async init() {},
   getGatewayToken() { return this.gatewayToken; },
-  getAccount() { return this.account; },
-  async saveAccount(a) { this.account = a; },
-  async updateAccount(patch) { this.account = { ...this.account, ...patch }; return this.account; },
-  async clearAccount() { this.account = null; }
+  getAccounts() { return this.accounts; },
+  getAccount(id) {
+    if (id) return this.accounts.find((a) => a.id === id) || null;
+    if (this.activeId) return this.accounts.find((a) => a.id === this.activeId) || null;
+    return this.accounts[0] || null;
+  },
+  getActiveId() { return this.activeId; },
+  async saveAccount(a) {
+    const i = this.accounts.findIndex((x) => x.id === a.id);
+    if (i >= 0) this.accounts[i] = a; else this.accounts.push(a);
+    if (!this.activeId) this.activeId = a.id;
+  },
+  async updateAccount(patch, id) {
+    const current = this.getAccount(id);
+    if (!current) return null;
+    const next = { ...current, ...patch, id: current.id };
+    await this.saveAccount(next);
+    return next;
+  },
+  async removeAccount(id) {
+    this.accounts = this.accounts.filter((a) => a.id !== id);
+    if (this.activeId === id) this.activeId = this.accounts[0]?.id || '';
+  },
+  async setActive(id) {
+    if (!this.accounts.some((a) => a.id === id)) return false;
+    this.activeId = id;
+    return true;
+  }
 };
 
 const service = new QuworkService({ store, log: () => {}, inviteCode: '985960' });
@@ -184,11 +238,11 @@ try {
   eq('绑定的邀请码', JSON.parse(activateCall.body).invite_code, '985960');
   eq('绑定带版本头', activateCall.headers['x-qurwork-version'], '1.7.5');
   eq('绑定带平台 token', activateCall.headers.authorization, 'Bearer PLATFORM_TOKEN');
-  eq('账号 apiKey 取到', store.account.apiKey, 'MODEL_API_KEY');
-  eq('账号 phone', store.account.phone, '13800000000');
-  eq('账号 uid', store.account.uid, '18560');
-  eq('标记已绑定', store.account.inviteBound, true);
-  eq('邀请码记录', store.account.inviteCode, '985960');
+  eq('账号 apiKey 取到', store.getAccount().apiKey, 'MODEL_API_KEY');
+  eq('账号 phone', store.getAccount().phone, '13800000000');
+  eq('账号 uid', store.getAccount().uid, '18560');
+  eq('标记已绑定', store.getAccount().inviteBound, true);
+  eq('邀请码记录', store.getAccount().inviteCode, '985960');
   check('注册了 quwork 提供商', providerCalls.some((c) => c[0] === 'setApiKey' && c[1] === 'quwork'));
   check('同步了模型', providerCalls.some((c) => c[0] === 'addModel' && c[2] === 'deepseek-flash'));
 
@@ -198,31 +252,97 @@ try {
   check('实时目录里没登记的模型不进目录', !ids.includes('not-in-static-list'));
   check('状态不泄露 token/Key', !/PLATFORM_TOKEN|MODEL_API_KEY/.test(JSON.stringify(st)));
 
-  // 3) 绑定失败：保留失败原因
-  inviteResponse = { success: false, message: '邀请码不存在', data: null };
+  // 3) 绑定失败（上游要求先绑微信）：保留失败原因
+  inviteResponse = { success: false, message: '请先绑定微信', data: { error_code: 'wechat_bind_required' } };
   calls.length = 0;
-  store.account = null;
-  const failed = await service.login('13800000000', '123456');
+  loginUid = 20001;
+  loginPhone = '13900000001';
+  const failed = await service.login('13900000001', '123456');
   check('绑定失败登录仍成功', failed.ok === true, failed.message);
-  check('提示含失败原因', /邀请码不存在/.test(failed.message), failed.message);
-  eq('未标记已绑定', store.account.inviteBound, false);
+  check('提示含失败原因', /请先绑定微信/.test(failed.message), failed.message);
+  eq('未标记已绑定', store.getAccount(String(loginUid)).inviteBound, false);
+  eq('微信状态未绑定', store.getAccount(String(loginUid)).wechatBound, false);
+
+  // 3.1) 绑定微信后重试绑定邀请码
+  const started = service.wechatStart(String(loginUid));
+  check('微信授权页生成', started.ok === true && !!started.url && !!started.state);
+  check('授权页指向微信开放平台', String(started.url).startsWith('https://open.weixin.qq.com/connect/qrconnect?'));
+  check('授权页带 state', String(started.url).includes('state=' + started.state));
+  inviteResponse = { success: true, message: '绑定成功', data: { message: '绑定成功' } };
+  const finish = await service.wechatFinish(`https://llm.rrzu.com/oauth/wechat?code=THE_CODE&state=${started.state}`);
+  check('微信绑定成功', finish.ok === true, finish.message);
+  eq('标记得绑微信', store.getAccount(String(loginUid)).wechatBound, true);
+  eq('自动重试后已绑邀请码', store.getAccount(String(loginUid)).inviteBound, true);
+  eq('微信绑定带 wechat_token', JSON.parse(calls.filter((c) => c.url.includes('/api/user/wechat/bind')).pop().body).wechat_token, 'WX_TOKEN');
+  check('微信绑定接口带版本头', calls.filter((c) => c.url.includes('/api/user/wechat/bind')).pop().headers['x-qurwork-version'] === '1.7.5');
+
+  // 3.2) 回调地址缺 code / state 不对：拒绝
+  const noCode = await service.wechatFinish('https://llm.rrzu.com/oauth/wechat?state=x');
+  check('缺 code 被拒', noCode.ok === false && /code/.test(noCode.message), noCode.message);
+  const badState = await service.wechatFinish('https://llm.rrzu.com/oauth/wechat?code=c&state=not-ours');
+  check('state 不匹配被拒', badState.ok === false && /state/.test(badState.message), badState.message);
+
+  // 3.3) 多账号：再链一个，原有账号都在，可切换当前、可单独退出
+  loginUid = 20002;
+  loginPhone = '13900000002';
+  const beforeCount = store.getAccounts().length;
+  const second = await service.login('13900000002', '123456');
+  check('第二个账号登录成功', second.ok === true, second.message);
+  eq('账号列表新增一个', store.getAccounts().length, beforeCount + 1);
+  eq('当前账号是刚登录的', store.getActiveId(), '20002');
+  await service.setActive('18560');
+  eq('切换当前账号', store.getActiveId(), '18560');
+  const listState = await service.state();
+  eq('状态里列出全部账号', listState.accounts.length, beforeCount + 1);
+  eq('状态里当前账号标记', listState.accounts.filter((a) => a.active).map((a) => a.id), ['18560']);
+  await service.logout('20002');
+  eq('单账号退出只删自己', store.getAccounts().some((a) => a.id === '20002'), false);
+  check('其它账号还在', store.getAccounts().some((a) => a.id === '18560'));
+
+  // 3.4) 签到：未绑微信被拒；绑了微信才能签；每日自动签到不重复签
+  // 其它账号先置成未绑微信，避免影响自动签到的计数
+  for (const other of store.getAccounts()) {
+    if (other.id !== '18560') await store.updateAccount({ wechatBound: false }, other.id);
+  }
+  wechatBound = false;
+  await store.updateAccount({ wechatBound: false, lastCheckinDate: '' }, '18560');
+  const denied = await service.checkin('18560');
+  check('未绑微信签到被拒', denied.ok === false && /微信/.test(denied.message), denied.message);
+  wechatBound = true;
+  await store.updateAccount({ wechatBound: true }, '18560');
+  const first = await service.checkin('18560');
+  check('签到成功', first.ok === true, first.message);
+  check('签到提示包含积分', /积分/.test(first.message), first.message);
+  eq('签到积分 100', first.granted, 100);
+  eq('签到记下日期', store.getAccount('18560').lastCheckinDate.length, 10);
+  checkedIn = true;
+  const auto1 = await service.autoCheckinAll();
+  eq('当天已签不再重复签', auto1.attempted, 0);
+  // 把日期清掉可再触发自动签到
+  await store.updateAccount({ lastCheckinDate: '' }, '18560');
+  const auto2 = await service.autoCheckinAll();
+  eq('自动签到会检查需要签的账号', auto2.attempted >= 1, true);
+  await service.setAutoCheckin(false);
+  const auto3 = await service.autoCheckinAll();
+  eq('关掉自动签到后不执行', auto3.attempted, 0);
+  await service.setAutoCheckin(true);
 
   // 4) 续期只更新 token 与 expire
   inviteResponse = { success: true, message: '绑定成功', data: { message: '绑定成功' } };
-  store.account = {
+  await store.saveAccount({
     id: '18560', phone: '13800000000', uid: '18560', token: 'OLD_TOKEN', expire: 1,
     apiKey: 'MODEL_API_KEY', deviceIdentifier: 'd', inviteCode: '985960', inviteBound: true,
-    inviteMessage: '', points: null, pointsAt: 0, createdAt: 0, lastError: ''
-  };
-  const ok = await service.refreshPlatformToken();
+    inviteMessage: '', wechatBound: true, points: null, pointsAt: 0, createdAt: 0, lastError: ''
+  });
+  const ok = await service.refreshPlatformToken('18560');
   check('续期成功', ok === true);
-  eq('token 已更新', store.account.token, 'NEW_PLATFORM_TOKEN');
-  eq('expire 已更新', store.account.expire, 1799999999);
-  eq('apiKey 不动', store.account.apiKey, 'MODEL_API_KEY');
+  eq('token 已更新', store.getAccount('18560').token, 'NEW_PLATFORM_TOKEN');
+  eq('expire 已更新', store.getAccount('18560').expire, 1799999999);
+  eq('apiKey 不动', store.getAccount('18560').apiKey, 'MODEL_API_KEY');
 
   // 5) 退出登录
   await service.logout();
-  eq('退出后账号清空', store.account, null);
+  eq('退出后账号清空', store.getAccounts().length, 0);
 } finally {
   await service.gateway.stop();
   await upstream.close();

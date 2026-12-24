@@ -122,6 +122,11 @@ hostHandlers.set('host.tip', async (params) => {
   tipCalls.push(params);
   return { tipId: 'tip-' + tipCalls.length, queued: false };
 });
+const notifyCalls = [];
+hostHandlers.set('host.notify', async (params) => {
+  notifyCalls.push(params);
+  return { ok: true };
+});
 const requestedUrls = [];
 hostHandlers.set('host.http.request', async (params) => {
   const url = String(params.url);
@@ -219,22 +224,22 @@ try {
     { id: 'new-one', kind: 'web', title: '新福利', links: [] }
   ];
   await invokeHandler('hooks.enabled', {});
-  if (tipCalls.length !== 1) throw new Error('新增福利应弹顶部提示: ' + JSON.stringify(tipCalls));
-  if (!String(tipCalls[0].text).includes('新福利')) {
-    throw new Error('提示应包含新福利标题: ' + JSON.stringify(tipCalls[0]));
+  if (notifyCalls.length !== 1) throw new Error('新增福利应发系统通知: ' + JSON.stringify(notifyCalls));
+  if (!String(notifyCalls[0].body).includes('新福利')) {
+    throw new Error('通知应包含新福利标题: ' + JSON.stringify(notifyCalls[0]));
   }
-  console.log('new perk tip ok:', JSON.stringify(tipCalls[0]));
+  console.log('new perk notify ok:', JSON.stringify(notifyCalls[0]));
 
   // 6) 没有新增福利时不重复弹提示
-  const tipCountBefore = tipCalls.length;
+  const notifyCountBefore = notifyCalls.length;
   files.set('data://cache.json', JSON.stringify({
     manifest: { schema: 1, updatedAt: '2026-12-20T21:00:00+08:00', items: remoteItems },
     fetchedAt: 1,
     source: 'x'
   }));
   await invokeHandler('hooks.enabled', {});
-  if (tipCalls.length !== tipCountBefore) throw new Error('无新增不应弹提示');
-  console.log('no duplicate tip ok');
+  if (notifyCalls.length !== notifyCountBefore) throw new Error('无新增不应发通知');
+  console.log('no duplicate notify ok');
 
   console.log('runtime hook test ok');
   child.kill();
