@@ -1,6 +1,6 @@
 import type { PerkCache, PerkItem, PerkKind, PerkLink, PerkModelGroup, PerksManifest } from './types';
 
-const KIND_VALUES: PerkKind[] = ['web', 'api', 'magpie'];
+const KIND_VALUES: PerkKind[] = ['web', 'api', 'magpie', 'gateway'];
 const MAX_ITEMS = 200;
 
 /** 把任意输入收敛为字符串；非字符串或超长时截断。 */
@@ -94,6 +94,7 @@ export function normalizeItem(raw: unknown): PerkItem | null {
     providerId: providerId || undefined,
     apiKey: apiKey || undefined,
     importable: item.importable === true && !!providerId,
+    inviteCode: str(item.inviteCode, 40) || undefined,
     note: str(item.note, 500) || undefined
   };
 }

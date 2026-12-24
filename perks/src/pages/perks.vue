@@ -124,6 +124,41 @@
           </ol>
         </aicode-group>
 
+        <template v-if="current.kind === 'gateway'">
+          <aicode-group title="QuWork 账号" :collapsible="false">
+            <template v-if="quworkState && quworkState.account.loggedIn">
+              <aicode-info-row label="账号" :value="quworkState.account.phone || quworkState.account.uid" />
+              <aicode-info-row label="积分" :value="quworkState.account.points ? quworkState.account.points.total : '—'" />
+              <aicode-info-row label="邀请码" :value="quworkInviteText" />
+              <aicode-info-row label="本地网关" :value="quworkState.running ? quworkState.baseUrl : (quworkState.error || '未启动')" />
+              <div class="action-grid detail-actions">
+                <aicode-button compact :disabled="quworkBusy" @click="quworkRefresh">
+                  {{ quworkBusy ? '刷新中…' : '刷新积分' }}
+                </aicode-button>
+                <aicode-button compact :disabled="quworkBusy" @click="quworkLogout">退出登录</aicode-button>
+              </div>
+            </template>
+            <template v-else>
+              <aicode-field label="手机号">
+                <aicode-input v-model="quworkPhone" :disabled="quworkBusy" placeholder="11 位手机号" />
+              </aicode-field>
+              <aicode-field label="验证码">
+                <aicode-input v-model="quworkCode" :disabled="quworkBusy" placeholder="短信验证码" />
+              </aicode-field>
+              <div class="action-grid detail-actions">
+                <aicode-button compact :disabled="quworkBusy || quworkSending" @click="quworkSendCode">
+                  {{ quworkSending ? '发送中…' : '发送验证码' }}
+                </aicode-button>
+                <aicode-button compact variant="primary" :disabled="quworkBusy" @click="quworkLogin">
+                  {{ quworkBusy ? '登录中…' : '登录 / 注册' }}
+                </aicode-button>
+              </div>
+              <p class="detail-note">未注册的手机号登录后自动创建账号，并自动绑定邀请码 {{ quworkInviteTarget || current.inviteCode || '—' }}。</p>
+            </template>
+            <p v-if="quworkMessage" class="detail-note" role="status">{{ quworkMessage }}</p>
+          </aicode-group>
+        </template>
+
         <aicode-group v-if="current.kind === 'api' && current.importable && current.providerId"
           title="快速导入" :collapsible="false">
           <aicode-info-row label="提供商" :value="providerName" />
@@ -176,7 +211,7 @@ import {
 } from './bridge';
 
 type View = 'list' | 'detail';
-type Filter = 'all' | 'web' | 'api' | 'magpie';
+type Filter = 'all' | 'web' | 'api' | 'magpie' | 'gateway';
 
 const view = ref<View>('list');
 const filter = ref<Filter>('all');
@@ -189,6 +224,36 @@ const showKey = ref(false);
 const notice = ref('');
 const now = ref(Date.now());
 const importedModels = ref<string[]>([]);
+
+interface QuworkPublicAccount {
+  loggedIn: boolean;
+  phone: string;
+  uid: string;
+  apiKeyMasked: string;
+  inviteCode: string;
+  inviteBound: boolean;
+  inviteMessage: string;
+  points: { total: string; permanent: string; limited: string } | null;
+  expireAt: number;
+}
+
+interface QuworkState {
+  running: boolean;
+  baseUrl: string;
+  error: string;
+  providerReady: boolean;
+  providerError: string;
+  account: QuworkPublicAccount;
+  models: Array<{ id: string; name: string }>;
+  inviteTarget: string;
+}
+
+const quworkState = ref<QuworkState | null>(null);
+const quworkPhone = ref('');
+const quworkCode = ref('');
+const quworkMessage = ref('');
+const quworkBusy = ref(false);
+const quworkSending = ref(false);
 let timer: ReturnType<typeof setInterval> | null = null;
 let backStop: (() => void) | null = null;
 let cleanupEvents: (() => void) | null = null;
@@ -199,7 +264,8 @@ const filterOptions = [
   { value: 'all', label: '全部' },
   { value: 'web', label: '网站' },
   { value: 'api', label: 'API' },
-  { value: 'magpie', label: '插件' }
+  { value: 'magpie', label: '插件' },
+  { value: 'gateway', label: '网关' }
 ];
 
 const manifestItems = computed<PerkItem[]>(() => state.value?.manifest.items ?? []);
@@ -270,6 +336,7 @@ function beijingFull(value: string): string {
 function kindLabel(kind: string): string {
   if (kind === 'api') return 'API';
   if (kind === 'magpie') return 'Magpie 插件';
+  if (kind === 'gateway') return '本地网关';
   return '网站';
 }
 
@@ -321,7 +388,9 @@ function openDetail(item: PerkItem): void {
   view.value = 'detail';
   notice.value = '';
   showKey.value = false;
+  quworkMessage.value = '';
   if (item.providerId) void loadProviderModels(item.providerId);
+  if (item.kind === 'gateway') void loadQuworkState();
   void nextTick(() => scrollToY(0));
 }
 
@@ -392,6 +461,94 @@ function openUrl(url: string): void {
   aicode.ui.openUrl(url).catch((error: Error) => {
     aicode.toast(`无法打开链接：${error.message}`).catch(() => {});
   });
+}
+
+const quworkInviteTarget = computed(() => quworkState.value?.inviteTarget || current.value?.inviteCode || '');
+const quworkInviteText = computed(() => {
+  const account = quworkState.value?.account;
+  if (!account) return '—';
+  if (account.inviteBound) return account.inviteCode || quworkInviteTarget.value || '已绑定';
+  return account.inviteMessage || '未绑定';
+});
+
+async function loadQuworkState(): Promise<void> {
+  try {
+    quworkState.value = await aicode.invoke<QuworkState>('quwork.state', {});
+  } catch {
+    quworkState.value = null;
+  }
+}
+
+async function quworkSendCode(): Promise<void> {
+  if (quworkSending.value || quworkBusy.value) return;
+  const phone = quworkPhone.value.trim();
+  if (!/^1[3-9]\d{9}$/.test(phone)) {
+    quworkMessage.value = '请输入正确的 11 位手机号';
+    return;
+  }
+  quworkSending.value = true;
+  quworkMessage.value = '';
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string }>('quwork.sendCode', { phone });
+    quworkMessage.value = result.message || (result.ok ? '验证码已发送' : '发送失败');
+  } catch (error) {
+    quworkMessage.value = `发送失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkSending.value = false;
+  }
+}
+
+async function quworkLogin(): Promise<void> {
+  if (quworkBusy.value) return;
+  const phone = quworkPhone.value.trim();
+  const code = quworkCode.value.trim();
+  if (!/^1[3-9]\d{9}$/.test(phone)) {
+    quworkMessage.value = '请输入正确的 11 位手机号';
+    return;
+  }
+  if (!code) {
+    quworkMessage.value = '请输入短信验证码';
+    return;
+  }
+  quworkBusy.value = true;
+  quworkMessage.value = '';
+  try {
+    const result = await aicode.invoke<{ ok: boolean; message: string }>('quwork.login', { phone, code });
+    quworkMessage.value = result.message;
+    if (result.ok) quworkCode.value = '';
+    await loadQuworkState();
+  } catch (error) {
+    quworkMessage.value = `登录失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+async function quworkRefresh(): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  try {
+    quworkState.value = await aicode.invoke<QuworkState>('quwork.refresh', {});
+    quworkMessage.value = '已刷新积分';
+  } catch (error) {
+    quworkMessage.value = `刷新失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
+}
+
+async function quworkLogout(): Promise<void> {
+  if (quworkBusy.value) return;
+  quworkBusy.value = true;
+  try {
+    const result = await aicode.invoke<{ ok: boolean; state: QuworkState }>('quwork.logout', {});
+    quworkState.value = result.state;
+    quworkMessage.value = '已退出登录';
+  } catch (error) {
+    quworkMessage.value = `退出失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    quworkBusy.value = false;
+  }
 }
 
 function copyText(text: string, message: string): void {

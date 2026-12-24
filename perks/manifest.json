@@ -1,7 +1,43 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-24T11:58:00+08:00",
+  "updatedAt": "2026-12-24T12:40:00+08:00",
   "items": [
+    {
+      "id": "quwork-gateway",
+      "kind": "gateway",
+      "title": "QuWork 免费模型网关（注册送 1000 积分）",
+      "vendor": "QuWork",
+      "summary": "手机号登录（登录即注册，送 1000 积分）后自动绑定邀请码，插件内置本地反代网关，把 QuWork 模型的对话能力接入 AiCode。不需要电脑客户端，也不要求绑定微信。",
+      "inviteCode": "985960",
+      "models": [
+        "deepseek-flash",
+        "deepseek-v4-pro",
+        "qwen3.8-flash",
+        "glm-5.3-flash",
+        "qwen3.7-plus",
+        "qwen4-max",
+        "qwen3.8-max",
+        "glm-5.4",
+        "MiniMax-M4",
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "glm-5.3",
+        "MiniMax-M2.5"
+      ],
+      "steps": [
+        "在下方填写手机号，点「发送验证码」",
+        "输入短信验证码点「登录 / 注册」（未注册手机号自动注册并送 1000 积分）",
+        "登录后插件自动绑定邀请码 985960，并启动本地网关 127.0.0.1:18981",
+        "到「设置 → 提供商 → QuWork」选默认模型即可对话"
+      ],
+      "links": [
+        {
+          "label": "打开 QuWork",
+          "url": "https://quwork.cn/"
+        }
+      ],
+      "note": "实测：对话与模型调用不需要电脑客户端、不要求绑定微信（微信只在每日签到领积分时才要求）。本地网关由插件本机转发（模型平面必须带 QuWork 客户端的 pi User-Agent）。积分用完可邀请好友得积分；模型与积分以 QuWork 为准。"
+    },
     {
       "id": "arena-astra",
       "kind": "web",

@@ -1,6 +1,6 @@
 /** 远程清单与内置默认清单共用的数据结构。 */
 
-export type PerkKind = 'web' | 'api' | 'magpie';
+export type PerkKind = 'web' | 'api' | 'magpie' | 'gateway';
 
 export interface PerkModelGroup {
   name: string;
@@ -33,6 +33,8 @@ export interface PerkItem {
   apiKey?: string;
   /** API 类：是否可一键导入到提供商。 */
   importable: boolean;
+  /** 网关类福利：登录后自动绑定的邀请码。 */
+  inviteCode?: string;
   note?: string;
 }
 

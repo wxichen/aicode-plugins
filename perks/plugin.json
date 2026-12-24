@@ -6,7 +6,7 @@
     "default": "Free Model Perks",
     "zh-CN": "免费模型福利"
   },
-  "version": "1.0.28",
+  "version": "1.1.0",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -20,7 +20,8 @@
   },
   "runtime": {
     "type": "javascript",
-    "entry": "dist/main.js"
+    "entry": "dist/main.js",
+    "resident": true
   },
   "contributes": {
     "hooks": [
@@ -53,6 +54,19 @@
         },
         "format": "openai",
         "baseUrl": "http://81.70.62.207:8008/v1"
+      },
+      {
+        "id": "quwork",
+        "name": {
+          "default": "QuWork",
+          "zh-CN": "QuWork"
+        },
+        "description": {
+          "default": "Local OpenAI-compatible gateway backed by a QuWork account (phone login, invite code binding, model list synced from the plugin).",
+          "zh-CN": "由 QuWork 账号驱动的本地 OpenAI 兼容网关：手机号登录、自动绑定邀请码、模型列表随账号同步。"
+        },
+        "format": "openai",
+        "baseUrl": "http://127.0.0.1:18981/v1"
       }
     ],
     "uiEntries": [

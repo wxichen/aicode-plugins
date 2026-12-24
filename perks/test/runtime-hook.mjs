@@ -93,20 +93,42 @@ hostHandlers.set('host.providers.register', async (params) => {
   return { providerId: 'plugin:wxichen.perks:' + params.providerId, format: params.format, baseUrl: params.baseUrl, created: true };
 });
 
+// QuWork 网关用到的宿主能力：加密存储与提供商维护。
+const secrets = new Map();
+hostHandlers.set('host.secrets.get', async (params) => ({ value: secrets.get(String(params.key)) || '' }));
+hostHandlers.set('host.secrets.set', async (params) => {
+  secrets.set(String(params.key), String(params.value));
+  return { ok: true };
+});
+hostHandlers.set('host.secrets.delete', async (params) => {
+  secrets.delete(String(params.key));
+  return { ok: true };
+});
+hostHandlers.set('host.providers.setApiKey', async (params) => {
+  providerRegistrations.push({ kind: 'apiKey', providerId: params.providerId });
+  return { hasKey: Boolean(params.apiKey) };
+});
+
 // 模拟远程：镜像测速列表 + raw 清单
-const MANIFEST = JSON.stringify({
+let remoteItems = [{ id: 'x', kind: 'web', title: '远程福利', expireAt: '2026-12-22T02:00:00+08:00', links: [] }];
+const manifestBody = () => JSON.stringify({
   schema: 1,
   updatedAt: '2026-12-20T22:00:00+08:00',
-  items: [{ id: 'x', kind: 'web', title: '远程福利', expireAt: '2026-12-22T02:00:00+08:00', links: [] }]
+  items: remoteItems
 });
 let httpMode = 'ok';
+const tipCalls = [];
+hostHandlers.set('host.tip', async (params) => {
+  tipCalls.push(params);
+  return { tipId: 'tip-' + tipCalls.length, queued: false };
+});
 const requestedUrls = [];
 hostHandlers.set('host.http.request', async (params) => {
   const url = String(params.url);
   requestedUrls.push(url);
   if (httpMode === 'mirror-list-down') {
     if (url.includes('mirror-speeds.json')) throw new Error('network down');
-    if (url.includes('gh-proxy.com')) return { status: 200, headers: {}, body: MANIFEST };
+    if (url.includes('gh-proxy.com')) return { status: 200, headers: {}, body: manifestBody() };
     return { status: 502, headers: {}, body: '' };
   }
   if (url.includes('mirror-speeds.json')) {
@@ -125,7 +147,7 @@ hostHandlers.set('host.http.request', async (params) => {
   if (url.startsWith('https://raw.githubusercontent.com/')) {
     return { status: 502, headers: {}, body: '' };
   }
-  return { status: 200, headers: {}, body: MANIFEST };
+  return { status: 200, headers: {}, body: manifestBody() };
 });
 
 function sleep(ms) {
@@ -152,7 +174,7 @@ try {
   if (!manifestUrl) {
     throw new Error('未走最快镜像: ' + JSON.stringify(requestedUrls));
   }
-  if (providerRegistrations.length !== 1 || providerRegistrations[0].providerId !== 'freehub'
+  if (providerRegistrations.length < 1 || providerRegistrations[0].providerId !== 'freehub'
     || providerRegistrations[0].format !== 'openai'
     || providerRegistrations[0].baseUrl !== 'http://81.70.62.207:8008/v1') {
     throw new Error('app.started 未注册插件提供商: ' + JSON.stringify(providerRegistrations));
@@ -185,6 +207,34 @@ try {
   await invokeHandler('hooks.installed', { pluginId: 'wxichen.perks', previousVersion: '1.0.2' });
   if (!files.get('data://cache.json')) throw new Error('plugin.installed 未写入缓存');
   console.log('installed hook refresh ok');
+
+  // 5) 清单新增福利时弹顶部提示（host.tip）：先在缓存里放旧清单，远程返回多一条
+  files.set('data://cache.json', JSON.stringify({
+    manifest: { schema: 1, updatedAt: '2026-12-20T22:00:00+08:00', items: [{ id: 'x', kind: 'web', title: '旧福利', links: [] }] },
+    fetchedAt: 1,
+    source: 'x'
+  }));
+  remoteItems = [
+    { id: 'x', kind: 'web', title: '旧福利', links: [] },
+    { id: 'new-one', kind: 'web', title: '新福利', links: [] }
+  ];
+  await invokeHandler('hooks.enabled', {});
+  if (tipCalls.length !== 1) throw new Error('新增福利应弹顶部提示: ' + JSON.stringify(tipCalls));
+  if (!String(tipCalls[0].text).includes('新福利')) {
+    throw new Error('提示应包含新福利标题: ' + JSON.stringify(tipCalls[0]));
+  }
+  console.log('new perk tip ok:', JSON.stringify(tipCalls[0]));
+
+  // 6) 没有新增福利时不重复弹提示
+  const tipCountBefore = tipCalls.length;
+  files.set('data://cache.json', JSON.stringify({
+    manifest: { schema: 1, updatedAt: '2026-12-20T21:00:00+08:00', items: remoteItems },
+    fetchedAt: 1,
+    source: 'x'
+  }));
+  await invokeHandler('hooks.enabled', {});
+  if (tipCalls.length !== tipCountBefore) throw new Error('无新增不应弹提示');
+  console.log('no duplicate tip ok');
 
   console.log('runtime hook test ok');
   child.kill();

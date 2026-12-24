@@ -1,13 +1,14 @@
 import { definePlugin, hostCall, log, type PluginHandler } from '@jieapi/plugin-sdk';
-import { cacheAgeMs, pullManifest, type HttpLike, type FsLike } from './core/store';
+import { cacheAgeMs, pullManifest, readCache, type HttpLike, type FsLike } from './core/store';
 import { loadMirrorBases, manifestCandidates, MIRROR_TIMEOUT_SECONDS } from './core/mirrors';
 import { CACHE_PATH, PROVIDER_BASE_URL, PROVIDER_FORMAT, PROVIDER_ID, PROVIDER_NAME } from './core/types';
+import type { PerksManifest } from './core/types';
+import { QuworkService } from './core/quwork/service';
 
 // 宿主当前版本的二进制 IPC 通道未绑定 host.* 请求处理器：SDK 一旦经该通道发 hostCall
 // 就会收到 BINARY_UNSUPPORTED。清掉通道变量后 SDK 改走 NDJSON（宿主完整支持）。
 delete process.env.AICODE_IPC_SOCKET;
 delete process.env.AICODE_IPC_TOKEN;
-
 
 /**
  * 进程侧桥：host.fs.* 与 host.http.request 都通过 hostCall 调宿主。
@@ -24,6 +25,33 @@ const fsLike: FsLike = {
   }
 };
 
+const quwork = new QuworkService({
+  log: (message) => log(message)
+});
+
+/** 新清单里新增的福利标题（以 id 判断新增；首次同步不算新增）。 */
+function addedTitles(before: PerksManifest | null, after: PerksManifest): string[] {
+  if (!before || before.items.length === 0) return [];
+  const known = new Set(before.items.map((item) => item.id));
+  return after.items.filter((item) => !known.has(item.id)).map((item) => item.title);
+}
+
+/** 用宿主顶部提示（会话页面也能看到）告知有新的福利。 */
+async function tipNewPerks(titles: string[]): Promise<void> {
+  if (titles.length === 0) return;
+  const shown = titles.slice(0, 3).join('、');
+  const more = titles.length > 3 ? `等 ${titles.length} 个` : '';
+  try {
+    await hostCall('host.tip', {
+      title: '免费模型福利更新',
+      text: `新增福利：${shown}${more}`
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`福利更新提示发送失败：${message}`);
+  }
+}
+
 /** 页面打开时也会用同一套逻辑刷新；这里在启动时检查一次，避免用户不进页面就一直拿旧清单。 */
 async function syncManifest(reason: string): Promise<{ ok: boolean; message: string }> {
   try {
@@ -31,12 +59,18 @@ async function syncManifest(reason: string): Promise<{ ok: boolean; message: str
     if (age !== null && age < 5 * 60 * 1000) {
       return { ok: true, message: `清单刚同步过（${Math.round(age / 1000)} 秒前），跳过 ${reason}` };
     }
+    const before = await readCache(fsLike, CACHE_PATH);
     const mirrors = await loadMirrorBases(httpLike);
     const result = await pullManifest(
       { http: httpLike, fs: fsLike, cachePath: CACHE_PATH, timeoutSeconds: MIRROR_TIMEOUT_SECONDS },
       manifestCandidates(mirrors)
     );
+    const added = addedTitles(before ? before.manifest : null, result.cache.manifest);
     log(`福利清单已刷新（${reason}）：${result.cache.manifest.items.length} 条，来源 ${result.usedUrl}`);
+    if (added.length > 0) {
+      log(`发现新福利：${added.join('、')}`);
+      await tipNewPerks(added);
+    }
     return { ok: true, message: `已刷新 ${result.cache.manifest.items.length} 条` };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -66,9 +100,26 @@ async function ensureProvider(reason: string): Promise<void> {
   }
 }
 
+/** QuWork 本地网关与提供商：启动时初始化一次，失败不阻塞福利清单同步。 */
+async function ensureQuwork(reason: string): Promise<void> {
+  try {
+    await quwork.init();
+    log(`QuWork 网关就绪（${reason}）`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`QuWork 初始化失败（${reason}）：${message}`);
+  }
+}
+
 async function boot(reason: string): Promise<Record<string, unknown>> {
   await ensureProvider(reason);
-  return { ...(await syncManifest(reason)) };
+  const manifest = await syncManifest(reason);
+  void ensureQuwork(reason);
+  return { ...manifest };
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 const handlers: Record<string, PluginHandler> = {
@@ -78,6 +129,28 @@ const handlers: Record<string, PluginHandler> = {
   'sync.now': async () => {
     await ensureProvider('manual');
     return syncManifest('manual');
+  },
+  'quwork.state': async () => {
+    await ensureQuwork('state');
+    return quwork.state();
+  },
+  'quwork.sendCode': async (args) => {
+    return quwork.sendCode(text(args.phone));
+  },
+  'quwork.login': async (args) => {
+    return quwork.login(text(args.phone), text(args.code));
+  },
+  'quwork.logout': async () => {
+    await quwork.logout();
+    return { ok: true, state: await quwork.state() };
+  },
+  'quwork.refresh': async () => {
+    await quwork.refreshPoints();
+    return quwork.state();
+  },
+  'quwork.refreshModels': async () => {
+    const result = await quwork.refreshModels();
+    return { ...result, state: await quwork.state() };
   }
 };
 

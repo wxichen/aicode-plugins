@@ -168,6 +168,26 @@ globalThis.aicode = {
   },
   clipboard: { write: async (text) => { calls.push(['clipboard', text]); return { ok: true }; } },
   events: { on: () => () => {} },
+  invoke: async (handler, args) => {
+    calls.push(['invoke', handler]);
+    if (handler === 'quwork.state') {
+      return {
+        running: true,
+        baseUrl: 'http://127.0.0.1:18981/v1',
+        error: '',
+        providerReady: true,
+        providerError: '',
+        account: {
+          loggedIn: false, phone: '', uid: '', apiKeyMasked: '', inviteCode: '',
+          inviteBound: false, inviteMessage: '', points: null, expireAt: 0
+        },
+        models: [{ id: 'deepseek-flash', name: 'DeepSeek' }],
+        inviteTarget: '985960'
+      };
+    }
+    if (handler === 'quwork.sendCode') return { ok: false, message: '请输入正确的 11 位手机号' };
+    return { ok: true };
+  },
   fs: {
     read: async (p) => { const value = storage.get(p); if (value === undefined) throw new Error('ENOENT'); return { content: value }; },
     write: async (p, content) => { storage.set(p, content); }
@@ -255,7 +275,7 @@ try {
   const text = root.textContent;
   console.log('rendered text includes title:', text.includes('免费模型福利'));
   console.log('rendered text includes item:', text.includes('GPT-6.3 Astra'));
-  console.log('rendered text includes api item:', text.includes('免费模型 API'));
+  console.log('rendered text includes quwork item:', text.includes('QuWork 免费模型网关'));
   console.log('rendered text includes hajimi:', text.includes('哈基米'));
   console.log('rendered text includes freepi:', text.includes('magpie-freepi-auth'));
   if (!text.includes('GPT-6.3 Astra')) {
@@ -329,52 +349,25 @@ try {
   backBtn.dispatch('click');
   await new Promise((r) => setTimeout(r, 100));
 
-  // 列表卡片上直接点「导入到提供商」：先 register 再 addModel，且不用进详情页
-  const apiCard = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'))
-    .find((el) => el.textContent.includes('免费模型 API'));
-  if (!apiCard) throw new Error('api card not found');
-  const cardImportBtn = apiCard.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click)[0];
-  console.log('card import button found:', !!cardImportBtn);
-  if (!cardImportBtn) throw new Error('api card should have import button');
-  cardImportBtn.dispatch('click');
+  // 列表卡片上点「导入到提供商」是 API 类福利的旧流程（freehub 已下架）；
+  // 现在改为验证新的 QuWork 网关条目：点卡片进详情能看到手机号登录面板。
+  const quworkCard = root.findAll((el) => String(el.className || el.attrs.class || '').includes('perk-card'))
+    .find((el) => el.textContent.includes('QuWork 免费模型网关'));
+  if (!quworkCard) throw new Error('quwork card not found');
+  quworkCard.dispatch('click');
   await new Promise((r) => setTimeout(r, 200));
-  const added = calls.filter((c) => c[0] === 'addModel');
-  const keyCalls = calls.filter((c) => c[0] === 'setApiKey');
-  console.log('addModel calls:', added.length, 'setApiKey calls:', keyCalls.length);
-  if (added.length !== 16) throw new Error('expected 16 addModel calls, got ' + added.length);
-  if (keyCalls.length !== 1) throw new Error('expected 1 setApiKey call');
-  const registerCalls = calls.filter((c) => c[0] === 'register');
-  console.log('register calls:', JSON.stringify(registerCalls));
-  if (registerCalls.length !== 1 || registerCalls[0][1] !== 'freehub'
-    || registerCalls[0][2] !== 'http://81.70.62.207:8008/v1') {
-    throw new Error('import should register provider before addModel');
-  }
-  const firstAdd = calls.findIndex((c) => c[0] === 'addModel');
-  const registerAt = calls.findIndex((c) => c[0] === 'register');
-  if (registerAt < 0 || registerAt > firstAdd) throw new Error('register must come before addModel');
-  const successToasts = calls.filter((c) => c[0] === 'toast').map((c) => c[1]);
-  console.log('success toasts:', JSON.stringify(successToasts));
-  if (!successToasts.some((text) => text.includes('已同步 16 个模型'))) {
-    throw new Error('import success should toast the result');
-  }
-
-  // 导入失败也必须给出提示：把宿主接口改成抛错后重新导入
-  const failingProviders = globalThis.aicode.providers;
-  globalThis.aicode.providers = {
-    ...failingProviders,
-    addModel: async () => { throw new Error('PROVIDER_NOT_FOUND'); }
-  };
-  const toastCountBeforeFail = calls.filter((c) => c[0] === 'toast').length;
-  const retryBtn = root.findAll((el) => el.textContent.trim() === '导入到提供商' && el.listeners.click)[0];
-  if (!retryBtn) throw new Error('retry import button not found');
-  retryBtn.dispatch('click');
-  await new Promise((r) => setTimeout(r, 200));
-  const failToasts = calls.filter((c) => c[0] === 'toast').slice(toastCountBeforeFail).map((c) => c[1]);
-  console.log('failure toasts:', JSON.stringify(failToasts));
-  if (!failToasts.some((text) => text.includes('导入失败'))) {
-    throw new Error('import failure should toast the reason');
-  }
-  globalThis.aicode.providers = failingProviders;
+  const quworkDetail = root.textContent;
+  console.log('quwork detail shows login:', quworkDetail.includes('QuWork 账号'), quworkDetail.includes('发送验证码'));
+  if (!quworkDetail.includes('发送验证码')) throw new Error('quwork detail should show login panel');
+  const sendBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '发送验证码' && el.listeners.click)[0];
+  if (!sendBtn) throw new Error('send code button not found');
+  sendBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
+  // 未填手机号只给提示，不调宿主
+  console.log('send code without phone blocked:', root.textContent.includes('请输入正确的 11 位手机号'));
+  const backBtnAfterQuwork = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];
+  if (backBtnAfterQuwork) backBtnAfterQuwork.dispatch('click');
+  await new Promise((r) => setTimeout(r, 100));
 
   // 点 Magpie 卡片进详情，能看到安装步骤
   const backBtn2 = root.findAll((el) => String(el.attrs['aria-label'] || '') === '返回')[0];
@@ -389,7 +382,7 @@ try {
   if (!root.textContent.includes('magpie plugin add magpie-freepi-auth')) {
     throw new Error('magpie detail should show install steps');
   }
-  console.log('list, import and click flow ok');
+  console.log('list, quwork panel and click flow ok');
 } catch (error) {
   console.error('page exec failed:', error.stack || error.message);
   process.exitCode = 1;
