@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-25T11:40:00+08:00",
+  "updatedAt": "2026-12-25T16:08:00+08:00",
   "items": [
     {
       "id": "pirten-developer",
@@ -21,7 +21,7 @@
       "links": [
         {
           "label": "打开 Pirten 开发者计划",
-          "url": "https://free.pirten.com/?ref=5QQUMHSB"
+          "url": "https://free.pirten.com/?ref=ZBJ2JP8S"
         }
       ],
       "note": "这是商业合作而非公益：要授权把自己的脱敏编程对话用于 AI 模型训练及向第三方有偿许可（脱敏前会遮盖手机号/邮箱/地址/人名等，命中真实密钥直接判不合格）。只适合跑泄露了也无所谓的个人小项目，不要发公司或客户代码、他人隐私、密码密钥；交互内容会跨境传输到 France (OVH) / 美国弗吉尼亚。"
