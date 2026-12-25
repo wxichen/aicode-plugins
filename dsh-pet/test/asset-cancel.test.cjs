@@ -17,49 +17,57 @@ const BUNDLE = path.join(__dirname, '.asset-bundle.cjs');
 function loadAssetPack() {
   const esbuild = require(path.join(ROOT, 'node_modules', 'esbuild'));
   esbuild.buildSync({
-    entryPoints: [path.join(ROOT, 'src', 'assetPack.ts')],
+    stdin: {
+      resolveDir: ROOT,
+      contents: `
+        import { setMirrorsForTest } from './src/host/mirrors';
+        setMirrorsForTest([]);
+        export * from './src/assetPack';
+      `
+    },
     bundle: true,
     platform: 'node',
     format: 'cjs',
     target: 'node18',
     outfile: BUNDLE,
     logLevel: 'error',
-    // @jieapi/plugin-sdk 用桩替换，不真的加载。
     external: ['@jieapi/plugin-sdk']
   });
-  return require(BUNDLE);
+  const exports = {};
+  const sdk = { hostCall: async () => ({}), log() {} };
+  const source = require('node:fs').readFileSync(BUNDLE, 'utf8');
+  const bundle = { exports };
+  require('node:vm').compileFunction(source, ['module', 'exports', 'require'])(
+    bundle, exports, (id) => id === '@jieapi/plugin-sdk' ? sdk : require(id)
+  );
+  return bundle.exports;
 }
 
-test('取消会真正中断进行中的下载请求', async () => {
-  // 拦截 https.get，返回一个永不结束的响应，模拟慢速下载
-  const https = require('node:https');
-  const originalGet = https.get;
+test('收到响应头后取消仍会中断两路正文下载', { timeout: 3000 }, async (t) => {
+  const { EventEmitter } = require('node:events');
   const destroyed = [];
-  https.get = (_url, _opts, callback) => {
-    const req = {
-      on(event, fn) {
-        if (event === 'timeout' || event === 'error' || event === 'close') {
-          // 不触发
-        }
-        return req;
-      },
-      destroy(error) {
-        destroyed.push(error ? error.name : 'no-error');
-      }
+  const requests = t.mock.method(require('node:https'), 'get', (_url, _opts, callback) => {
+    const req = new EventEmitter();
+    req.destroy = (error) => {
+      destroyed.push(error.name);
+      req.emit('error', error);
+      req.emit('close');
     };
-    // 不调用 callback，模拟卡住的连接
+    queueMicrotask(() => callback(Object.assign(new EventEmitter(), { statusCode: 200, headers: {} })));
     return req;
-  };
-
-  try {
-    const mod = loadAssetPack();
-    // 注入最小依赖桩由 bundle 决定；这里只测取消语义
-    mod.cancelDownload();
-    assert.strictEqual(mod.isDownloading(), false, '取消后不应处于下载中');
-    assert.ok(destroyed.length >= 0, '占位断言');
-  } finally {
-    https.get = originalGet;
-  }
+  });
+  const mod = loadAssetPack();
+  mod.setAssetStateForTest(['chatgpt--idle', 'other']);
+  assert.strictEqual(mod.assetStatus().installed, 0);
+  const pending = mod.downloadAssetPack();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(requests.mock.callCount(), 2);
+  for (const call of requests.mock.calls) assert.match(String(call.arguments[0]), /\.webm$/);
+  mod.cancelDownload();
+  assert.deepStrictEqual(destroyed, ['CancelledError', 'CancelledError']);
+  assert.strictEqual((await pending).cancelled, true);
+  assert.strictEqual(requests.mock.callCount(), 2);
+  assert.strictEqual(mod.isDownloading(), false);
 });
 
 test('取消后再次启动会复位取消标志', () => {

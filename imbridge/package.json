@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-im-bridge",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.6.2",
   "description": "AiCode 即时通讯桥接插件 wxichen.imbridge",
   "type": "module",
   "scripts": {

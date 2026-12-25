@@ -21,7 +21,9 @@
             @click="toggleSlot(index)"
           >
             <span>{{ currentSlotLabel(index) }}</span>
-            <span class="slot-caret">{{ openSlot === index ? '▴' : '▾' }}</span>
+            <svg class="slot-caret" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
           <div v-if="openSlot === index" class="slot-options">
             <button
@@ -30,11 +32,14 @@
               type="button"
               class="slot-option"
               :class="{ active: item.value === slot }"
+              :aria-pressed="item.value === slot"
               :disabled="item.disabled"
               @click="pickSlot(index, item.value)"
             >
               <span>{{ item.label }}</span>
-              <span v-if="item.value === slot" class="slot-check">✓</span>
+              <svg v-if="item.value === slot" class="slot-check" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m5 12 5 5L20 7" />
+              </svg>
             </button>
           </div>
         </div>
@@ -81,13 +86,13 @@
           <div class="role-actions">
             <button
               v-if="!role.installed"
-              class="sp-btn ghost"
+              class="sp-btn"
               :disabled="isQueuedRole(role.id) || role.installed"
               @click="emitDownloadRole(role.id)"
             >{{ actionLabel(role) }}</button>
             <button
               v-else
-              class="sp-btn ghost"
+              class="sp-btn danger"
               :disabled="busy || isDownloadingRole(role.id)"
               @click="emitRemoveRole(role.id)"
             >删除素材</button>
@@ -279,9 +284,15 @@ function emitCancelDownloads(): void {
 
 <style>
 .slot-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+@media (min-width: 680px) {
+  .slot-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 .slot-row {
@@ -296,30 +307,32 @@ function emitCancelDownloads(): void {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 9px 11px;
-  font-size: 0.84rem;
-  font-family: inherit;
-  color: inherit;
-  background: var(--aicode-bg, #fafafa);
-  border: 1px solid rgba(120, 120, 120, 0.28);
-  border-radius: 10px;
+  padding: 9px 12px;
+  min-height: 44px;
+  background: var(--sp-fill);
+  border: 1px solid var(--sp-border);
+  border-radius: 11px;
   text-align: left;
-  cursor: pointer;
 }
 
-.slot-caret {
-  opacity: 0.55;
-  font-size: 0.72rem;
+.slot-caret, .slot-check {
+  flex: none;
 }
+
+.slot-caret { color: var(--sp-muted); }
+.slot-trigger[aria-expanded="true"] { border-color: var(--sp-primary); }
+.slot-trigger[aria-expanded="true"] .slot-caret { transform: rotate(180deg); }
 
 .slot-options {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 4px;
-  border: 1px solid rgba(120, 120, 120, 0.2);
-  border-radius: 10px;
-  background: var(--aicode-surface, #fff);
+  border: 1px solid var(--sp-line);
+  border-radius: 12px;
+  background: var(--sp-surface);
+  max-height: 46vh;
+  overflow-y: auto;
 }
 
 .slot-option {
@@ -328,29 +341,19 @@ function emitCancelDownloads(): void {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 8px 9px;
-  font-size: 0.82rem;
-  font-family: inherit;
-  color: inherit;
+  flex: none;
+  min-height: 42px;
+  padding: 8px 10px;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   text-align: left;
-  cursor: pointer;
 }
 
 .slot-option.active {
-  background: rgba(74, 91, 214, 0.08);
-  color: var(--aicode-primary, #4a5bd6);
-}
-
-.slot-option[disabled] {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.slot-check {
-  font-size: 0.8rem;
+  background: var(--sp-tint);
+  color: var(--sp-accent);
+  font-weight: 600;
 }
 
 .slot-head {
@@ -360,83 +363,57 @@ function emitCancelDownloads(): void {
 }
 
 .slot-title {
-  font-size: 0.82rem;
+  font-size: 0.875rem;
   font-weight: 600;
 }
 
-.slot-empty {
-  font-size: 0.72rem;
-  opacity: 0.55;
+.slot-empty, .role-meta, .role-progress-row {
+  font-size: 0.75rem;
+  color: var(--sp-muted);
 }
 
 .role-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 12px;
+  margin: 12px 0;
 }
 
 .role-card {
-  border: 1px solid rgba(120, 120, 120, 0.28);
-  border-radius: 10px;
-  padding: 8px;
+  border: 1px solid var(--sp-line);
+  border-radius: 16px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.role-card.installed {
-  border-color: var(--aicode-primary, #4a5bd6);
+  gap: 8px;
 }
 
 .role-card.active {
-  background: rgba(74, 91, 214, 0.08);
+  border-color: var(--sp-primary);
+  background: var(--sp-tint);
 }
 
 .role-card-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
-.role-name {
-  font-size: 0.82rem;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.role-tag {
-  font-size: 0.66rem;
-  padding: 1px 5px;
-  border-radius: 6px;
-  border: 1px dashed rgba(120, 120, 120, 0.4);
-  opacity: 0.7;
-}
-
-.role-tag.ok {
-  border-style: solid;
-  border-color: var(--aicode-primary, #4a5bd6);
-  opacity: 1;
-}
-
-.role-meta {
-  font-size: 0.68rem;
-  opacity: 0.6;
-}
+.role-name { font-weight: 600; }
+.role-card.active .role-name { color: var(--sp-accent); }
+.role-card .role-tag { padding: 2px 7px; gap: 5px; }
 
 .role-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 2px;
+  margin-top: auto;
 }
 
 .role-actions .sp-btn {
-  padding: 3px 7px;
-  font-size: 0.7rem;
+  padding: 7px 10px;
+  min-height: 40px;
+  font-size: 0.8125rem;
 }
 
 .role-progress {
@@ -448,11 +425,20 @@ function emitCancelDownloads(): void {
 .role-progress-row {
   display: flex;
   justify-content: space-between;
-  font-size: 0.66rem;
-  opacity: 0.65;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
-.role-progress .sp-bar {
-  height: 4px;
+.role-progress .sp-bar { height: 4px; }
+
+@media (max-width: 400px) {
+  .role-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(6rem, 40%);
+    gap: 4px 8px;
+  }
+  .role-card-head { justify-content: start; gap: 6px; }
+  .role-actions { grid-area: 1 / 2 / 3 / 3; align-self: center; margin-top: 0; }
+  .role-progress { grid-column: 1 / -1; margin-top: 4px; }
 }
 </style>

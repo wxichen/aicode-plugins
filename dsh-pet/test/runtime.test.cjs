@@ -305,6 +305,13 @@ async function run() {
     if (!condition) failures.push(message);
   };
 
+  const savedConfig = files.get('data://config.json');
+  files.set('data://config.json', '{');
+  const unread = await invokeHandler('ui.pet.state');
+  check(unread.ready === false && !unread.settings, '读取失败时不应返回可编辑的默认配置');
+  check(!calls.some((item) => item.created), '尚未读到配置时不应按默认值创建浮层');
+  files.set('data://config.json', savedConfig);
+
   const boot = await invokeHandler('hooks.boot');
   check(boot && boot.ok === true, 'hooks.boot 未成功');
 
@@ -316,7 +323,7 @@ async function run() {
 
   // 旧配置迁移：顶层 bubbleDurationMs / idleWhisper 应搬进新分组
   const stateResult = await invokeHandler('ui.pet.state');
-  check(Boolean(stateResult && stateResult.settings), 'ui.pet.state 缺少 settings');
+  check(stateResult.ready === true && Boolean(stateResult.settings), '配置重试后 ui.pet.state 应就绪');
   const settings = stateResult.settings;
   check(settings.petName === '测试桌宠', '配置未读取');
   check(settings.behavior.idleWhisper === true, '旧 idleWhisper 未迁移');

@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-dsh-pet",
   "private": true,
-  "version": "1.6.10",
+  "version": "1.6.11",
   "description": "AiCode 桌宠插件 wxichen.dsh-pet",
   "scripts": {
     "build": "node build.mjs",

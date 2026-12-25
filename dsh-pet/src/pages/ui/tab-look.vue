@@ -1,26 +1,7 @@
 <template>
   <div>
-    <div class="sp-grid">
-      <div class="sp-card">
-        <span class="sp-k">角色大小</span>
-        <span class="sp-v">{{ size }} dp</span>
-      </div>
-      <div class="sp-card">
-        <span class="sp-k">显示面积</span>
-        <span class="sp-v">{{ areaPercent }}%</span>
-      </div>
-      <div class="sp-card">
-        <span class="sp-k">浮层</span>
-        <span class="sp-v">{{ overlayText }}</span>
-      </div>
-      <div class="sp-card">
-        <span class="sp-k">心情值</span>
-        <span class="sp-v">{{ mood }} / 100</span>
-      </div>
-    </div>
-
     <div class="sp-block">
-      <h2>显示</h2>
+      <h2>显示 <small>浮层：{{ overlayText }}</small></h2>
       <SwitchRow v-model="enabled" title="启用桌宠" subtitle="关闭会移除系统悬浮窗，配置保留" @update:model-value="emitSave" />
       <SwitchRow v-model="autoStart" title="随 App 启动" subtitle="打开 AiCode 时自动创建桌宠浮层" @update:model-value="emitSave" />
       <SwitchRow v-model="alwaysOnTop" title="始终置顶" subtitle="关闭后只在 AiCode 位于前台时显示" @update:model-value="emitSave" />
@@ -37,6 +18,7 @@
         </div>
         <input
           v-model.number="sizeValue"
+          aria-label="角色大小"
           class="sp-slider"
           type="range"
           :min="SIZE_MIN"
@@ -54,6 +36,7 @@
         </div>
         <input
           v-model.number="areaValue"
+          aria-label="悬浮窗完整度"
           class="sp-slider"
           type="range"
           min="0"
@@ -80,6 +63,7 @@
           <!-- 直接 v-model 到 props 是非法的；用事件回写到父组件持有的对象。 -->
           <input
             :value="props.settings.pet.areaInset[dir.key]"
+            :aria-label="dir.label"
             class="sp-slider"
             type="range"
             :min="INSET_MIN"

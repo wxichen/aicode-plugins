@@ -14,6 +14,7 @@
         <label>文字位置（{{ workStatusPosition }}%）</label>
         <input
           v-model.number="workStatusPosition"
+          aria-label="文字位置"
           class="sp-slider"
           type="range"
           :min="WORK_STATUS_POS_MIN"
@@ -39,6 +40,7 @@
         <label>文字大小（{{ workStatusSize }}）</label>
         <input
           v-model.number="workStatusSize"
+          aria-label="文字大小"
           class="sp-slider"
           type="range"
           :min="WORK_STATUS_TEXT_MIN"
@@ -54,6 +56,7 @@
         <label>描边强度（{{ workStatusOutline }}）</label>
         <input
           v-model.number="workStatusOutline"
+          aria-label="描边强度"
           class="sp-slider"
           type="range"
           :min="WORK_STATUS_OUTLINE_MIN"
@@ -63,14 +66,14 @@
           @change="onSlideCommit"
         />
         <p class="sp-hint">
-          描边就是给文字周围描一圈反差色边。这个滑块只改**粗细**，不透明度不变；调到 0 就没有描边。
+          描边就是给文字周围描一圈反差色边。这个滑块只改<strong>粗细</strong>，不透明度不变；调到 0 就没有描边。
         </p>
       </div>
 
       <div v-if="workStatusText" class="sp-field">
         <label>文字颜色</label>
         <div class="sp-row">
-          <input v-model="workStatusColor" class="sp-color" type="color" @change="emitSave" />
+          <input v-model="workStatusColor" aria-label="文字颜色" class="sp-color" type="color" @change="emitSave" />
           <span class="sp-color-value">{{ workStatusColor }}</span>
         </div>
         <p class="sp-hint">壁纸偏浅选深色字，偏深选浅色字。</p>
@@ -81,6 +84,7 @@
         <div class="sp-row">
           <input
             :value="workStatusOutlineColor || autoOutlineColorValue"
+            aria-label="描边颜色"
             class="sp-color"
             type="color"
             @input="onOutlineColorInput"
@@ -103,6 +107,7 @@
         <label>投影强度（{{ workStatusShadow }}）</label>
         <input
           v-model.number="workStatusShadow"
+          aria-label="投影强度"
           class="sp-slider"
           type="range"
           :min="WORK_STATUS_SHADOW_MIN"
@@ -121,7 +126,7 @@
         <p class="sp-hint">
           留空使用默认。执行工具那一项可用 <code>{tool}</code> 代表工具名。
         </p>
-        <button class="sp-toggle" type="button" @click="textsOpen = !textsOpen">
+        <button class="sp-toggle" type="button" :aria-expanded="textsOpen" @click="textsOpen = !textsOpen">
           {{ textsOpen ? '收起' : '展开自定义' }}
         </button>
         <div v-if="textsOpen" class="sp-texts">
@@ -129,6 +134,7 @@
             <span class="sp-row-label">{{ item.label }}</span>
             <input
               v-model="item.model.value"
+              :aria-label="item.label"
               class="sp-input"
               :placeholder="item.placeholder"
               maxlength="40"
@@ -155,6 +161,7 @@
             min="2"
             max="600"
             :value="idleMinText"
+            aria-label="最短动作间隔（秒）"
             @input="onIdleMinInput(($event.target as HTMLInputElement).value)"
             @change="commitIdleMin"
           />
@@ -165,6 +172,7 @@
             min="2"
             max="900"
             :value="idleMaxText"
+            aria-label="最长动作间隔（秒）"
             @input="onIdleMaxInput(($event.target as HTMLInputElement).value)"
             @change="commitIdleMax"
           />
@@ -179,13 +187,14 @@
 
       <div v-if="idleWhisper" class="sp-field">
         <label>碎碎念间隔（分钟）</label>
-        <input v-model.number="whisperIntervalMinutes" class="sp-input num" type="number" min="1" max="720" @change="emitSave" />
+        <input v-model.number="whisperIntervalMinutes" aria-label="碎碎念间隔（分钟）" class="sp-input num" type="number" min="1" max="720" @change="emitSave" />
       </div>
 
       <div class="sp-field">
         <label>自动入睡（分钟）</label>
         <input
           v-model.number="autoSleepMinutes"
+          aria-label="自动入睡（分钟）"
           class="sp-input num"
           type="number"
           min="0"
@@ -201,7 +210,7 @@
       <h2>手感</h2>
       <div class="sp-field">
         <label>点击后安静（秒）</label>
-        <input v-model.number="tapQuietSec" class="sp-input num" type="number" min="0" max="60" @change="emitSave" />
+        <input v-model.number="tapQuietSec" aria-label="点击后安静（秒）" class="sp-input num" type="number" min="0" max="60" @change="emitSave" />
         <p class="sp-hint">点一下之后这段时间内不抽随机动作，避免刚点完就自己跑开。</p>
       </div>
     </div>

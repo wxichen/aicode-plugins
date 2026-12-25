@@ -3,13 +3,14 @@
     <div class="sp-block">
       <h2>身份</h2>
       <div class="sp-field">
-        <label>桌宠名字</label>
-        <input v-model="nameValue" class="sp-input" placeholder="蓝毛小女仆" @change="emitSave" />
+        <label for="pet-name">桌宠名字</label>
+        <input id="pet-name" v-model="nameValue" class="sp-input" placeholder="蓝毛小女仆" @change="emitSave" />
         <p class="sp-hint">没有文字气泡，名字只用于通知与语音的自我介绍。</p>
       </div>
       <div class="sp-field">
-        <label>人设</label>
+        <label for="pet-persona">人设</label>
         <textarea
+          id="pet-persona"
           v-model="personaValue"
           class="sp-input"
           rows="4"
@@ -36,14 +37,14 @@
 
       <template v-if="settings.voice.mode === 'auto'">
         <div class="sp-field">
-          <label>供应商</label>
-          <select class="sp-input" :value="voiceProviderId" @change="onProviderPick">
+          <label for="voice-provider">供应商</label>
+          <select id="voice-provider" class="sp-input" :value="voiceProviderId" @change="onProviderPick">
             <option v-for="item in providerOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
           </select>
         </div>
         <div class="sp-field">
-          <label>模型</label>
-          <select class="sp-input" :value="voiceModel" @change="onModelPick">
+          <label for="voice-model">模型</label>
+          <select id="voice-model" class="sp-input" :value="voiceModel" @change="onModelPick">
             <option v-for="item in modelOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
           </select>
         </div>
@@ -67,6 +68,7 @@
             :key="item.value"
             class="sp-choice"
             :class="{ active: ttsDraft.provider === item.value }"
+            :aria-pressed="ttsDraft.provider === item.value"
             @click="pickTtsKind(item.value as TtsProvider)"
           >
             <span class="sp-choice-title">{{ item.label }}</span>
@@ -77,15 +79,15 @@
 
       <template v-if="ttsDraft.provider === 'mcp'">
         <div class="sp-field">
-          <label>MCP 工具名</label>
-          <input v-model="ttsDraft.mcpTool" class="sp-input" placeholder="speak" />
+          <label for="tts-mcp-tool">MCP 工具名</label>
+          <input id="tts-mcp-tool" v-model="ttsDraft.mcpTool" class="sp-input" placeholder="speak" />
           <p class="sp-hint">
             需由已连接的 MCP 服务器提供「文字进、音频 base64 出」的工具，参数名按 <code>input</code> 与 <code>voice</code> 传递。
           </p>
         </div>
         <div class="sp-field">
-          <label>音色（可留空）</label>
-          <input v-model="ttsDraft.mcpVoice" class="sp-input" placeholder="工具默认音色" />
+          <label for="tts-mcp-voice">音色（可留空）</label>
+          <input id="tts-mcp-voice" v-model="ttsDraft.mcpVoice" class="sp-input" placeholder="工具默认音色" />
         </div>
         <p class="sp-hint">
           MCP 单次回包上限 256 KiB，音频会以 base64 返回，因此每句台词要比直连 TTS 更短；超长的句子会被跳过朗读。
@@ -95,23 +97,24 @@
 
       <template v-else-if="ttsDraft.provider !== 'none'">
         <div class="sp-field">
-          <label>模型</label>
-          <input v-model="ttsDraft.model" class="sp-input" placeholder="gpt-4o-mini-tts" />
+          <label for="tts-model">模型</label>
+          <input id="tts-model" v-model="ttsDraft.model" class="sp-input" placeholder="gpt-4o-mini-tts" />
         </div>
         <div class="sp-field">
-          <label>音色</label>
-          <input v-model="ttsDraft.voice" class="sp-input" placeholder="alloy" />
+          <label for="tts-voice">音色</label>
+          <input id="tts-voice" v-model="ttsDraft.voice" class="sp-input" placeholder="alloy" />
         </div>
         <div class="sp-field">
-          <label>API 地址{{ ttsDraft.provider === 'custom' ? '（必填）' : '（可留空）' }}</label>
-          <input v-model="ttsDraft.baseUrl" class="sp-input" placeholder="https://api.openai.com/v1" />
+          <label for="tts-url">API 地址{{ ttsDraft.provider === 'custom' ? '（必填）' : '（可留空）' }}</label>
+          <input id="tts-url" v-model="ttsDraft.baseUrl" class="sp-input" placeholder="https://api.openai.com/v1" />
           <p v-if="ttsDraft.provider === 'custom'" class="sp-hint">
             填到 <code>/v1</code> 为止，请求会发到 <code>基址/audio/speech</code>。
           </p>
         </div>
         <div class="sp-field">
-          <label>API Key</label>
+          <label for="tts-key">API Key</label>
           <input
+            id="tts-key"
             v-model="ttsKeyInputValue"
             class="sp-input"
             type="password"

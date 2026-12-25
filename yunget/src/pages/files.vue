@@ -1,24 +1,25 @@
 <template>
   <div class="page">
     <header>
-      <div>
-        <h1>网盘文件</h1>
-        <p class="sub">{{ subtitle }}</p>
-      </div>
-      <span class="badge" :class="badgeClass">{{ badgeText }}</span>
+      <svg class="page-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 6a2 2 0 0 1 2-2H9l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2zM3 10h18" />
+      </svg>
+      <h1>网盘文件</h1>
+      <p class="sub">{{ subtitle }}</p>
+      <span role="status" class="badge" :class="badgeClass">{{ badgeText }}</span>
     </header>
 
     <section class="grid">
       <div class="card"><span class="k">当前平台</span><span class="v">{{ platformName }}</span></div>
-      <div class="card"><span class="k">当前目录</span><span class="v">{{ currentPath || '根目录' }}</span></div>
+      <div class="card"><span class="k">当前目录</span><span class="v path">{{ currentPath || '根目录' }}</span></div>
       <div class="card"><span class="k">条目</span><span class="v">{{ files.length }}</span></div>
       <div class="card"><span class="k">下载中</span><span class="v">{{ activeJobs }}</span></div>
     </section>
 
     <section class="tabs">
-      <button class="tab" :class="{ active: tab === 'drive' }" @click="switchTab('drive')">个人网盘</button>
-      <button class="tab" :class="{ active: tab === 'share' }" @click="switchTab('share')">分享链接</button>
-      <button class="tab" :class="{ active: tab === 'jobs' }" @click="switchTab('jobs')">下载任务</button>
+      <button class="tab" :disabled="busy" :aria-pressed="tab === 'drive'" :class="{ active: tab === 'drive' }" @click="switchTab('drive')">个人网盘</button>
+      <button class="tab" :disabled="busy" :aria-pressed="tab === 'share'" :class="{ active: tab === 'share' }" @click="switchTab('share')">分享链接</button>
+      <button class="tab" :disabled="busy" :aria-pressed="tab === 'jobs'" :class="{ active: tab === 'jobs' }" @click="switchTab('jobs')">下载任务</button>
     </section>
 
     <section v-if="tab !== 'jobs'" class="platform-grid">
@@ -26,15 +27,16 @@
         v-for="item in platforms"
         :key="item.platform"
         class="btn"
-        :class="{ primary: item.platform === platform }"
+        :class="{ connected: item.loggedIn }"
+        :aria-pressed="item.platform === platform"
         :disabled="busy"
         @click="switchPlatform(item.platform)"
       >
-        {{ item.name }}<span v-if="!item.loggedIn" class="dot"> ·未登录</span>
+        <span>{{ item.name }}</span><span class="platform-status">{{ item.loggedIn ? '已登录' : '未登录' }}</span>
       </button>
     </section>
 
-    <p v-if="errorLine" class="hint err">{{ errorLine }}</p>
+    <p v-if="errorLine" role="alert" class="hint err">{{ errorLine }}</p>
 
     <section v-if="clipHint" class="card-block clip-hint">
       <div class="row" style="margin: 0">
@@ -66,11 +68,11 @@
     <section v-if="tab !== 'jobs'" class="card-block">
       <div class="row" style="margin: 0 0 12px">
         <button v-if="parentId" class="mini" :disabled="busy" @click="goUp">上一级</button>
-        <input v-model="keywordInput" class="text-input" style="flex: 1 1 140px" type="text" placeholder="搜索文件名" />
-        <button class="mini" :disabled="busy" @click="load">搜索 / 刷新</button>
+        <input v-if="tab === 'drive'" v-model="keywordInput" class="text-input" style="flex: 1 1 140px" type="text" placeholder="搜索文件名" />
+        <button v-if="tab === 'drive'" class="mini" :disabled="busy" @click="load">搜索 / 刷新</button>
       </div>
 
-      <div v-if="ops.mkdir && !shareContext" class="row" style="margin: 0 0 10px">
+      <div v-if="tab === 'drive' && ops.mkdir && !shareContext" class="row" style="margin: 0 0 10px">
         <input
           v-model="newFolderInput"
           class="text-input"
@@ -84,7 +86,7 @@
         </button>
       </div>
 
-      <div v-if="downloadable.length > 0" class="row" style="margin: 0 0 10px">
+      <div v-if="downloadable.length > 0" class="selection-bar">
         <button class="mini" :disabled="busy" @click="toggleSelectAll">
           {{ allSelected ? '取消全选' : '全选' }}
         </button>
@@ -116,6 +118,7 @@
             <label class="pick" @click.stop>
               <input
                 type="checkbox"
+                :aria-label="`选择 ${item.name}`"
                 :checked="selected.has(item.id)"
                 :disabled="busy"
                 @change="toggleSelect(item)"
@@ -129,6 +132,7 @@
               <template v-if="renamingKey === itemKey(item)">
                 <input
                   v-model="renameInput"
+                  aria-label="文件新名称"
                   class="text-input"
                   style="width: 100%"
                   type="text"
@@ -139,15 +143,22 @@
               </template>
               <template v-else>
                 <span class="file-name-row">
-                  <span class="file-name">{{ item.isDir ? '📁' : '📄' }} {{ item.name }}</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                    <path v-if="item.isDir" d="M3 5h7l3 3h8v11H3z" />
+                    <path v-else d="M5 3h9l5 5v13H5zM14 3v6h5" />
+                  </svg>
+                  <span class="file-name" :title="item.name">{{ item.name }}</span>
                   <button
                     v-if="ops.rename && !shareContext"
                     class="rename-icon"
                     :disabled="busy"
                     title="改名"
+                    :aria-label="`改名 ${item.name}`"
                     @click.stop="startRename(item)"
                   >
-                    ✎
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m4 15 12-12 5 5-12 12-6 1zM13 6l5 5" />
+                    </svg>
                   </button>
                 </span>
                 <span class="file-meta">{{ item.isDir ? '文件夹' : item.sizeText }}</span>
@@ -170,7 +181,8 @@
           <button
             v-if="ops.delete && !shareContext && renamingKey !== itemKey(item)"
             class="swipe-delete"
-            :disabled="busy"
+            :aria-label="`删除 ${item.name}`"
+            :disabled="busy || swipedKey !== itemKey(item)"
             title="删除"
             @click.stop="deleteOne(item)"
           >
@@ -190,7 +202,7 @@
     <section v-if="tab === 'jobs'" class="card-block">
       <h2>下载任务</h2>
       <div class="actions" style="margin: 0 0 12px">
-        <button class="mini" :disabled="busy" @click="refreshJobs">刷新</button>
+        <button class="mini" :disabled="busy" @click="refreshJobs()">刷新</button>
         <button class="mini" :disabled="busy" @click="clearJobs">清空已完成</button>
       </div>
       <p v-if="engine" class="hint" :class="{ warn: engine.suggestAria2 }">
@@ -240,7 +252,7 @@
       </div>
     </section>
 
-    <div class="toast" :class="{ show: toastVisible }">{{ toastText }}</div>
+    <div class="toast" role="status" :class="{ show: toastVisible }">{{ toastVisible ? toastText : '' }}</div>
   </div>
 </template>
 
@@ -316,7 +328,7 @@ const parentId = ref('');
 /** 从根到当前目录的路径，供「当前目录」显示名字而不是内部 id。 */
 const breadcrumb = ref<Array<{ id: string; name: string }>>([]);
 /** 当前浏览的是分享时，记住分享 id 与提取码，进子目录要复用。 */
-const shareContext = ref<{ shareId: string; password: string; trail: string[] } | null>(null);
+const shareContext = ref<{ link: string; password: string; trail: string[] } | null>(null);
 /** 多选：存 id，选中状态与列表项一一对应。 */
 const selected = ref<Set<string>>(new Set());
 const keywordInput = ref('');
@@ -381,16 +393,19 @@ const badgeClass = computed(() => {
   if (busy.value) return 'busy';
   return loggedIn.value ? 'running' : 'error';
 });
-const subtitle = computed(() => '浏览个人网盘、解析分享链接，或把取到的直链交给下载器');
+const subtitle = computed(() => '浏览网盘、解析分享链接与管理下载');
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+let toastTimer = 0;
 function toast(text: string): void {
+  if (disposed) return;
   toastText.value = text;
   toastVisible.value = true;
-  window.setTimeout(() => {
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
     toastVisible.value = false;
   }, 2200);
 }
@@ -424,7 +439,7 @@ async function refreshStatus(): Promise<void> {
   platforms.value = status.platforms;
   if (status.engine) engine.value = status.engine;
   const first = status.platforms.find((item) => item.loggedIn);
-  if (first && !status.platforms.find((item) => item.platform === platform.value)?.loggedIn) {
+  if (!shareContext.value && first && !status.platforms.find((item) => item.platform === platform.value)?.loggedIn) {
     platform.value = first.platform;
   }
   await refreshOps();
@@ -459,23 +474,31 @@ async function load(): Promise<void> {
     errorLine.value = message(error);
     files.value = [];
   } finally {
+    if (renamingKey.value && !files.value.some((item) => itemKey(item) === renamingKey.value)) cancelRename();
+    if (selected.value.size) selected.value = new Set(selectedItems.value.map((item) => item.id));
     busy.value = false;
   }
 }
 
 function switchTab(next: 'drive' | 'share' | 'jobs'): void {
+  if (busy.value) return;
   tab.value = next;
+  if (next === 'jobs') {
+    void refreshJobs();
+    return;
+  }
+  if ((next === 'drive') === Boolean(shareContext.value)) resetDirectory();
   if (next === 'drive') void load();
-  else if (next === 'jobs') void refreshJobs();
 }
 
 function clearSelection(): void {
   selected.value = new Set();
 }
 
-async function switchPlatform(next: Platform): Promise<void> {
-  platform.value = next;
+function resetDirectory(): void {
   shareContext.value = null;
+  swipedKey.value = null;
+  errorLine.value = '';
   parentId.value = '';
   breadcrumb.value = [];
   keywordInput.value = '';
@@ -483,8 +506,19 @@ async function switchPlatform(next: Platform): Promise<void> {
   newFolderInput.value = '';
   cancelRename();
   clearSelection();
-  await refreshOps();
-  if (tab.value === 'drive') await load();
+}
+
+async function switchPlatform(next: Platform): Promise<void> {
+  if (busy.value) return;
+  platform.value = next;
+  resetDirectory();
+  busy.value = true;
+  try {
+    await refreshOps();
+    if (tab.value === 'drive') await load();
+  } finally {
+    busy.value = false;
+  }
 }
 
 /** 列表项的复合键：不同层的条目可能同名，不能只用 name。 */
@@ -513,7 +547,7 @@ function onRowClick(item: FileItem): void {
     swipedKey.value = null;
     return;
   }
-  if (item.isDir && !renamingKey.value) {
+  if (!busy.value && item.isDir && !renamingKey.value) {
     void openFolder(item);
   }
 }
@@ -556,6 +590,7 @@ function onTouchEnd(item: FileItem, event: TouchEvent): void {
 
 /** 新建文件夹。成功后清空输入并刷新目录。 */
 async function createFolder(): Promise<void> {
+  if (busy.value) return;
   const name = newFolderInput.value.trim();
   if (!name) {
     toast('先填写文件夹名');
@@ -592,6 +627,7 @@ function cancelRename(): void {
 }
 
 async function commitRename(item: FileItem): Promise<void> {
+  if (busy.value) return;
   const next = renameInput.value.trim();
   if (!next) {
     toast('名字不能为空');
@@ -682,7 +718,7 @@ async function openFolder(item: FileItem): Promise<void> {
     errorLine.value = '';
     try {
       const result = (await api.invoke('ui.resolve', {
-        link: linkInput.value.trim(),
+        link: context.link,
         password: context.password,
         parentId: item.id
       })) as { files: FileItem[] };
@@ -707,15 +743,16 @@ async function openFolder(item: FileItem): Promise<void> {
 async function goUp(): Promise<void> {
   if (shareContext.value) {
     const context = shareContext.value;
-    const back = context.trail.pop() ?? '0';
+    const back = context.trail[context.trail.length - 1] ?? '0';
     busy.value = true;
     errorLine.value = '';
     try {
       const result = (await api.invoke('ui.resolve', {
-        link: linkInput.value.trim(),
+        link: context.link,
         password: context.password,
         parentId: back
       })) as { files: FileItem[] };
+      context.trail.pop();
       parentId.value = back === '0' ? '' : back;
       breadcrumb.value = breadcrumb.value.slice(0, -1);
       files.value = result.files;
@@ -733,6 +770,7 @@ async function goUp(): Promise<void> {
     parentId.value = parentIdOf(breadcrumb.value);
   }
   breadcrumb.value = breadcrumb.value.slice(0, -1);
+  cancelRename();
   clearSelection();
   void load();
 }
@@ -746,14 +784,12 @@ async function resolveShare(): Promise<void> {
   busy.value = true;
   errorLine.value = '';
   try {
-    const result = (await api.invoke('ui.resolve', {
-      link,
-      password: passwordInput.value.trim()
-    })) as { platform: Platform; files: FileItem[] };
+    const password = passwordInput.value.trim();
+    const result = (await api.invoke('ui.resolve', { link, password })) as { platform: Platform; files: FileItem[] };
     platform.value = result.platform;
     files.value = result.files;
     parentId.value = '';
-    shareContext.value = { shareId: '', password: passwordInput.value.trim(), trail: [] };
+    shareContext.value = { link, password, trail: [] };
     breadcrumb.value = [];
     clearSelection();
     await refreshStatus();
@@ -786,7 +822,7 @@ async function download(item: FileItem): Promise<void> {
   try {
     await api.invoke('ui.download', downloadArgs(item));
     toast('已创建下载任务');
-    await refreshJobs();
+    await refreshJobs(true);
   } catch (error) {
     toast('下载失败：' + message(error));
   } finally {
@@ -820,7 +856,7 @@ async function downloadSelected(): Promise<void> {
       }
     }
     clearSelection();
-    await refreshJobs();
+    await refreshJobs(true);
     if (failures.length === 0) {
       toast(`已创建 ${ok} 个下载任务`);
     } else {
@@ -848,12 +884,21 @@ function toggleSelectAll(): void {
   selected.value = new Set(files.value.map((item) => item.id));
 }
 
-async function refreshJobs(): Promise<void> {
+let disposed = false;
+let jobsRequest: symbol | null = null;
+
+async function refreshJobs(afterChange = false): Promise<void> {
+  // 任务变更后必须重新取快照，之前的轮询结果即使晚到也已失效。
+  if (disposed || (jobsRequest && !afterChange)) return;
+  const request = Symbol();
+  jobsRequest = request;
   try {
     const result = (await api.invoke('ui.jobs', {})) as { jobs: Job[] };
-    jobs.value = result.jobs;
+    if (jobsRequest === request) jobs.value = result.jobs;
   } catch (error) {
-    errorLine.value = message(error);
+    if (jobsRequest === request) errorLine.value = message(error);
+  } finally {
+    if (jobsRequest === request) jobsRequest = null;
   }
 }
 
@@ -861,7 +906,7 @@ async function cancel(id: string): Promise<void> {
   busy.value = true;
   try {
     await api.invoke('ui.cancelJob', { id });
-    await refreshJobs();
+    await refreshJobs(true);
   } catch (error) {
     toast('取消失败：' + message(error));
   } finally {
@@ -874,7 +919,7 @@ async function clearJobs(): Promise<void> {
   try {
     const result = (await api.invoke('ui.clearJobs', {})) as { removed: number };
     toast(`已清理 ${result.removed} 条记录`);
-    await refreshJobs();
+    await refreshJobs(true);
   } catch (error) {
     toast('清理失败：' + message(error));
   } finally {
@@ -931,7 +976,7 @@ async function readClipboard(silent: boolean): Promise<void> {
 function useClipboardLink(): void {
   const hint = clipHint.value;
   if (!hint) return;
-  tab.value = 'share';
+  switchTab('share');
   linkInput.value = hint.password ? `${hint.url}\n提取码: ${hint.password}` : hint.url;
   passwordInput.value = hint.password;
   dismissClipHint();
@@ -944,17 +989,28 @@ function dismissClipHint(): void {
 
 let timer = 0;
 onMounted(async () => {
-  await refreshStatus();
+  busy.value = true;
+  try {
+    await refreshStatus();
+  } catch (error) {
+    errorLine.value = message(error);
+  } finally {
+    busy.value = false;
+  }
   await refreshJobs();
+  if (disposed) return;
   // 打开页面时读一次剪贴板，只做本地链接识别，不自动发起解析。
   void readClipboard(true);
   // 点列表以外的区域收起左滑，否则删除按钮会一直露着。
   document.addEventListener('click', onDocumentClick);
   timer = window.setInterval(() => {
-    if (tab.value === 'jobs') void refreshJobs();
+    if (!document.hidden && tab.value === 'jobs' && !busy.value) void refreshJobs();
   }, 2000);
 });
 onUnmounted(() => {
+  disposed = true;
+  jobsRequest = null;
+  window.clearTimeout(toastTimer);
   if (timer) window.clearInterval(timer);
   document.removeEventListener('click', onDocumentClick);
 });

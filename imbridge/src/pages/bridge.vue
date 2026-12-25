@@ -1,44 +1,55 @@
 <template>
   <div class="page">
     <header class="head">
+      <svg class="head-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6 15l-3.5 2.5V6A3 3 0 0 1 5.5 3h10a3 3 0 0 1 3 3v1M6.5 8H13M6.5 11H8" />
+        <path d="M13 10h6a2.5 2.5 0 0 1 2.5 2.5V21l-3.5-2.5h-5a2.5 2.5 0 0 1-2.5-2.5v-3.5A2.5 2.5 0 0 1 13 10Z" />
+      </svg>
       <div class="head-main">
         <h1>桥接</h1>
         <p class="sub">{{ overviewText }}</p>
       </div>
-      <span v-if="status.pendingApprovals > 0" class="pill warn">
+      <span v-if="status.pendingApprovals > 0" class="pill warn" role="status">
         <span class="dot"></span>待审批 {{ status.pendingApprovals }}
       </span>
-      <span v-else-if="status.error" class="pill warn"><span class="dot"></span>有异常</span>
+      <span v-else-if="status.error" class="pill err" role="status"><span class="dot"></span>有异常</span>
     </header>
 
     <aicode-segmented
       v-model="tab"
       :options="tabs"
       class="tabbar"
+      aria-label="桥接导航"
     />
 
     <!-- ───────────────────────── 账号 ───────────────────────── -->
     <template v-if="tab === 'accounts'">
-      <div class="list-head">
-        <span class="list-title">机器人账号</span>
+      <div class="list-head" :class="{ empty: status.accounts.length === 0 }">
+        <svg v-if="status.accounts.length === 0" class="bot-icon" viewBox="0 0 48 48" aria-hidden="true">
+          <rect x="8" y="14" width="32" height="24" rx="8" />
+          <path d="M24 14V8m-3 0h6M8 23H4v7h4m32-7h4v7h-4M17 23v3m14-3v3m-11 5q4 3 8 0" />
+        </svg>
+        <h2 class="list-title">机器人账号</h2>
+        <p v-if="status.accounts.length === 0" class="sub">还没有账号，加一个 QQ 或微信就能用</p>
         <span class="list-actions">
-          <aicode-button compact :disabled="busy" @click="addAccount('qq')">+ QQ</aicode-button>
-          <aicode-button compact :disabled="busy" @click="addAccount('weixin')">+ 微信</aicode-button>
+          <aicode-button compact aria-label="添加 QQ 账号" :disabled="busy" @click="addAccount('qq')">+ QQ</aicode-button>
+          <aicode-button compact aria-label="添加微信账号" :disabled="busy" @click="addAccount('weixin')">+ 微信</aicode-button>
         </span>
       </div>
-
-      <aicode-empty v-if="status.accounts.length === 0" text="还没有账号，加一个 QQ 或微信就能用" />
 
       <article v-for="account in status.accounts" :key="account.id" class="card">
         <div class="card-top">
           <span class="tag" :class="{ wx: account.kind === 'weixin' }">
             {{ account.kind === 'qq' ? 'QQ' : '微信' }}
           </span>
-          <span class="name">{{ account.label }}</span>
-          <span class="state" :class="stateClass(account)">
-            <i></i>{{ stateText(account) }}
-          </span>
+          <div class="account-main">
+            <span class="name">{{ account.label }}</span>
+            <span class="state" :class="stateClass(account)">
+              <i class="dot"></i>{{ stateText(account) }}
+            </span>
+          </div>
           <aicode-switch
+            :aria-label="`启用 ${account.label}`"
             :model-value="account.enabled"
             :disabled="busy"
             @update:model-value="(value: boolean) => toggleAccount(account.id, value)"
@@ -70,7 +81,7 @@
           <div class="actions">
             <aicode-button
               v-if="!isScanning(account)"
-              variant="filled"
+              variant="primary"
               compact
               :disabled="busy"
               @click="accountAction(account.id, 'login')"
@@ -80,7 +91,7 @@
             <aicode-button v-else compact :disabled="busy" @click="accountAction(account.id, 'cancelLogin')">
               取消
             </aicode-button>
-            <aicode-button compact @click="toggleDetail(account.id)">
+            <aicode-button compact :aria-expanded="!!expanded[account.id]" @click="toggleDetail(account.id)">
               {{ expanded[account.id] ? '收起' : '详情' }}
             </aicode-button>
           </div>
@@ -89,7 +100,7 @@
         <!-- 已配置凭证：只给一个主操作 -->
         <div v-else class="actions">
           <aicode-button
-            variant="filled"
+            variant="primary"
             compact
             :disabled="busy"
             @click="accountAction(account.id, account.connected ? 'connect' : 'connect')"
@@ -99,7 +110,7 @@
           <aicode-button v-if="account.connected" compact :disabled="busy" @click="accountAction(account.id, 'disconnect')">
             断开
           </aicode-button>
-          <aicode-button compact @click="toggleDetail(account.id)">
+          <aicode-button compact :aria-expanded="!!expanded[account.id]" @click="toggleDetail(account.id)">
             {{ expanded[account.id] ? '收起' : '详情' }}
           </aicode-button>
         </div>
@@ -110,7 +121,7 @@
             <span class="detail-label">固定会话</span>
             <span class="detail-right">
               <span class="detail-value">{{ account.sessionTitle || '未设置' }}</span>
-              <aicode-button compact :disabled="busy" @click="openSessionPicker(account.id)">选择</aicode-button>
+              <aicode-button compact :disabled="busy" :aria-expanded="pickerFor === account.id" @click="openSessionPicker(account.id)">选择</aicode-button>
               <aicode-button
                 v-if="account.sessionId"
                 compact
@@ -140,10 +151,11 @@
             </div>
           </div>
 
-          <div class="detail-row">
-            <span class="detail-label">名称</span>
+          <div class="field">
+            <label :for="`label-${account.id}`">名称</label>
             <input
-              class="rename-input"
+              :id="`label-${account.id}`"
+              class="input"
               :value="account.label"
               :disabled="busy"
               @change="renameAccount(account.id, ($event.target as HTMLInputElement).value)"
@@ -152,12 +164,13 @@
 
           <template v-if="account.kind === 'qq'">
             <div class="field">
-              <label>AppID</label>
-              <input v-model="accountInputs[account.id].appId" class="input" placeholder="如 102012345" />
+              <label :for="`app-id-${account.id}`">AppID</label>
+              <input :id="`app-id-${account.id}`" v-model="accountInputs[account.id].appId" class="input" placeholder="如 102012345" />
             </div>
             <div class="field">
-              <label>AppSecret</label>
+              <label :for="`secret-${account.id}`">AppSecret</label>
               <input
+                :id="`secret-${account.id}`"
                 v-model="accountInputs[account.id].appSecret"
                 class="input"
                 type="password"
@@ -165,7 +178,7 @@
               />
             </div>
             <div class="actions">
-              <aicode-button compact :disabled="busy" @click="saveAccountCredential(account.id)">保存凭证</aicode-button>
+              <aicode-button variant="primary" compact :disabled="busy" @click="saveAccountCredential(account.id)">保存凭证</aicode-button>
               <aicode-button compact :disabled="busy" @click="accountAction(account.id, 'logout')">退出登录</aicode-button>
             </div>
           </template>
@@ -176,7 +189,7 @@
 
           <div class="detail-row danger-row">
             <span class="detail-label">删除后凭证与绑定一起清掉</span>
-            <aicode-button compact @click="removeAccount(account.id)">删除账号</aicode-button>
+            <aicode-button variant="danger" compact @click="removeAccount(account.id)">删除账号</aicode-button>
           </div>
         </div>
       </article>
@@ -188,14 +201,18 @@
     </template>
 
     <!-- ───────────────────────── 设置 ───────────────────────── -->
+    <p v-else-if="!configReady" class="muted-line" role="status">{{ configError || '正在读取设置…' }}</p>
     <template v-else>
       <div class="group">
-        <button class="group-row" @click="toggle('reply')">
+        <button class="group-row" :aria-expanded="open.reply" @click="toggle('reply')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 5-6 6 6 6v-4c6 0 9 1 12 6 0-6-3-10-12-10Z" />
+          </svg>
           <span class="group-main">
             <span class="group-title">回传方式</span>
             <span class="group-value">QQ {{ replyModeShort(config.replyMode.qq) }} · 微信 {{ replyModeShort(config.replyMode.weixin) }}</span>
           </span>
-          <span class="chev" :class="{ open: open.reply }">›</span>
+          <span class="chev" aria-hidden="true"></span>
         </button>
 
         <div v-if="open.reply" class="group-body">
@@ -223,8 +240,9 @@
 
           <div class="grid">
             <div class="field">
-              <label>单条最大字数</label>
+              <label for="chunk">单条最大字数</label>
               <input
+                id="chunk"
                 class="input"
                 type="number"
                 :value="config.maxChunkChars"
@@ -232,8 +250,9 @@
               />
             </div>
             <div class="field">
-              <label>增量间隔（毫秒）</label>
+              <label for="interval">增量间隔（毫秒）</label>
               <input
+                id="interval"
                 class="input"
                 type="number"
                 :value="config.streamIntervalMs"
@@ -241,8 +260,9 @@
               />
             </div>
             <div class="field">
-              <label>长段落兜底字数</label>
+              <label for="min-chars">长段落兜底字数</label>
               <input
+                id="min-chars"
                 class="input"
                 type="number"
                 :value="config.streamMinChars"
@@ -256,20 +276,23 @@
               收到消息先回「正在处理」
               <em>会占用一条回复额度，长任务时建议关闭</em>
             </span>
-            <aicode-switch v-model="config.typingHint" @update:model-value="save" />
+            <aicode-switch v-model="config.typingHint" aria-label="收到消息先回「正在处理」" @update:model-value="save" />
           </div>
         </div>
       </div>
 
       <div class="group">
-        <button class="group-row" @click="toggle('allow')">
+        <button class="group-row" :aria-expanded="open.allow" @click="toggle('allow')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Zm-3.5 9.5 2.5 2.6 5-5.2" />
+          </svg>
           <span class="group-main">
             <span class="group-title">来源白名单</span>
-            <span class="group-value">
+            <span class="group-value" :class="{ err: config.allowList.allowAll }">
               {{ config.allowList.allowAll ? '允许所有来源' : `${qqUserCount} 个 QQ 用户` }}
             </span>
           </span>
-          <span class="chev" :class="{ open: open.allow }">›</span>
+          <span class="chev" aria-hidden="true"></span>
         </button>
 
         <div v-if="open.allow" class="group-body">
@@ -277,12 +300,12 @@
             只有名单里的 QQ 账号能让 AiCode 开工。微信不用名单：一个 bot 只有扫码人自己能聊。
           </p>
 
-          <div class="row-toggle">
+          <div class="row-toggle danger-row">
             <span>
               允许所有来源
-              <em>危险：任何能私聊到机器人的账号都能驱动 AiCode</em>
+              <em id="allow-warning">危险：任何能私聊到机器人的账号都能驱动 AiCode</em>
             </span>
-            <aicode-switch v-model="config.allowList.allowAll" @update:model-value="saveAllowList" />
+            <aicode-switch :model-value="config.allowList.allowAll" :disabled="busy" aria-label="允许所有来源" aria-describedby="allow-warning" @update:model-value="saveAllowList" />
           </div>
 
           <aicode-field label="QQ 用户 openid">
@@ -290,20 +313,24 @@
           </aicode-field>
 
           <div class="actions">
-            <aicode-button compact :disabled="busy" @click="saveAllowList">保存白名单</aicode-button>
+            <aicode-button variant="primary" compact :disabled="busy" @click="saveAllowList()">保存白名单</aicode-button>
           </div>
         </div>
       </div>
 
       <div class="group">
-        <button class="group-row" @click="toggle('groups')">
+        <button class="group-row" :aria-expanded="open.groups" @click="toggle('groups')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="8" r="4" />
+            <path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1m0-16a4 4 0 0 1 0 8m2 2a5 5 0 0 1 4 5v1" />
+          </svg>
           <span class="group-main">
             <span class="group-title">QQ 群聊</span>
             <span class="group-value">
               {{ config.qqGroups.enabled ? `${config.qqGroups.groupIds.length} 个群` : '已关闭' }}
             </span>
           </span>
-          <span class="chev" :class="{ open: open.groups }">›</span>
+          <span class="chev" aria-hidden="true"></span>
         </button>
 
         <div v-if="open.groups" class="group-body">
@@ -318,7 +345,9 @@
               <em>关闭时，所有群消息一律不响应</em>
             </span>
             <aicode-switch
-              v-model="config.qqGroups.enabled"
+              :model-value="config.qqGroups.enabled"
+              :disabled="busy"
+              aria-label="启用群聊"
               @update:model-value="saveGroups"
             />
           </div>
@@ -338,38 +367,45 @@
           </div>
 
           <div class="actions">
-            <aicode-button compact :disabled="busy" @click="saveGroups">保存群聊设置</aicode-button>
+            <aicode-button variant="primary" compact :disabled="busy" @click="saveGroups()">保存群聊设置</aicode-button>
           </div>
         </div>
       </div>
 
       <div class="group">
-        <button class="group-row" @click="toggle('tools')">
+        <button class="group-row" :aria-expanded="open.tools" @click="toggle('tools')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.5 7a6 6 0 0 1-7.7 7.6l-6.3 6.3a2.5 2.5 0 0 1-3.5-3.5l6.3-6.3A6 6 0 0 1 17 3.4L13.5 7l3.4 3.4Z" />
+          </svg>
           <span class="group-main">
             <span class="group-title">自动放行的工具</span>
             <span class="group-value">{{ config.autoAllowTools.length }} 项</span>
           </span>
-          <span class="chev" :class="{ open: open.tools }">›</span>
+          <span class="chev" aria-hidden="true"></span>
         </button>
 
         <div v-if="open.tools" class="group-body">
-          <p class="muted-line">
-            这些工具不弹审批直接执行。其余工具会推到聊天里，等你回 /allow 或 /deny。
+          <p class="muted-line" id="tools-warning">
+            <strong>这些工具不弹审批直接执行。</strong>其余工具会推到聊天里，等你回 /allow 或 /deny。
           </p>
-          <aicode-textarea v-model="allowText" placeholder="readFile, list, search" />
+          <aicode-textarea aria-label="自动放行的工具" aria-describedby="tools-warning" v-model="allowText" placeholder="readFile, list, search" />
           <div class="actions">
-            <aicode-button compact :disabled="busy" @click="saveAllow">保存</aicode-button>
+            <aicode-button variant="primary" compact :disabled="busy" @click="saveAllow">保存</aicode-button>
           </div>
         </div>
       </div>
 
       <div class="group">
-        <button class="group-row" @click="toggle('commands')">
+        <button class="group-row" :aria-expanded="open.commands" @click="toggle('commands')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="3" />
+            <path d="m6.5 9 3 3-3 3M13 15h4" />
+          </svg>
           <span class="group-main">
             <span class="group-title">可用指令</span>
             <span class="group-value">{{ commands.length }} 项</span>
           </span>
-          <span class="chev" :class="{ open: open.commands }">›</span>
+          <span class="chev" aria-hidden="true"></span>
         </button>
 
         <div v-if="open.commands" class="group-body">
@@ -498,6 +534,60 @@ const config = reactive<BridgeConfig>({
   typingHint: false
 });
 
+type QuickConfig = Pick<
+  BridgeConfig,
+  'replyMode' | 'streamMinChars' | 'maxChunkChars' | 'streamIntervalMs' | 'typingHint'
+>;
+const REPLY_MODES: ReplyMode[] = ['complete', 'stream', 'summary'];
+
+function quickSnapshot(): QuickConfig {
+  return {
+    replyMode: { qq: config.replyMode.qq, weixin: config.replyMode.weixin },
+    streamMinChars: config.streamMinChars,
+    maxChunkChars: config.maxChunkChars,
+    streamIntervalMs: config.streamIntervalMs,
+    typingHint: config.typingHint
+  };
+}
+
+let savedQuick = quickSnapshot();
+
+function sameQuickValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function acceptedQuick(submitted: QuickConfig, result: Partial<BridgeConfig> | null | undefined): QuickConfig {
+  const accepted: QuickConfig = { ...submitted, replyMode: { ...submitted.replyMode } };
+  if (!result || typeof result !== 'object') return accepted;
+  for (const key of ['streamMinChars', 'maxChunkChars', 'streamIntervalMs'] as const) {
+    const value = result[key];
+    if (typeof value === 'number' && Number.isFinite(value)) accepted[key] = value;
+  }
+  if (typeof result.typingHint === 'boolean') accepted.typingHint = result.typingHint;
+  if (result.replyMode && typeof result.replyMode === 'object') {
+    if (result.replyMode.qq && REPLY_MODES.includes(result.replyMode.qq)) accepted.replyMode.qq = result.replyMode.qq;
+    if (result.replyMode.weixin && REPLY_MODES.includes(result.replyMode.weixin)) accepted.replyMode.weixin = result.replyMode.weixin;
+  }
+  return accepted;
+}
+
+function commitQuick(submitted: QuickConfig, accepted: QuickConfig): void {
+  if (sameQuickValue(config.replyMode, submitted.replyMode)) config.replyMode = { ...accepted.replyMode };
+  if (config.streamMinChars === submitted.streamMinChars) config.streamMinChars = accepted.streamMinChars;
+  if (config.maxChunkChars === submitted.maxChunkChars) config.maxChunkChars = accepted.maxChunkChars;
+  if (config.streamIntervalMs === submitted.streamIntervalMs) config.streamIntervalMs = accepted.streamIntervalMs;
+  if (config.typingHint === submitted.typingHint) config.typingHint = accepted.typingHint;
+  savedQuick = accepted;
+}
+
+function rollbackQuick(submitted: QuickConfig): void {
+  if (sameQuickValue(config.replyMode, submitted.replyMode)) config.replyMode = { ...savedQuick.replyMode };
+  if (config.streamMinChars === submitted.streamMinChars) config.streamMinChars = savedQuick.streamMinChars;
+  if (config.maxChunkChars === submitted.maxChunkChars) config.maxChunkChars = savedQuick.maxChunkChars;
+  if (config.streamIntervalMs === submitted.streamIntervalMs) config.streamIntervalMs = savedQuick.streamIntervalMs;
+  if (config.typingHint === submitted.typingHint) config.typingHint = savedQuick.typingHint;
+}
+
 /** 二维码在页面内本地生成，不把登录/绑定链接发给任何第三方服务。 */
 function renderQr(url: string): string {
   if (!url) return '';
@@ -516,8 +606,16 @@ function accountFlow(account: AccountView): QrFlow {
   return account.kind === 'qq' ? account.qqBind : account.weixinLogin;
 }
 
+const qrImages = new Map<string, { url: string; image: string }>();
+
 function accountFlowImage(account: AccountView): string {
-  return renderQr(accountFlow(account).qrcode ?? '');
+  const url = accountFlow(account).qrcode ?? '';
+  if (!url) return '';
+  const cached = qrImages.get(account.id);
+  if (cached?.url === url) return cached.image;
+  const image = renderQr(url);
+  qrImages.set(account.id, { url, image });
+  return image;
 }
 
 /** 账号卡右上角的状态：一句短语 + 一个颜色点，不再堆徽标。 */
@@ -677,15 +775,25 @@ const hostCommands = [
 const commands = [...bridgeCommands, ...hostCommands];
 
 let timer: number | undefined;
+let statusRequest: symbol | null = null;
+let disposed = false;
 
 async function invoke<T>(handler: string, args?: Record<string, unknown>): Promise<T> {
   return (await aicode.invoke(handler, args ?? {})) as T;
 }
 
 async function refresh(): Promise<void> {
+  if (disposed) return;
+  const request = Symbol();
+  statusRequest = request;
   try {
     const next = await invoke<BridgeStatus>('ui.status');
+    if (request !== statusRequest) return;
     Object.assign(status, next);
+    for (const id of qrImages.keys()) {
+      const account = next.accounts?.find((item) => item.id === id);
+      if (!account || !accountFlow(account).active || !accountFlow(account).qrcode) qrImages.delete(id);
+    }
     for (const account of next.accounts ?? []) {
       const input = ensureInput(account.id);
       if (!input.appId) input.appId = account.externalId ?? '';
@@ -694,9 +802,14 @@ async function refresh(): Promise<void> {
       if (flow?.active && expanded[account.id] === undefined) expanded[account.id] = false;
     }
   } catch (error) {
-    status.error = error instanceof Error ? error.message : String(error);
+    if (request === statusRequest) status.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === statusRequest) statusRequest = null;
   }
 }
+
+const configReady = ref(false);
+const configError = ref('');
 
 async function loadConfig(): Promise<void> {
   try {
@@ -720,8 +833,10 @@ async function loadConfig(): Promise<void> {
     const groups = next.qqGroups ?? { enabled: false, groupIds: [] };
     config.qqGroups = { enabled: groups.enabled === true, groupIds: groups.groupIds ?? [] };
     qqGroupIds.value = (groups.groupIds ?? []).join('\n');
-  } catch {
-    // 首次安装还没写入时用默认值
+    savedQuick = quickSnapshot();
+    configReady.value = true;
+  } catch (error) {
+    configError.value = '设置读取失败，请重新打开页面：' + (error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -817,22 +932,20 @@ function bindSession(accountId: string, sessionId: string, sessionTitle = ''): P
   });
 }
 
-function saveAllowList(): Promise<void> {
+function saveAllowList(allowAll = config.allowList.allowAll): Promise<void> {
   return withBusy(async () => {
-    await invoke('ui.saveConfig', {
-      allowAll: config.allowList.allowAll,
-      qqUsers: qqUsers.value
-    });
+    const result = await invoke<Partial<BridgeConfig>>('ui.saveConfig', { allowAll, qqUsers: qqUsers.value });
+    if (result?.allowList) config.allowList = result.allowList;
+    else config.allowList.allowAll = allowAll;
     aicode.toast('白名单已保存');
   });
 }
 
-function saveGroups(): Promise<void> {
+function saveGroups(enabled = config.qqGroups.enabled): Promise<void> {
   return withBusy(async () => {
-    await invoke('ui.saveConfig', {
-      qqGroupsEnabled: config.qqGroups.enabled,
-      qqGroupIds: qqGroupIds.value
-    });
+    const result = await invoke<Partial<BridgeConfig>>('ui.saveConfig', { qqGroupsEnabled: enabled, qqGroupIds: qqGroupIds.value });
+    if (result?.qqGroups) config.qqGroups = result.qqGroups;
+    else config.qqGroups.enabled = enabled;
     aicode.toast('群聊设置已保存');
   });
 }
@@ -872,28 +985,45 @@ function onIntervalChange(value: string): void {
   }
 }
 
-async function save(): Promise<void> {
-  try {
-    await invoke('ui.saveConfig', {
-      replyMode: config.replyMode,
-      streamMinChars: config.streamMinChars,
-      maxChunkChars: config.maxChunkChars,
-      streamIntervalMs: config.streamIntervalMs,
-      typingHint: config.typingHint
-    });
-  } catch (error) {
-    aicode.toast(error instanceof Error ? error.message : String(error));
+let quickSaveTask: Promise<void> | null = null;
+let quickSaveQueued = false;
+
+function save(): Promise<void> {
+  if (!configReady.value) return Promise.resolve();
+  quickSaveQueued = true;
+  if (!quickSaveTask) {
+    quickSaveTask = Promise.resolve()
+      .then(flushQuick)
+      .finally(() => {
+        quickSaveTask = null;
+      });
   }
+  return quickSaveTask;
+}
+
+async function flushQuick(): Promise<void> {
+  do {
+    quickSaveQueued = false;
+    const submitted = quickSnapshot();
+    try {
+      const result = await invoke<Partial<BridgeConfig>>('ui.saveConfig', submitted);
+      commitQuick(submitted, acceptedQuick(submitted, result));
+    } catch (error) {
+      rollbackQuick(submitted);
+      aicode.toast(error instanceof Error ? error.message : String(error));
+    }
+  } while (quickSaveQueued);
 }
 
 async function saveAllow(): Promise<void> {
   await withBusy(async () => {
-    const list = allowText.value
+    const submitted = allowText.value;
+    const list = submitted
       .split(/[,，\s]+/)
       .map((item) => item.trim())
       .filter(Boolean);
     await invoke('ui.saveConfig', { autoAllowTools: list });
-    allowText.value = list.join(', ');
+    if (allowText.value === submitted) allowText.value = list.join(', ');
     config.autoAllowTools = list;
     aicode.toast('白名单已保存');
   });
@@ -901,17 +1031,23 @@ async function saveAllow(): Promise<void> {
 
 onMounted(async () => {
   await Promise.all([refresh(), loadConfig()]);
-  timer = window.setInterval(refresh, 3000);
+  if (disposed) return;
+  timer = window.setInterval(() => {
+    if (!document.hidden && !busy.value && !statusRequest) void refresh();
+  }, 3000);
 });
 
 onUnmounted(() => {
-  if (timer) window.clearInterval(timer);
+  disposed = true;
+  statusRequest = null;
+  if (timer !== undefined) window.clearInterval(timer);
 });
 </script>
 
 <style>
 :root {
   color-scheme: light dark;
+  font-size: calc(16px * var(--aicode-font-scale, 1));
 }
 
 * {
@@ -923,69 +1059,141 @@ body {
   background: var(--aicode-page-bg, var(--aicode-bg));
   color: var(--aicode-on-surface);
   font-family: var(--aicode-font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  font-size: 0.875rem;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
 .page {
   max-width: 720px;
   margin: 0 auto;
-  padding: 14px 14px 40px;
+  --gutter: clamp(12px, 4vw, 20px);
+  --soft: var(--aicode-primary-soft, var(--aicode-surface-variant));
+  padding: calc(18px + env(safe-area-inset-top, 0px))
+    calc(var(--gutter) + env(safe-area-inset-right, 0px))
+    calc(32px + env(safe-area-inset-bottom, 0px))
+    calc(var(--gutter) + env(safe-area-inset-left, 0px));
+  overflow-wrap: anywhere;
+}
+
+.page button {
+  overflow-wrap: anywhere;
+}
+
+.page .aicode-button {
+  max-width: 100%;
+  min-height: 40px;
+  padding: 7px 13px;
+  border-radius: 11px;
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.page :focus-visible {
+  outline: 2px solid var(--aicode-primary);
+  outline-offset: 2px;
+}
+
+.page svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  color: var(--aicode-primary);
 }
 
 /* ── 页头 ─────────────────────────────────────── */
 
 .head {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 2px 2px 12px;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 0 2px 16px;
+}
+
+.head-icon {
+  width: 40px;
+  height: 40px;
+  padding: 8px;
+  background: var(--soft);
+  border-radius: 12px;
 }
 
 .head-main {
+  flex: 1 1 min(8rem, 70%);
   min-width: 0;
 }
 
 .head h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 1.375rem;
+  line-height: 1.25;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 
 .sub {
-  margin: 4px 0 0;
-  font-size: 12.5px;
+  margin: 2px 0 0;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
   line-height: 1.5;
 }
 
 .pill {
-  flex: none;
+  max-width: 100%;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 5px 11px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 0.8125rem;
   background: var(--aicode-surface);
   color: var(--aicode-on-surface-variant);
 }
 
 .pill.warn {
   color: var(--aicode-warning);
+  color: color-mix(in srgb, var(--aicode-warning) 66%, var(--aicode-on-surface));
   background: color-mix(in srgb, var(--aicode-warning) 11%, var(--aicode-surface));
 }
 
-.pill .dot {
+.pill.err {
+  background: color-mix(in srgb, var(--aicode-error) 10%, transparent);
+}
+
+.dot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
-.tabbar {
-  margin-bottom: 14px;
+.page .tabbar {
+  height: auto;
+  margin-bottom: 16px;
+  border-radius: 13px;
+}
+
+.tabbar .aicode-segment {
+  height: auto;
+  min-height: 40px;
+  padding: 7px 8px;
+  border-radius: 10px;
+}
+
+.tabbar .aicode-segmented-thumb {
+  border-radius: 10px;
+  box-shadow: 0 1px 3px var(--aicode-subtle-border);
+}
+
+.tabbar .aicode-segment[aria-pressed="true"] {
+  color: var(--aicode-primary);
 }
 
 /* ── 列表头 ───────────────────────────────────── */
@@ -994,29 +1202,70 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 2px 9px;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 
 .list-title {
-  font-size: 12.5px;
+  margin: 0;
+  font-size: 1rem;
   font-weight: 600;
-  color: var(--aicode-subtle-text);
-  letter-spacing: 0.01em;
 }
 
 .list-actions {
   display: flex;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.list-actions .aicode-button {
+  flex: 1 0 auto;
+  color: var(--aicode-primary);
+  background: var(--soft);
+  border-color: transparent;
+}
+
+.list-head.empty {
+  flex-direction: column;
+  gap: 5px;
+  padding: 26px var(--gutter);
+  text-align: center;
+}
+
+.page .bot-icon {
+  width: 56px;
+  height: 56px;
+  padding: 6px;
+  margin-bottom: 5px;
+  stroke-width: 2.4;
+  border-radius: 50%;
+  background: var(--soft);
+}
+
+.empty .list-actions {
+  width: min(100%, 240px);
+  margin-top: 13px;
+}
+
+.empty .aicode-button {
+  flex-basis: 5.5em;
 }
 
 /* ── 账号卡 ───────────────────────────────────── */
 
-.card {
+.card,
+.empty,
+.group {
   background: var(--aicode-card-surface, var(--aicode-surface));
-  border-radius: var(--aicode-radius-md-large, 14px);
-  padding: 13px 14px;
-  margin-bottom: 10px;
+  border: 1px solid var(--aicode-subtle-border);
+  border-radius: 16px;
+  margin-bottom: 12px;
+}
+
+.card {
+  padding: var(--gutter);
 }
 
 .card-top {
@@ -1027,13 +1276,12 @@ body {
 
 .tag {
   flex: none;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 650;
-  letter-spacing: 0.02em;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--aicode-surface-variant);
-  color: var(--aicode-on-surface-variant);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--aicode-primary);
 }
 
 .tag.wx {
@@ -1041,37 +1289,40 @@ body {
   color: var(--aicode-success);
 }
 
-.name {
+.account-main {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
-  font-weight: 550;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.name {
+  font-size: 1rem;
+  font-weight: 600;
 }
 
 .state {
-  flex: none;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
-}
-
-.state i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .state.ok {
   color: var(--aicode-success);
 }
 
-.state.err {
+.pill.err,
+.group-value.err,
+.state.err,
+.muted-line strong {
   color: var(--aicode-error);
 }
 
@@ -1080,11 +1331,11 @@ body {
 }
 
 .meta {
-  margin-top: 5px;
+  margin-top: 10px;
   display: flex;
   flex-wrap: wrap;
   gap: 3px 11px;
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
   line-height: 1.5;
 }
@@ -1093,14 +1344,10 @@ body {
   color: var(--aicode-primary);
 }
 
-.meta .muted {
-  opacity: 0.8;
-}
-
 .actions {
-  margin-top: 11px;
+  margin-top: 14px;
   display: flex;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -1110,12 +1357,18 @@ body {
   margin-top: 11px;
   display: flex;
   align-items: center;
-  gap: 13px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--aicode-surface-variant);
+  border-radius: 12px;
 }
 
 .qr {
-  width: 140px;
-  height: 140px;
+  width: min(100%, 156px);
+  height: auto;
+  padding: 6px;
   flex: none;
   border-radius: 8px;
   display: block;
@@ -1123,8 +1376,10 @@ body {
 }
 
 .qr-row p {
+  flex: 1 1 8rem;
   margin: 0;
-  font-size: 12.5px;
+  text-align: center;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
   line-height: 1.6;
 }
@@ -1141,46 +1396,28 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 0;
-  font-size: 13.5px;
-}
-
-.detail-row + .detail-row {
-  border-top: 1px solid var(--aicode-subtle-border);
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 4px;
 }
 
 .detail-label {
   color: var(--aicode-on-surface-variant);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .detail-right {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
 .detail-value {
-  font-size: 12.5px;
+  flex: 1 1 6em;
   color: var(--aicode-subtle-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rename-input {
-  flex: 1;
-  max-width: 55%;
-  padding: 7px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--aicode-text-field-border);
-  background: var(--aicode-surface);
-  color: inherit;
-  font-family: inherit;
-  font-size: 13.5px;
-  text-align: right;
 }
 
 .session-picker {
@@ -1195,24 +1432,27 @@ body {
 
 .session-item {
   display: flex;
+  flex-wrap: wrap;
+  min-height: 44px;
+  cursor: pointer;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   width: 100%;
   padding: 8px 10px;
   border: none;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--aicode-surface);
   color: inherit;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 0.8125rem;
   text-align: left;
 }
 
 .session-item em {
-  flex: none;
+  max-width: 100%;
   font-style: normal;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: var(--aicode-subtle-text);
 }
 
@@ -1221,32 +1461,36 @@ body {
 }
 
 .field {
-  margin-top: 10px;
+  min-width: 0;
+  margin-top: 12px;
 }
 
 .field label {
   display: block;
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
 }
 
 .input {
   width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  caret-color: var(--aicode-primary);
   padding: 9px 11px;
   border-radius: 10px;
   border: 1px solid var(--aicode-text-field-border);
   background: var(--aicode-surface);
   color: inherit;
   font-family: inherit;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .error-line {
   margin: 8px 0 0;
   padding: 8px 10px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: 10px;
+  font-size: 0.8125rem;
   line-height: 1.5;
   color: var(--aicode-error);
   background: color-mix(in srgb, var(--aicode-error) 9%, transparent);
@@ -1254,18 +1498,21 @@ body {
 
 .muted-line {
   margin: 8px 0 0;
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   line-height: 1.6;
   color: var(--aicode-subtle-text);
 }
 
 /* 最近群号：长得像链接，点一下加进白名单输入框 */
 .linkish {
-  display: inline;
-  margin: 0 6px;
-  padding: 0;
+  display: inline-block;
+  max-width: 100%;
+  min-height: 40px;
+  margin: 4px 4px 0 0;
+  padding: 6px 10px;
   border: 0;
-  background: none;
+  border-radius: 10px;
+  background: var(--soft);
   color: var(--aicode-primary, var(--aicode-on-surface));
   font: inherit;
   text-decoration: underline;
@@ -1273,43 +1520,58 @@ body {
 }
 
 .danger-row {
-  margin-top: 10px;
-  padding-top: 11px;
-  border-top: 1px solid var(--aicode-subtle-border);
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--aicode-error) 22%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--aicode-error) 6%, transparent);
 }
 
-.danger-row .detail-label {
-  font-size: 12.5px;
-  color: var(--aicode-subtle-text);
+.danger-row .detail-label,
+.danger-row.row-toggle em {
+  color: var(--aicode-error);
+}
+
+.danger-row .aicode-button-danger {
+  border-color: currentColor;
 }
 
 .footnote {
   margin: 14px 2px 0;
-  font-size: 12px;
+  font-size: 0.8125rem;
   line-height: 1.65;
   color: var(--aicode-subtle-text);
 }
 
 /* ── 设置分组 ─────────────────────────────────── */
 
-.group {
-  background: var(--aicode-card-surface, var(--aicode-surface));
-  border-radius: var(--aicode-radius-md-large, 14px);
-  margin-bottom: 9px;
-  overflow: hidden;
-}
-
 .group-row {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 13px 14px;
+  padding: 14px var(--gutter);
   border: none;
+  border-radius: 15px;
   background: none;
   color: inherit;
-  font-family: inherit;
+  font: inherit;
   text-align: left;
+  cursor: pointer;
+}
+
+.group-row:active,
+.group-row[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--aicode-primary) 5%, transparent);
+}
+
+.group-row[aria-expanded="true"] {
+  border-radius: 15px 15px 0 0;
+}
+
+.group-row svg {
+  width: 21px;
+  height: 21px;
 }
 
 .group-main {
@@ -1321,59 +1583,80 @@ body {
 }
 
 .group-title {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 0.9375rem;
+  font-weight: 600;
 }
 
 .group-value {
-  font-size: 12px;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chev {
   flex: none;
-  font-size: 17px;
-  color: var(--aicode-subtle-text);
-  transition: transform 0.15s;
+  width: 9px;
+  height: 9px;
+  margin: 0 4px;
+  border-right: 2px solid var(--aicode-subtle-text);
+  border-bottom: 2px solid var(--aicode-subtle-text);
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
 }
 
-.chev.open {
-  transform: rotate(90deg);
+.group-row[aria-expanded="true"] .chev {
+  transform: rotate(45deg);
 }
 
 .group-body {
-  padding: 0 14px 14px;
-  font-size: 13.5px;
+  border-top: 1px solid var(--aicode-subtle-border);
+  padding: 14px var(--gutter) var(--gutter);
+  font-size: 0.875rem;
   line-height: 1.65;
   color: var(--aicode-on-surface-variant);
 }
 
+.group-body > .muted-line:first-child {
+  margin: 0 0 12px;
+}
+
+.group-body .aicode-outlined-field {
+  margin: 14px 0 0;
+}
+
+.group-body .aicode-textarea,
+.group-body .aicode-field-outline {
+  border-radius: 11px;
+}
+
+.group-body .aicode-textarea {
+  min-height: max(116px, 6rem);
+}
+
 .reply-group + .reply-group {
-  margin-top: 12px;
+  margin-top: 16px;
 }
 
 .reply-title {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 550;
   color: var(--aicode-on-surface);
 }
 
 .reply-title em {
   font-style: normal;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 400;
   color: var(--aicode-subtle-text);
 }
 
 .opt {
   display: flex;
+  cursor: pointer;
   align-items: flex-start;
   gap: 9px;
   padding: 9px 10px;
@@ -1388,7 +1671,10 @@ body {
 }
 
 .opt input {
-  margin: 3px 0 0;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.2rem 0 0;
   accent-color: var(--aicode-primary);
 }
 
@@ -1399,20 +1685,21 @@ body {
 }
 
 .opt strong {
-  font-size: 13.5px;
+  font-size: 0.875rem;
   font-weight: 500;
 }
 
 .opt em {
   font-style: normal;
-  font-size: 12px;
+  font-size: 0.8125rem;
   color: var(--aicode-subtle-text);
   line-height: 1.55;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  align-items: end;
   gap: 10px;
 }
 
@@ -1421,15 +1708,15 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 12px;
-  font-size: 13.5px;
+  margin-top: 14px;
+  font-size: 0.875rem;
 }
 
 .row-toggle em {
   display: block;
   margin-top: 2px;
   font-style: normal;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: var(--aicode-subtle-text);
   line-height: 1.5;
 }
@@ -1440,7 +1727,7 @@ body {
 
 .cmd-title {
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--aicode-subtle-text);
 }
@@ -1453,10 +1740,11 @@ body {
 
 .cmds li {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 9px;
-  padding: 5px 0;
-  font-size: 12.5px;
+  gap: 4px 10px;
+  padding: 9px 0;
+  font-size: 0.8125rem;
 }
 
 .cmds li + li {
@@ -1464,26 +1752,45 @@ body {
 }
 
 .cmds code {
-  flex: none;
-  max-width: 46%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  color: var(--aicode-primary);
   font-family: var(--aicode-font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: 0.8125rem;
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--aicode-surface-variant);
 }
 
 .cmds span {
+  flex: 1 1 11em;
   color: var(--aicode-subtle-text);
   line-height: 1.5;
 }
 
 @media (max-width: 420px) {
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detail-value {
+    flex-basis: 100%;
+  }
+
+  .cmds li {
+    flex-direction: column;
+  }
+
+  .cmds span {
+    flex: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page *,
+  .page *::before,
+  .page *::after {
+    transition: none !important;
+    animation: none !important;
   }
 }
 </style>

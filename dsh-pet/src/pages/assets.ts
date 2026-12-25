@@ -36,7 +36,12 @@ export function releaseUrl(name: string): void {
   const url = objectUrls.get(name);
   if (!url) return;
   objectUrls.delete(name);
-  URL.revokeObjectURL(url);
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
+export function clearAssets(): void {
+  pending.clear();
+  for (const name of objectUrls.keys()) releaseUrl(name);
 }
 
 export function cachedUrl(name: string): string | undefined {
@@ -56,7 +61,9 @@ export function rememberUrl(name: string, url: string): void {
 
 export function setPending(name: string, task: Promise<string>): void {
   pending.set(name, task);
-  void task.finally(() => pending.delete(name)).catch(() => {});
+  void task.finally(() => {
+    if (pending.get(name) === task) pending.delete(name);
+  }).catch(() => {});
 }
 
 export function pendingUrl(name: string): Promise<string> | undefined {
@@ -82,7 +89,7 @@ async function loadJson(url: string): Promise<unknown> {
     const text = await new Promise<string>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('GET', url, true);
-      xhr.onload = () => (xhr.status === 0 || xhr.status >= 200 ? resolve(xhr.responseText) : reject(new Error('HTTP ' + xhr.status)));
+      xhr.onload = () => (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300) ? resolve(xhr.responseText) : reject(new Error('HTTP ' + xhr.status)));
       xhr.onerror = () => reject(new Error('网络请求失败'));
       xhr.send();
     }).catch(() => {

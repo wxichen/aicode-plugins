@@ -26,7 +26,7 @@ import {
 import { CATALOG_JSON } from './catalog-data';
 import { ROLES_JSON } from './roles-data';
 import { getSettings } from './host/store';
-import { buildCandidates, fetchWithFallback, loadMirrors, type Mirror } from './host/mirrors';
+import { assetAgent, buildCandidates, fetchWithFallback, loadMirrors, type Mirror } from './host/mirrors';
 import { postOverlay } from './host/overlay';
 
 const ASSET_DIR = 'data://assets';
@@ -34,7 +34,7 @@ const DEFAULT_REPO = 'https://github.com/wxichen/aicode-plugins';
 /** 素材包发布在独立 tag 上，避免与插件版本耦合。 */
 const ASSET_TAG = 'pet-assets-v1';
 /** 一次并发下载数；移动端网络下过高会互相抢带宽。 */
-const CONCURRENCY = 3;
+const CONCURRENCY = 2;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 /** 原始源单文件超时。 */
 const FILE_TIMEOUT_MS = 60_000;
@@ -129,16 +129,19 @@ function fetchBytes(url: string, timeoutMs = 60_000, hops = 0): Promise<Buffer> 
     const request = httpsGet(
       url,
       // 部分 CDN 对无 UA 的请求会挂起；带上 UA 与 GitHub 行为一致。
-      { timeout: timeoutMs, headers: { 'User-Agent': 'aicode-dsh-pet/1.1 (plugin)' } },
+      { agent: assetAgent, timeout: timeoutMs, headers: { 'User-Agent': 'aicode-dsh-pet/1.1 (plugin)' } },
       (response) => {
-      // 重定向后要重新发请求，旧请求已结束，先从活动集合移除。
-      activeRequests.delete(request);
+      // 收到响应头时正文仍在下载；直到 close 才能移出可取消集合。
       const status = response.statusCode ?? 0;
       // GitHub Release 资产会 302 到对象存储，这里手动跟一次。
       const location = response.headers.location;
       if (status >= 300 && status < 400 && location) {
         response.resume();
-        resolve(fetchBytes(new URL(location, url).toString(), timeoutMs, hops + 1));
+        try {
+          resolve(fetchBytes(new URL(location, url).toString(), timeoutMs, hops + 1));
+        } catch (error) {
+          reject(error);
+        }
         return;
       }
       if (status !== 200) {
@@ -205,6 +208,7 @@ async function downloadOne(entry: AnimationEntry): Promise<boolean | 'cancelled'
   const url = baseUrlFor(entry.asset);
   try {
     const bytes = await fetchAsset(url);
+    if (cancelled) return 'cancelled';
     if (bytes.length === 0) {
       log(`下载 ${entry.name} 失败：内容为空`);
       return false;
@@ -239,18 +243,24 @@ export interface DownloadProgress {
 let progress: DownloadProgress = { total: 0, done: 0, ok: 0, failed: 0, current: '' };
 
 export function assetStatus(): Record<string, unknown> {
-  const total = catalog.filter((item) => !item.core).length;
+  let total = 0;
+  let downloaded = 0;
+  for (const item of catalog) {
+    if (item.core) continue;
+    total++;
+    if (installed.has(item.name)) downloaded++;
+  }
   return {
-    running,
+    running: isDownloading(),
     /** 正在下载的角色 ID；'' 表示扩充素材包，null 表示空闲。 */
     roleId: activeRole,
     /** 角色排队队列（含正在下载的角色之后要处理的所有角色）。 */
     queue: queuedRoles(),
     total,
-    installed: installed.size,
-    missing: total - installed.size,
+    installed: downloaded,
+    missing: total - downloaded,
     progress,
-    core: catalog.filter((item) => item.core).length
+    core: catalog.length - total
   };
 }
 
@@ -261,7 +271,7 @@ export function assetStatus(): Record<string, unknown> {
  * 若等整个下载跑完才返回，界面上看就是「点了取消没反应」。
  */
 export function startDownloadInBackground(): Record<string, unknown> {
-  if (running) return { ok: true, started: false, message: '正在下载中' };
+  if (isDownloading()) return { ok: true, started: false, message: '正在下载中' };
   // 先把 cancelled 复位再交给后台任务，避免上一次的取消标志影响本次。
   cancelled = false;
   void downloadAssetPack().catch(() => {});
@@ -269,7 +279,7 @@ export function startDownloadInBackground(): Record<string, unknown> {
 }
 
 export function isDownloading(): boolean {
-  return running;
+  return running || queueRunning;
 }
 
 export function cancelDownload(): void {
@@ -293,7 +303,7 @@ export function cancelDownload(): void {
  * 已在下载中时直接返回，避免重复触发。
  */
 export async function downloadAssetPack(): Promise<Record<string, unknown>> {
-  if (running) return { ok: false, code: 'BUSY', message: '正在下载中' };
+  if (isDownloading()) return { ok: false, code: 'BUSY', message: '正在下载中' };
   if (catalog.length === 0) {
     return { ok: false, code: 'NO_CATALOG', message: '没有素材清单，无法确定要下载什么' };
   }
@@ -428,6 +438,7 @@ async function downloadRoleOne(role: RoleEntry, animation: string): Promise<bool
     try {
       const timeout = candidate.mirror ? MIRROR_TIMEOUT_MS : FILE_TIMEOUT_MS;
       const bytes = await fetchBytes(candidate.url, timeout);
+      if (cancelled) return 'cancelled';
       if (bytes.length === 0) continue;
       if (!(bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3)) continue;
       await hostCall('host.fs.writeBinary', {
@@ -522,7 +533,7 @@ export function startRoleDownloadInBackground(roleId: string): Record<string, un
   if (activeRole === roleId || roleQueue.includes(roleId)) {
     return { ok: true, started: false, queued: true, message: '该角色已在下载或排队中' };
   }
-  if (running) {
+  if (isDownloading()) {
     // 已有角色在下载：排到队列里，等当前完成后继续。
     roleQueue.push(roleId);
     void postQueueState();
@@ -543,7 +554,7 @@ export function startAllRoleDownloadsInBackground(): Record<string, unknown> {
     if (id === activeRole || roleQueue.includes(id)) continue;
     roleQueue.push(id);
   }
-  if (!running && first) {
+  if (!isDownloading() && first) {
     roleQueue.shift();
     cancelled = false;
     void runRoleQueue(first).catch(() => {});
@@ -560,17 +571,15 @@ async function postQueueState(): Promise<void> {
 
 /** 依次跑完角色队列：每个角色一次 downloadRole，中间刷队列状态。 */
 async function runRoleQueue(firstRoleId: string): Promise<void> {
-  if (queueRunning) {
-    if (!roleQueue.includes(firstRoleId)) roleQueue.push(firstRoleId);
-    return;
-  }
   queueRunning = true;
   let next: string | undefined = firstRoleId;
   try {
     while (next) {
-      await downloadRole(next);
+      const job = downloadRole(next);
+      void postQueueState();
+      await job;
+      // 出队后立即启动，取消时不能有游离在队列与活动任务之间的角色。
       next = roleQueue.shift();
-      await postQueueState();
     }
   } finally {
     queueRunning = false;

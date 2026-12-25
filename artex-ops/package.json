@@ -1,7 +1,7 @@
 {
   "name": "aicode-plugin-artex-ops",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "AiCode 插件 wxichen.artex-ops：对话式 ARTEX 渗透编排",
   "scripts": {
     "build": "node build.mjs",

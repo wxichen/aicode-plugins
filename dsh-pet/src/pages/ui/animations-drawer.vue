@@ -1,9 +1,13 @@
 <template>
   <div v-if="open" class="anim-drawer-mask" @click.self="emitClose">
-    <div class="anim-drawer">
+    <div class="anim-drawer" role="dialog" aria-label="动画清单">
       <div class="anim-drawer-head">
         <h2>动画清单</h2>
-        <button class="anim-drawer-close" type="button" aria-label="关闭" @click="emitClose">✕</button>
+        <button class="anim-drawer-close" type="button" aria-label="关闭" @click="emitClose">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="m6 6 12 12M18 6 6 18" />
+          </svg>
+        </button>
       </div>
 
       <!-- 角色切换：默认角色 + 已下载的姐妹角色 -->
@@ -14,6 +18,7 @@
           type="button"
           class="anim-role-tab"
           :class="{ active: selectedRole === item.id }"
+          :aria-pressed="selectedRole === item.id"
           @click="selectRole(item.id)"
         >{{ item.label }}</button>
       </div>
@@ -22,6 +27,7 @@
         v-model="keyword"
         class="sp-input anim-search"
         type="search"
+        aria-label="搜索动画名或分类"
         placeholder="搜索动画名或分类…"
       />
 
@@ -35,9 +41,11 @@
         </template>
         <template v-else>
           <div v-for="cat in filtered" :key="cat.cat" class="anim-group">
-            <button class="anim-title" type="button" @click="toggle(cat.cat)">
-              {{ expanded.has(cat.cat) ? '▾' : '▸' }}
-              {{ cat.label }}（{{ cat.items.length }}）
+            <button class="anim-title" type="button" :aria-expanded="expanded.has(cat.cat)" @click="toggle(cat.cat)">
+              {{ cat.label }} <span>{{ cat.items.length }}</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </button>
             <div v-if="expanded.has(cat.cat)" class="anim-list">
               <button
@@ -47,6 +55,7 @@
                 class="anim-chip"
                 :class="{ off: item.disabled, core: item.core, missing: !item.available }"
                 :title="item.coresHint"
+                :aria-pressed="!item.disabled"
                 @click="emitToggle(item.name)"
               >{{ displayName(item.name) }}</button>
             </div>
@@ -154,19 +163,23 @@ function emitToggle(name: string): void {
   background: rgba(0, 0, 0, 0.35);
   display: flex;
   align-items: flex-end;
+  justify-content: center;
   z-index: 50;
 }
 
 .anim-drawer {
   width: 100%;
-  max-height: 82%;
-  background: var(--aicode-surface, #fff);
+  max-width: 720px;
+  max-height: 88%;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-line);
   border-radius: 16px 16px 0 0;
-  padding: 12px 14px;
+  padding: 12px var(--sp-gutter) calc(12px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.2);
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .anim-drawer-head {
@@ -177,58 +190,48 @@ function emitToggle(name: string): void {
 
 .anim-drawer-head h2 {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: 1.0625rem;
 }
 
 /* 紧凑的关闭按钮：不再占满一行。 */
 .anim-drawer-close {
-  width: 28px;
-  height: 28px;
+  width: 40px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.6;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-.anim-drawer-close:active {
-  opacity: 0.9;
+  border-radius: 12px;
+  background: var(--sp-fill);
+  color: var(--sp-muted);
 }
 
 .anim-role-switch {
   display: flex;
   gap: 6px;
   overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 2px;
-}
-
-.anim-role-switch::-webkit-scrollbar {
-  display: none;
+  flex: none;
+  scrollbar-width: thin;
+  margin: -4px;
+  padding: 4px;
 }
 
 .anim-role-tab {
   flex: 0 0 auto;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(120, 120, 120, 0.28);
+  min-height: 40px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sp-line);
   background: transparent;
-  color: inherit;
-  font-size: 0.76rem;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
+  color: var(--sp-muted);
+  font-size: 0.8125rem;
 }
 
 .anim-role-tab.active {
-  background: var(--aicode-primary, #4a5bd6);
-  border-color: transparent;
-  color: #fff;
+  background: var(--sp-tint);
+  border-color: var(--sp-primary);
+  color: var(--sp-accent);
+  font-weight: 600;
 }
 
 .anim-search {
@@ -237,28 +240,46 @@ function emitToggle(name: string): void {
 
 .anim-drawer-body {
   overflow-y: auto;
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 90px;
+  margin: -4px;
+  padding: 4px;
 }
 
 .anim-title {
-  display: block;
+  display: flex;
   width: 100%;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
   text-align: left;
   border: 0;
+  border-radius: 10px;
   background: transparent;
-  color: inherit;
-  padding: 6px 0;
-  font-size: 0.78rem;
-  opacity: 0.75;
-  cursor: pointer;
+  padding: 8px 4px;
+  font-weight: 600;
+}
+
+.anim-title span {
+  color: var(--sp-muted);
+  font-size: 0.8125rem;
+}
+
+.anim-title svg {
+  margin-left: auto;
+  flex: none;
+  color: var(--sp-muted);
+}
+
+.anim-title[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 
 .anim-drawer .anim-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding-bottom: 6px;
+  gap: 8px;
+  padding-bottom: 12px;
 }
 
 .anim-drawer-foot {

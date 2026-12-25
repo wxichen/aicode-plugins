@@ -1,19 +1,23 @@
 <template>
   <div class="gz-page" v-cloak>
     <header class="gz-head">
+      <svg class="gz-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <path d="M3 9h18m-11 0v12m3.5-8H18m-4.5 4h3" />
+      </svg>
       <div class="gz-head-main">
         <span class="gz-eyebrow">{{ t('brand.name') }}</span>
         <h1 class="gz-title">{{ activeView.title }}</h1>
-        <p class="gz-desc">{{ activeView.desc }}</p>
       </div>
-      <button class="gz-icon" :title="t('viewer.close')" @click="closePage">
+      <button class="gz-icon" :title="t('viewer.close')" :aria-label="t('viewer.closeLabel')" @click="closePage">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
           <path d="M6 6l12 12M18 6 6 18" />
         </svg>
       </button>
+      <p v-if="activeView.desc !== activeView.title" class="gz-desc">{{ activeView.desc }}</p>
     </header>
 
-    <nav class="gz-rail" role="tablist">
+    <nav class="gz-rail" role="tablist" :aria-label="t('nav.label')">
       <button
         v-for="view in views"
         :key="view.id"
@@ -28,9 +32,9 @@
       </button>
     </nav>
 
-    <p v-if="error" class="gz-error">{{ error }}</p>
+    <p v-if="error" class="gz-error" role="alert">{{ error }}</p>
 
-    <section v-if="loading" class="gz-empty">{{ t('loading') }}</section>
+    <section v-if="loading" class="gz-empty" role="status">{{ t('loading') }}</section>
 
     <template v-else>
       <section v-if="route === 'home'" class="gz-stack">
@@ -47,15 +51,17 @@
             v-for="skill in skills"
             :key="skill.name"
             class="gz-banner"
-            :style="{ '--gz-accent': skill.dot }"
-            @click="startDraft(skill.starter)"
+            :style="{ '--gz-dot': skill.dot }"
+            :disabled="drafting || collecting" @click="startDraft(skill.starter)"
           >
             <span class="gz-banner-text">
               <span class="gz-banner-title">{{ skill.title }}</span>
-              <span class="gz-banner-desc">{{ skill.blurb }}</span>
               <span class="gz-mono">{{ skill.family }}</span>
             </span>
-            <span class="gz-banner-go">→</span>
+            <svg class="gz-banner-go" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 12h16m-6-6 6 6-6 6" />
+            </svg>
+            <span class="gz-banner-desc">{{ skill.blurb }}</span>
           </button>
         </div>
 
@@ -78,10 +84,10 @@
             </div>
             <div class="gz-card-foot">
               <small>{{ formatDate(work.updatedAt) }}</small>
-              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing === work.id" @click="makeThumb(work)">
-                {{ thumbing === work.id ? t('work.thumbing') : t('work.thumb') }}
+              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing.has(work.id)" @click="makeThumb(work)">
+                {{ thumbing.has(work.id) ? t('work.thumbing') : t('work.thumb') }}
               </button>
-              <button class="gz-btn" @click="nextOfWork(work)">{{ t('work.next') }}</button>
+              <button class="gz-btn" :disabled="drafting || collecting" @click="nextOfWork(work)">{{ t('work.next') }}</button>
             </div>
           </article>
         </div>
@@ -93,7 +99,7 @@
             <span class="gz-mono">{{ t('flow.kicker', String(index + 1).padStart(2, '0')) }}</span>
             <h3>{{ recipe.title }}</h3>
             <p>{{ recipe.summary }}</p>
-            <button class="gz-btn" @click="startDraft(recipe.prompt)">{{ t('flow.use') }}</button>
+            <button class="gz-btn" :disabled="drafting || collecting" @click="startDraft(recipe.prompt)">{{ t('flow.use') }}</button>
           </article>
         </div>
 
@@ -107,27 +113,27 @@
           <div class="gz-panel">
             <span class="gz-mono">{{ t('voice.status') }}</span>
             <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
-            <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
-            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">
+            <button class="gz-btn ghost" :disabled="drafting || collecting" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing || collecting" @click="clearVoice">
               {{ clearing ? t('voice.clearing') : t('voice.clear') }}
             </button>
           </div>
           <div v-if="showPicker" class="gz-panel gz-picker">
             <div class="gz-picker-head">
               <span class="gz-mono">{{ t('voice.pickTitle') }}</span>
-              <button class="gz-btn ghost" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
+              <button class="gz-btn ghost" :disabled="collecting" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
             </div>
             <p class="gz-hint">{{ t('voice.pickHint', pickedSessions.length, sessionList.length) }}</p>
             <label v-for="item in sessionList" :key="item.id" class="gz-pick-row">
-              <input v-model="pickedSessions" type="checkbox" :value="item.id" />
+              <input v-model="pickedSessions" :disabled="collecting" type="checkbox" :value="item.id" />
               <span>{{ item.title || t('voice.untitled') }}</span>
               <small>{{ formatDate(item.updatedAt) }}</small>
             </label>
-            <div v-if="collecting" class="gz-progress">
+            <div v-if="collecting" class="gz-progress" role="status">
               <span class="gz-mono">{{ t('voice.collecting', collected, pickedSessions.length) }}</span>
               <button class="gz-btn ghost danger" @click="cancelCollect">{{ t('voice.cancel') }}</button>
             </div>
-            <button v-else class="gz-btn" :disabled="!pickedSessions.length" @click="runCollect">
+            <button v-else class="gz-btn" :disabled="clearing || drafting || !pickedSessions.length" @click="runCollect">
               {{ t('voice.collectPicked', pickedSessions.length) }}
             </button>
           </div>
@@ -135,13 +141,14 @@
       </section>
 
       <section v-else-if="route === 'works'" class="gz-stack">
+        <input v-model="query" class="gz-search" type="search" :placeholder="t('works.search')" :aria-label="t('works.search')" />
         <div class="gz-toolbar">
-          <input v-model="query" class="gz-search" type="search" :placeholder="t('works.search')" />
           <button
             v-for="pill in skillPills"
             :key="pill.id"
             class="gz-pill"
             :class="{ on: skillFilter === pill.id }"
+            :aria-pressed="skillFilter === pill.id"
             @click="skillFilter = pill.id"
           >
             {{ pill.label }} ({{ pill.count }})
@@ -165,11 +172,11 @@
             </div>
             <div class="gz-card-foot">
               <small>{{ formatDate(work.updatedAt) }}</small>
-              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing === work.id" @click="makeThumb(work)">
-                {{ thumbing === work.id ? t('work.thumbing') : t('work.thumb') }}
+              <button v-if="canThumb(work)" class="gz-btn ghost" :disabled="thumbing.has(work.id)" @click="makeThumb(work)">
+                {{ thumbing.has(work.id) ? t('work.thumbing') : t('work.thumb') }}
               </button>
-              <button class="gz-btn" @click="nextOfWork(work)">{{ t('work.next') }}</button>
-              <button class="gz-icon danger" :title="t('work.remove')" @click="remove(work)">
+              <button class="gz-btn" :disabled="drafting || collecting" @click="nextOfWork(work)">{{ t('work.next') }}</button>
+              <button class="gz-icon danger" :title="t('work.remove')" :aria-label="t('work.removeLabel')" @click="remove(work)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                   <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
                 </svg>
@@ -189,7 +196,7 @@
           <div class="gz-steps">
             <span v-for="step in recipe.steps" :key="step" class="gz-step">{{ skillShort(step) }}</span>
           </div>
-          <button class="gz-btn" @click="startDraft(recipe.prompt)">{{ t('flow.use') }}</button>
+          <button class="gz-btn" :disabled="drafting || collecting" @click="startDraft(recipe.prompt)">{{ t('flow.use') }}</button>
         </article>
       </section>
 
@@ -203,27 +210,27 @@
           <div class="gz-panel">
             <span class="gz-mono">{{ t('voice.status') }}</span>
             <button class="gz-btn" @click="learnFromChat">{{ t(voice.exists ? 'voice.relearn' : 'voice.learn') }}</button>
-            <button class="gz-btn ghost" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
-            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing" @click="clearVoice">
+            <button class="gz-btn ghost" :disabled="drafting || collecting" @click="startDraft(voiceArticlesPrompt)">{{ t('voice.articles') }}</button>
+            <button v-if="voice.exists" class="gz-btn ghost danger" :disabled="clearing || collecting" @click="clearVoice">
               {{ clearing ? t('voice.clearing') : t('voice.clear') }}
             </button>
           </div>
           <div v-if="showPicker" class="gz-panel gz-picker">
             <div class="gz-picker-head">
               <span class="gz-mono">{{ t('voice.pickTitle') }}</span>
-              <button class="gz-btn ghost" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
+              <button class="gz-btn ghost" :disabled="collecting" @click="toggleAll">{{ allPicked ? t('voice.pickNone') : t('voice.pickAll') }}</button>
             </div>
             <p class="gz-hint">{{ t('voice.pickHint', pickedSessions.length, sessionList.length) }}</p>
             <label v-for="item in sessionList" :key="item.id" class="gz-pick-row">
-              <input v-model="pickedSessions" type="checkbox" :value="item.id" />
+              <input v-model="pickedSessions" :disabled="collecting" type="checkbox" :value="item.id" />
               <span>{{ item.title || t('voice.untitled') }}</span>
               <small>{{ formatDate(item.updatedAt) }}</small>
             </label>
-            <div v-if="collecting" class="gz-progress">
+            <div v-if="collecting" class="gz-progress" role="status">
               <span class="gz-mono">{{ t('voice.collecting', collected, pickedSessions.length) }}</span>
               <button class="gz-btn ghost danger" @click="cancelCollect">{{ t('voice.cancel') }}</button>
             </div>
-            <button v-else class="gz-btn" :disabled="!pickedSessions.length" @click="runCollect">
+            <button v-else class="gz-btn" :disabled="clearing || drafting || !pickedSessions.length" @click="runCollect">
               {{ t('voice.collectPicked', pickedSessions.length) }}
             </button>
           </div>
@@ -237,6 +244,7 @@
             :key="pill.id"
             class="gz-pill"
             :class="{ on: exampleFilter === pill.id }"
+            :aria-pressed="exampleFilter === pill.id"
             @click="exampleFilter = pill.id"
           >
             {{ pill.label }} ({{ pill.count }})
@@ -251,7 +259,7 @@
             </div>
             <div class="gz-row-actions">
               <button class="gz-btn ghost" @click="copyExample(example)">{{ t('example.copy') }}</button>
-              <button class="gz-btn" @click="startDraft(examplePrompt(example))">{{ t('work.next') }}</button>
+              <button class="gz-btn" :disabled="drafting || collecting" @click="startDraft(examplePrompt(example))">{{ t('work.next') }}</button>
             </div>
           </article>
         </div>
@@ -287,7 +295,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import rawI18n from './i18n.json';
 import rawCatalog from './catalog.json';
@@ -370,7 +378,10 @@ const query = ref('');
 const skillFilter = ref('all');
 const exampleFilter = ref('all');
 const checking = ref(false);
-const thumbing = ref('');
+const thumbing = ref(new Set<string>());
+const drafting = ref(false);
+let worksRequest = 0;
+let disposed = false;
 const clearing = ref(false);
 const showPicker = ref(false);
 const loadingSessions = ref(false);
@@ -507,13 +518,19 @@ function closePage(): void {
 
 /** 先开一个新会话，再把草稿写进输入框，用户补完内容自己发。 */
 async function startDraft(prompt: string): Promise<void> {
+  if (drafting.value || disposed) return;
+  drafting.value = true;
   try {
     const created = await aicode.chat.createSession({ mode: 'build' });
+    if (disposed) return;
     await aicode.chat.openSession(created.session.id);
+    if (disposed) return;
     await aicode.chat.setDraft(prompt, { sessionId: created.session.id });
-    await aicode.ui.close();
+    if (!disposed) await aicode.ui.close();
   } catch (err) {
     error.value = t('draft.startFailed', String((err as Error).message || err));
+  } finally {
+    drafting.value = false;
   }
 }
 
@@ -525,12 +542,10 @@ function nextOfWork(work: WorkItem): void {
   void startDraft(prompt);
 }
 
-function examplePrompt(example: ExampleItem): void {
-  const prompt =
-    lang.value === 'en'
+function examplePrompt(example: ExampleItem): string {
+  return lang.value === 'en'
       ? `Use the ${skillShort(example.skill)} skill. Look at the official example "${example.title}" (assets/examples/${example.entry}) with the plugin__wxichen_guizang_design__package tool, then make a new piece in the same style.\n\nNew content:\n`
       : `用${skillShort(example.skill)}技能。先用 plugin__wxichen_guizang_design__package 工具（action: read, kind: example, path: ${example.entry}）看一遍官方示例「${example.title}」，再按同样的风格做一份新的。\n\n新内容：\n`;
-  void startDraft(prompt);
 }
 
 async function copyExample(example: ExampleItem): Promise<void> {
@@ -554,7 +569,8 @@ function canThumb(work: WorkItem): boolean {
 }
 
 async function makeThumb(work: WorkItem): Promise<void> {
-  thumbing.value = work.id;
+  if (thumbing.value.has(work.id)) return;
+  thumbing.value.add(work.id);
   try {
     await aicode.invoke('tools.library', { action: 'thumb', id: work.id });
     await aicode.toast(t('work.thumbDone'));
@@ -562,7 +578,7 @@ async function makeThumb(work: WorkItem): Promise<void> {
   } catch (err) {
     await aicode.toast(t('work.thumbFailed', String((err as Error).message || err)));
   } finally {
-    thumbing.value = '';
+    thumbing.value.delete(work.id);
   }
 }
 
@@ -598,7 +614,7 @@ function toggleAll(): void {
 
 /** 收集素材：按会话逐个请求，逐个更新进度，期间可以取消。 */
 async function runCollect(): Promise<void> {
-  if (collecting.value || !pickedSessions.value.length) return;
+  if (collecting.value || clearing.value || drafting.value || !pickedSessions.value.length) return;
   collecting.value = true;
   cancelled.value = false;
   collected.value = 0;
@@ -608,15 +624,17 @@ async function runCollect(): Promise<void> {
       if (cancelled.value) break;
       const session = sessionList.value.find((item) => item.id === id);
       chunks.push(`- ${session?.title || t('voice.untitled')}（${id}）`);
-      collected.value += 1;
       // 每次只让 handler 处理一个会话，页面才有机会刷新进度并响应取消
       await aicode.invoke('tools.voice', { action: 'collect', sessionIds: [id] });
+      if (disposed) return;
+      collected.value += 1;
     }
     if (cancelled.value) {
       await aicode.toast(t('voice.cancelled'));
       return;
     }
     await aicode.toast(t('voice.collected', String(collected.value)));
+    if (cancelled.value || disposed) return;
     const list = chunks.join('\n');
     const prompt =
       lang.value === 'en'
@@ -636,7 +654,7 @@ function cancelCollect(): void {
 }
 
 async function clearVoice(): Promise<void> {
-  if (!confirm(t('voice.clearConfirm'))) return;
+  if (collecting.value || clearing.value || !confirm(t('voice.clearConfirm'))) return;
   clearing.value = true;
   // 先让按钮变成「清空中」再发请求：大档案有可能要等一会儿
   await nextTick();
@@ -652,8 +670,9 @@ async function clearVoice(): Promise<void> {
 }
 
 async function loadWorks(): Promise<void> {
+  const request = ++worksRequest;
   const result = await aicode.invoke<{ works: WorkItem[] }>('tools.library', { action: 'list' });
-  works.value = result.works || [];
+  if (request === worksRequest && !disposed) works.value = result.works || [];
 }
 
 async function loadVoice(): Promise<void> {
@@ -687,6 +706,11 @@ async function checkRender(): Promise<void> {
   }
 }
 
+onBeforeUnmount(() => {
+  disposed = true;
+  cancelCollect();
+});
+
 onMounted(async () => {
   try {
     const ctx = await aicode.context();
@@ -705,119 +729,159 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-/* 版式与配色沿用原插件的设计系统；宿主主题变量优先，缺失时回落到设计 token。 */
+:global(html) {
+  --gz-paper: var(--aicode-bg, #f7f6f3);
+  --gz-ink: var(--aicode-on-surface, #191819);
+  --gz-card: var(--aicode-surface, #fff);
+  --gz-accent: var(--aicode-primary, #244cad);
+  --gz-error: var(--aicode-error, #b3261e);
+  --gz-success: var(--aicode-success, #24744f);
+  font-size: calc(16px * var(--aicode-font-scale, 1));
+}
+@media (prefers-color-scheme: dark) {
+  :global(html) {
+    --gz-paper: var(--aicode-bg, #141518);
+    --gz-ink: var(--aicode-on-surface, #ededf1);
+    --gz-card: var(--aicode-surface, #202126);
+    --gz-accent: var(--aicode-primary, #adbeff);
+    --gz-error: var(--aicode-error, #ffb4ab);
+    --gz-success: var(--aicode-success, #84d9ae);
+  }
+}
+:global(body) { margin: 0; background: var(--gz-paper); }
+:global(#app) { width: 100%; }
+.gz-page, .gz-page * { box-sizing: border-box; min-width: 0; }
 .gz-page {
-  --gz-paper: var(--aicode-bg, #f4f2ed);
-  --gz-ink: var(--aicode-on-surface, #14110e);
-  --gz-line: color-mix(in srgb, var(--gz-ink) 14%, transparent);
-  --gz-line-soft: color-mix(in srgb, var(--gz-ink) 8%, transparent);
-  --gz-accent: var(--aicode-primary, #002fa7);
-  /* 卡片底：比页面底色略亮/略暗一档，让区块自己浮起来，不必靠边框区分。 */
-  --gz-card: color-mix(in srgb, var(--gz-ink) 3%, transparent);
-  --gz-card-hover: color-mix(in srgb, var(--gz-ink) 6%, transparent);
-  --gz-radius: 14px;
-  box-sizing: border-box;
+  --gz-muted: color-mix(in srgb, var(--gz-ink) 69%, var(--gz-card));
+  --gz-line: color-mix(in srgb, var(--gz-ink) 22%, transparent);
+  --gz-line-soft: color-mix(in srgb, var(--gz-ink) 12%, transparent);
+  --gz-fill: color-mix(in srgb, var(--gz-ink) 5%, var(--gz-card));
+  --gz-tint: color-mix(in srgb, var(--gz-accent) 11%, var(--gz-card));
+  --gz-accent-ink: color-mix(in srgb, var(--gz-accent) 72%, var(--gz-ink));
+  --gz-radius: 16px;
+  --gz-pad: 16px;
   width: 100%;
-  max-width: 880px;
+  max-width: 860px;
   margin: 0 auto;
-  padding: 24px 18px 48px;
+  padding: 16px var(--gz-pad) calc(40px + env(safe-area-inset-bottom, 0px));
   color: var(--gz-ink);
-  background: var(--gz-paper);
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  /* 统一字距，避免各区块观感不一。 */
-  font-feature-settings: 'tnum' 1;
+  gap: 16px;
+  font-family: var(--aicode-font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  accent-color: var(--gz-accent);
 }
-.gz-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 2px; }
-.gz-head-main { min-width: 0; }
+button, input {
+  max-width: 100%;
+  font: inherit;
+  color: inherit;
+  overflow-wrap: anywhere;
+  transition: color 140ms, background-color 140ms, border-color 140ms;
+}
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.5; }
+:focus-visible { outline: 2px solid var(--gz-accent); outline-offset: 2px; }
+.gz-head {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 10px 12px;
+}
+.gz-mark {
+  width: 40px;
+  height: 40px;
+  padding: 8px;
+  border-radius: 12px;
+  color: var(--gz-accent);
+  background: var(--gz-tint);
+}
 .gz-eyebrow, .gz-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  opacity: 0.62;
+  font-size: 0.75rem;
+  letter-spacing: 0.035em;
+  color: var(--gz-muted);
 }
+.gz-eyebrow { display: block; color: var(--gz-accent-ink); letter-spacing: 0.09em; text-transform: uppercase; }
 .gz-title {
-  margin: 5px 0 7px;
-  font-size: 27px;
-  line-height: 1.18;
+  margin: 1px 0 0;
+  font-size: 1.375rem;
+  line-height: 1.3;
   letter-spacing: -0.015em;
   font-weight: 650;
+  text-wrap: balance;
 }
-.gz-desc { margin: 0; font-size: 13px; line-height: 1.72; opacity: 0.68; max-width: 60ch; }
-/* 页签栏：6 个页签在窄屏上换行会很难看，改成单行横向滚动。 */
+.gz-desc { grid-column: 1 / -1; }
 .gz-rail {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(6, auto);
   gap: 4px;
-  border-bottom: 1px solid var(--gz-line);
-  padding-bottom: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--gz-line-soft);
+  background: var(--gz-card);
+  border-radius: 16px;
+  padding: 4px;
 }
-.gz-rail::-webkit-scrollbar { display: none; }
 .gz-tab {
-  position: relative;
-  flex: 0 0 auto;
-  border: 0;
+  border: 1px solid transparent;
+  border-radius: 11px;
   background: transparent;
-  color: inherit;
-  padding: 9px 13px 11px;
-  border-radius: 8px 8px 0 0;
-  font-size: 13.5px;
-  cursor: pointer;
-  opacity: 0.62;
-  transition: opacity 0.15s, background 0.15s;
-  white-space: nowrap;
+  color: var(--gz-muted);
+  padding: 6px 4px;
+  font-size: 0.8125rem;
+  min-height: 42px;
+  text-wrap: balance;
 }
-.gz-tab:hover { opacity: 0.9; background: var(--gz-card); }
-.gz-tab.on { opacity: 1; font-weight: 600; }
-/* 选中指示线：比整块反白更克制，也更像真实的设计工具。 */
-.gz-tab.on::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--gz-accent);
+.gz-tab.on, .gz-pill.on {
+  background: var(--gz-tint);
+  color: var(--gz-accent-ink);
+  font-weight: 650;
 }
 .gz-count {
-  margin-left: 6px;
+  margin-left: 2px;
   font-family: ui-monospace, monospace;
-  font-size: 11px;
-  opacity: 0.6;
-  font-weight: 400;
+  font-size: 0.75rem;
 }
 .gz-stack { display: flex; flex-direction: column; gap: 16px; }
-.gz-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
-.gz-stat {
+.gz-stats, .gz-banners, .gz-grid, .gz-flows, .gz-voice {
+  display: grid;
+  gap: 12px;
+}
+.gz-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.gz-stat, .gz-banner, .gz-card, .gz-flow, .gz-row, .gz-panel {
   border: 1px solid var(--gz-line-soft);
   border-radius: var(--gz-radius);
-  padding: 13px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  padding: var(--gz-pad);
   background: var(--gz-card);
 }
-/* 数字用等宽 + 紧字距，视觉上比标签重得多，扫一眼就知道规模。 */
+.gz-stat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  padding: 12px;
+}
+.gz-stat .gz-mono { font-weight: 550; color: var(--gz-ink); }
 .gz-stat strong {
-  font-size: 26px;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
+  font-size: 1.25rem;
+  line-height: 1.2;
   letter-spacing: -0.02em;
 }
-.gz-stat small { font-size: 11px; opacity: 0.66; }
+small { font-size: 0.75rem; color: var(--gz-muted); }
+.gz-stat small { flex-basis: 100%; }
 /* 区块标题：编号做成小方块，右侧延伸一条淡线，把首页切成清晰的段。 */
 .gz-section-head { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.gz-section-head h2 { margin: 0; font-size: 15px; letter-spacing: 0.01em; white-space: nowrap; }
+.gz-section-head h2 { margin: 0; font-size: 1rem; font-weight: 650; }
 .gz-section-head .gz-mono {
-  border: 1px solid var(--gz-line);
-  border-radius: 6px;
-  padding: 1px 6px;
-  opacity: 0.75;
+  flex: none;
+  border-radius: 7px;
+  padding: 3px 7px;
+  color: var(--gz-accent-ink);
+  background: var(--gz-tint);
+  font-weight: 600;
 }
 .gz-section-head::after {
   content: '';
@@ -825,212 +889,254 @@ onMounted(async () => {
   height: 1px;
   background: var(--gz-line-soft);
 }
-.gz-banners { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.gz-banners { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .gz-banner {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  border: 1px solid var(--gz-line-soft);
-  border-left: 3px solid var(--gz-accent);
-  border-radius: var(--gz-radius);
-  padding: 15px;
+  align-content: start;
+  gap: 8px;
   text-align: left;
-  cursor: pointer;
-  background: var(--gz-card);
-  color: inherit;
-  transition: background 0.15s, border-color 0.15s;
 }
-.gz-banner:hover { background: var(--gz-card-hover); border-color: var(--gz-line); }
-/* 箭头默认不动，悬停才右移，暗示「进去」。 */
-.gz-banner-go { transition: transform 0.15s; font-size: 18px; }
-.gz-banner:hover .gz-banner-go { transform: translateX(3px); }
-.gz-banner-text { display: flex; flex-direction: column; gap: 4px; }
-.gz-banner-title { font-size: 15px; font-weight: 600; }
-.gz-banner-desc { font-size: 12px; line-height: 1.6; opacity: 0.7; }
-.gz-banner-go { font-size: 18px; }
-.gz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.gz-banner-go { color: var(--gz-muted); }
+.gz-banner-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gz-banner-title { font-size: 0.9375rem; font-weight: 650; }
+.gz-banner-title::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--gz-dot);
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.gz-banner-desc { grid-column: 1 / -1; }
+.gz-banner-desc, .gz-desc, .gz-flow p, .gz-row p, .gz-hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  color: var(--gz-muted);
+}
+.gz-grid, .gz-flows { grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); }
 .gz-card {
-  border: 1px solid var(--gz-line-soft);
-  border-radius: var(--gz-radius);
+  padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--gz-card);
-  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
-}
-.gz-card:hover {
-  border-color: var(--gz-line);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--gz-ink) 10%, transparent);
 }
 .gz-thumb {
   aspect-ratio: 4 / 3;
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--gz-ink) 9%, transparent);
-  font-size: 12px;
-  opacity: 0.85;
+  background: var(--gz-fill);
+  font-size: 0.8125rem;
   overflow: hidden;
 }
-.gz-thumb img { transition: transform 0.25s; }
-.gz-card:hover .gz-thumb img { transform: scale(1.03); }
 .gz-thumb img { width: 100%; height: 100%; object-fit: cover; }
-.gz-thumb.missing { color: var(--aicode-error, #b3261e); }
+.gz-thumb.missing { color: var(--gz-error); }
 .gz-mock { width: 100%; height: 100%; padding: 14px; display: flex; flex-direction: column; gap: 7px; justify-content: flex-end; position: relative; }
 .gz-mock::before { content: ''; position: absolute; inset: 12px 12px auto; height: 46%; border-radius: 4px; background: color-mix(in srgb, var(--gz-dot) 22%, transparent); }
 .gz-mock-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--gz-ink) 26%, transparent); }
 .gz-mock-bar.short { width: 52%; }
-.gz-mock-tag { position: absolute; top: 10px; left: 14px; font-family: ui-monospace, monospace; font-size: 10px; letter-spacing: 0.06em; opacity: 0.7; }
-.gz-card-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
-.gz-card-body strong { font-size: 14px; }
-.gz-card-body small { font-size: 11px; opacity: 0.62; word-break: break-all; }
-.gz-card-foot { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px; margin-top: auto; }
-.gz-card-foot small { font-size: 11px; opacity: 0.6; margin-right: auto; }
+.gz-mock-tag { position: absolute; inset: 18px 20px auto; font-family: ui-monospace, monospace; font-size: 0.75rem; letter-spacing: 0.06em; }
+.gz-card-body { padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+.gz-card-body strong { font-size: 0.9375rem; }
+.gz-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 12px 12px; margin-top: auto; }
+.gz-card-foot small { flex-basis: 100%; }
+.gz-card-foot .gz-btn { flex: 1 1 auto; padding-inline: 9px; }
 .gz-btn {
-  border: 1px solid var(--gz-ink);
+  border: 1px solid transparent;
   background: var(--gz-ink);
-  color: var(--gz-paper);
-  border-radius: 999px;
-  padding: 7px 14px;
-  font-size: 12.5px;
-  line-height: 1.3;
-  cursor: pointer;
-  /* 触摸目标不小于 32px，手机上才点得准。 */
-  min-height: 32px;
-  transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+  color: var(--gz-card);
+  border-radius: 11px;
+  padding: 9px 12px;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  line-height: 1.4;
+  min-height: 42px;
 }
-.gz-btn:hover:not(:disabled) { opacity: 0.85; }
-.gz-btn.ghost { background: transparent; color: inherit; border-color: var(--gz-line); }
-.gz-btn.ghost.danger { color: var(--aicode-error, #b3261e); border-color: color-mix(in srgb, var(--aicode-error, #b3261e) 40%, transparent); }
-.gz-btn:disabled { opacity: 0.5; cursor: default; }
+.gz-btn.ghost { background: transparent; color: var(--gz-ink); border-color: var(--gz-line); }
+.gz-btn.ghost.danger { color: var(--gz-error); border-color: color-mix(in srgb, var(--gz-error) 35%, transparent); }
 .gz-icon {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 6px;
-  cursor: pointer;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  opacity: 0.6;
-  transition: opacity 0.15s, background 0.15s;
-  flex: 0 0 auto;
-}
-.gz-icon:hover { opacity: 1; background: var(--gz-card-hover); }
-.gz-icon svg { width: 18px; height: 18px; }
-.gz-icon.danger { color: var(--aicode-error, #b3261e); }
-.gz-flows { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.gz-flow {
+  display: grid;
+  place-items: center;
   border: 1px solid var(--gz-line-soft);
-  border-radius: var(--gz-radius);
-  padding: 15px;
+  background: var(--gz-card);
+  color: var(--gz-muted);
+  padding: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  flex: none;
+}
+.gz-icon svg { width: 20px; height: 20px; }
+.gz-icon.danger { color: var(--gz-error); }
+.gz-flow, .gz-panel, .gz-list {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  background: var(--gz-card);
-  transition: border-color 0.15s, background 0.15s;
+  gap: 12px;
 }
-.gz-flow:hover { border-color: var(--gz-line); background: var(--gz-card-hover); }
-.gz-flow h3 { margin: 0; font-size: 15px; }
-.gz-flow p { margin: 0; font-size: 12px; line-height: 1.65; opacity: 0.72; }
+.gz-flow > .gz-mono { color: var(--gz-accent-ink); font-weight: 600; }
+.gz-flow h3 { margin: 0; font-size: 0.9375rem; }
+.gz-flow .gz-btn { margin-top: auto; }
 .gz-steps { display: flex; flex-wrap: wrap; gap: 6px; }
-.gz-step { border: 1px solid var(--gz-line); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
-.gz-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.gz-step { background: var(--gz-fill); border-radius: 8px; padding: 4px 8px; font-size: 0.75rem; }
+.gz-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .gz-search {
-  flex: 1 1 200px;
-  min-width: 150px;
-  border: 1px solid var(--gz-line-soft);
-  border-radius: 999px;
-  padding: 8px 14px;
+  width: 100%;
+  border: 1px solid var(--gz-line);
+  border-radius: 12px;
+  padding: 10px 14px;
   background: var(--gz-card);
-  color: inherit;
-  font-size: 13px;
-  font-family: inherit;
-  min-height: 34px;
-  transition: border-color 0.15s, background 0.15s;
+  min-height: 44px;
 }
-.gz-search:focus {
-  outline: none;
-  border-color: var(--gz-accent);
-  background: transparent;
-}
+.gz-search::placeholder { color: var(--gz-muted); }
+.gz-search:focus { border-color: var(--gz-accent); }
 .gz-pill {
   border: 1px solid var(--gz-line-soft);
-  background: transparent;
-  color: inherit;
-  border-radius: 999px;
-  padding: 6px 12px;
-  font-size: 12px;
-  cursor: pointer;
-  min-height: 32px;
-  transition: background 0.15s, border-color 0.15s;
+  background: var(--gz-card);
+  color: var(--gz-muted);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 0.8125rem;
+  min-height: 40px;
 }
-.gz-pill:hover { background: var(--gz-card); }
-.gz-pill.on {
-  background: var(--gz-ink);
-  color: var(--gz-paper);
-  border-color: var(--gz-ink);
-}
-.gz-list { display: flex; flex-direction: column; gap: 8px; }
+.gz-pill.on { border-color: var(--gz-accent); }
 .gz-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border: 1px solid var(--gz-line-soft);
-  border-radius: var(--gz-radius);
-  padding: 13px 14px;
   flex-wrap: wrap;
-  background: var(--gz-card);
-  transition: background 0.15s, border-color 0.15s;
 }
-.gz-row:hover { background: var(--gz-card-hover); border-color: var(--gz-line); }
-.gz-row strong { font-size: 14px; margin-right: 8px; }
-.gz-row p { margin: 4px 0 0; font-size: 12px; opacity: 0.7; }
-.gz-row-actions { display: flex; gap: 6px; }
-.gz-panel {
-  border: 1px solid var(--gz-line-soft);
-  border-radius: var(--gz-radius);
-  padding: 15px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  min-width: 0;
-  background: var(--gz-card);
+.gz-row > div:first-child { flex: 1 1 290px; }
+.gz-row strong { font-size: 0.9375rem; margin-right: 8px; }
+.gz-row p { margin-top: 6px; }
+.gz-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gz-row-actions .gz-btn { flex: 1 1 auto; }
+.gz-panel > .gz-mono, .gz-picker-head .gz-mono {
+  font: inherit;
+  color: var(--gz-ink);
+  font-weight: 650;
+  font-size: 0.9375rem;
 }
 .gz-picker { grid-column: 1 / -1; }
-.gz-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.gz-pick-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; }
-.gz-pick-row span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gz-pick-row small { font-size: 11px; opacity: 0.6; flex: 0 0 auto; }
-.gz-progress { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-@media (max-width: 640px) { .gz-picker { grid-column: auto; } }
-.gz-voice { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
-.gz-voice > * { min-width: 0; }
-.gz-profile pre { margin: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-width: 100%; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.7; max-height: 320px; overflow: auto; }
-.gz-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: 0.75; }
-.gz-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0.4; }
-.gz-state.ok::before { background: var(--aicode-success, #2e7d32); opacity: 1; }
-.gz-pairs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 12px; }
-.gz-pairs dt { opacity: 0.6; }
-.gz-pairs dd { margin: 0; word-break: break-all; }
-.gz-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
-.gz-lines li { display: flex; gap: 10px; align-items: baseline; }
-.gz-lines strong { min-width: 64px; }
-.gz-hint { margin: 0; font-size: 12px; line-height: 1.65; opacity: 0.72; }
+.gz-picker-head, .gz-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gz-pick-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 44px;
+  font-size: 0.8125rem;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.gz-pick-row + .gz-pick-row { margin-top: -8px; }
+.gz-pick-row input { width: 18px; height: 18px; margin: 0; }
+.gz-pick-row:has(input:checked) { background: var(--gz-tint); color: var(--gz-accent-ink); }
+.gz-pick-row span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gz-voice { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.gz-profile pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  max-height: 320px;
+  overflow: auto;
+}
+.gz-state {
+  --state: var(--gz-muted);
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 99px;
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  font-weight: 550;
+  background: color-mix(in srgb, var(--state) 11%, var(--gz-card));
+  color: color-mix(in srgb, var(--state) 68%, var(--gz-ink));
+}
+.gz-state::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--state); }
+.gz-state.ok { --state: var(--gz-success); }
+.gz-pairs { display: grid; grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 10px 14px; margin: 0; font-size: 0.8125rem; }
+.gz-pairs dt { color: var(--gz-muted); }
+.gz-pairs dd { margin: 0; }
+.gz-lines { list-style: none; margin: 0; padding: 0; font-size: 0.8125rem; }
+.gz-lines li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; padding: 10px 0; }
+.gz-lines li + li { border-top: 1px solid var(--gz-line-soft); }
+.gz-lines li:last-child { padding-bottom: 0; }
 .gz-empty {
   border: 1px dashed var(--gz-line);
+  background: var(--gz-card);
   border-radius: var(--gz-radius);
-  padding: 32px 24px;
+  padding: 24px var(--gz-pad);
   text-align: center;
-  font-size: 13px;
-  opacity: 0.7;
+  font-size: 0.8125rem;
+  color: var(--gz-muted);
   line-height: 1.7;
 }
-.gz-error { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--aicode-error, #b3261e) 12%, transparent); font-size: 12px; }
+.gz-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  color: color-mix(in srgb, var(--gz-error) 76%, var(--gz-ink));
+  background: color-mix(in srgb, var(--gz-error) 10%, var(--gz-card));
+  font-size: 0.8125rem;
+}
 @media (max-width: 640px) {
+  .gz-rail { grid-template-columns: 1fr 1.15fr 1.35fr; }
+  .gz-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gz-voice { grid-template-columns: minmax(0, 1fr); }
-  .gz-title { font-size: 22px; }
+  .gz-row-actions { flex: 1 1 100%; }
+}
+@media (max-width: 500px) {
+  .gz-banners { grid-template-columns: minmax(0, 1fr); }
+  .gz-pick-row { grid-template-columns: 18px minmax(0, 1fr); }
+  .gz-pick-row input { grid-row: span 2; }
+  .gz-pick-row small { grid-column: 2; }
+}
+@media (max-width: 360px) {
+  .gz-page { --gz-pad: 12px; gap: 12px; }
+  .gz-head { gap: 8px; }
+  .gz-title { font-size: 1.25rem; }
+  .gz-tab { padding-inline: 2px; }
+}
+@media (hover: hover) {
+  .gz-banner:hover { border-color: var(--gz-dot); }
+  .gz-banner:hover .gz-banner-go { color: var(--gz-ink); }
+  button:enabled:hover::after, .gz-pick-row:hover::after { opacity: 0.05; }
+}
+button, .gz-pick-row {
+  position: relative;
+  -webkit-tap-highlight-color: transparent;
+}
+button::after, .gz-pick-row::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+button:enabled:active::after, .gz-pick-row:active::after {
+  opacity: 0.11;
+  transition-duration: 35ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  button, input, button::after, .gz-pick-row::after { transition: none; }
 }
 </style>

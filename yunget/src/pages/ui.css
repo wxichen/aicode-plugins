@@ -1,284 +1,102 @@
-/* 与 ui-reference/design-system.css 完全一致，去掉 body 规则后挂到 .page 上。 */
-* { box-sizing: border-box; }
-.page {
-  width: 100%; max-width: 860px; margin: 0 auto; padding: 16px 16px 40px;
-  background: var(--aicode-bg, #fafafa); color: var(--aicode-on-surface, #1b1b1f);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  font-size: calc(14px * var(--aicode-font-scale, 1)); line-height: 1.5;
-  min-height: 100vh;
-}
-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.01em; }
-.sub { margin: 4px 0 0; font-size: 0.8rem; opacity: 0.6; }
-.badge {
-  flex: 0 0 auto; padding: 5px 11px; border-radius: 999px; font-size: 0.75rem;
-  background: var(--aicode-surface, #fff); border: 1px solid rgba(120, 120, 120, 0.25); white-space: nowrap;
-}
-.badge.running { color: var(--aicode-success, #2e7d32); border-color: currentColor; }
-.badge.error { color: var(--aicode-error, #c62828); border-color: currentColor; }
-.badge.busy { color: var(--aicode-warning, #ef6c00); border-color: currentColor; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
-.card {
-  background: var(--aicode-surface, #fff); border-radius: var(--aicode-radius-md, 12px);
-  border: 1px solid rgba(120, 120, 120, 0.14); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
-}
-.k { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; }
-.v { font-size: 1rem; font-weight: 600; word-break: break-all; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.btn {
-  flex: 1 1 auto; min-width: 104px; padding: 10px 14px; font-size: 0.86rem; font-weight: 500;
-  border-radius: var(--aicode-radius-md, 12px); border: 1px solid rgba(120, 120, 120, 0.28);
-  background: var(--aicode-surface, #fff); color: inherit; cursor: pointer;
-}
-.btn.primary { background: var(--aicode-primary, #4a5bd6); border-color: transparent; color: #fff; }
-.btn.ghost { background: transparent; }
-.btn[disabled] { opacity: 0.45; cursor: default; }
-.card-block {
-  background: var(--aicode-surface, #fff); border-radius: var(--aicode-radius-md, 12px);
-  border: 1px solid rgba(120, 120, 120, 0.14); padding: 16px 18px; margin-bottom: 16px;
-}
-.card-block h2 { margin: 0 0 14px; font-size: 0.94rem; }
-.clip-hint { border-color: var(--aicode-primary, #4a5bd6); border-style: dashed; }
-.hint.warn { opacity: 1; color: #a8761c; }
+@import '../../../ui/panel.css';
 
-/* 每平台线程覆盖：名字、建议上限、输入框排成一行，窄屏自动换行。 */
-.thread-list { margin: 12px 0 0; border-top: 1px solid rgba(120, 120, 120, 0.12); }
+.path { font-size: .875rem; font-weight: 550; }
+.clip-hint { border: 1px dashed var(--aicode-primary); }
+.clip-hint .file-main { flex-basis: 180px; }
+.account { flex-wrap: wrap; gap: 6px 12px; }
+.account > span:first-child { flex: 1 1 105px; }
+.account .hint { display: block; margin: 1px 0 0; font-size: .75rem; }
+.account-actions { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.account-actions :first-child { color: var(--aicode-primary); background: var(--aicode-primary-soft); border-color: transparent; }
+.connected .hint, .connected .platform-status { color: var(--aicode-success); }
+.thread-list { margin: 14px 0 0; }
 .thread-row {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 8px 0; border-bottom: 1px solid rgba(120, 120, 120, 0.08);
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 42%); column-gap: 8px;
+  padding: 10px 0; border-top: 1px solid var(--line);
 }
-.thread-name { flex: 1 1 96px; font-size: 0.82rem; }
-.thread-input { flex: 0 0 76px; width: 76px; padding: 6px 8px; font-size: 0.8rem; }
-
-/* 引擎选择：卡片式，标题与说明分开——原生下拉放不下长说明。 */
+.thread-input { grid-area: 1 / 2 / 3; align-self: center; padding: 8px; font-size: .8125rem; }
 .engine-picker { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .engine-option {
-  display: flex; align-items: flex-start; gap: 10px;
-  padding: 11px 13px; border-radius: 10px; cursor: pointer;
-  border: 1px solid rgba(120, 120, 120, 0.22);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px;
+  border-radius: 12px; cursor: pointer; border: 1px solid var(--aicode-text-field-border);
 }
-.engine-option.active {
-  border-color: var(--aicode-primary, #4a5bd6);
-  background: rgba(74, 91, 214, 0.06);
-}
-.engine-option.disabled { opacity: 0.45; cursor: default; }
-.engine-option input { margin: 3px 0 0; flex: 0 0 auto; accent-color: var(--aicode-primary, #4a5bd6); }
-.engine-option-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
-.engine-option-title { font-size: 0.86rem; display: flex; align-items: center; gap: 6px; }
-.engine-option-desc { font-size: 0.72rem; opacity: 0.6; line-height: 1.5; }
-.engine-tag {
-  font-size: 0.66rem; padding: 1px 6px; border-radius: 999px;
-  background: var(--aicode-primary, #4a5bd6); color: #fff;
-}
-.engine-missing { flex: 0 0 auto; font-size: 0.7rem; color: #c44a3e; align-self: center; }
+.engine-option.active { border-color: var(--aicode-primary); background: var(--aicode-primary-soft); }
+.engine-option.disabled { color: var(--muted); cursor: default; }
+.engine-option input { margin: 3px 0 0; flex: none; accent-color: var(--aicode-primary); }
+.engine-option-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.engine-option-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 600; }
+.engine-option-desc { font-size: .8125rem; color: var(--muted); }
+.engine-tag { font-size: .75rem; padding: 2px 7px; border-radius: 6px; background: var(--aicode-primary-soft); color: var(--aicode-primary); }
+.engine-missing { flex: none; font-size: .75rem; color: var(--aicode-error); align-self: center; }
+.install-guide { margin-top: 10px; }
+.install-guide summary { cursor: pointer; padding: 10px 0; color: var(--aicode-primary); }
+.guide-title { margin: 12px 0 4px; font-weight: 600; }
+.ability { padding: 12px 0; border-top: 1px solid var(--line); }
+.ability:first-of-type { padding-top: 0; border-top: none; }
+.ability .k { display: block; margin-bottom: 4px; color: var(--aicode-on-surface); font-weight: 600; font-size: .875rem; }
+.ability-text { font-size: .8125rem; color: var(--muted); }
 
-/* 安装引导：默认收起，避免设置页一眼全是命令。 */
-.install-guide { margin: 10px 0 0; }
-.install-guide summary {
-  font-size: 0.8rem; cursor: pointer; opacity: 0.75; padding: 6px 0;
+.platform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.platform-grid .btn {
+  min-width: 0; text-align: left; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px;
+  padding: 8px 10px; font-size: .8125rem; border-color: var(--line);
 }
-.install-guide summary:hover { opacity: 1; }
-.guide-body { padding: 6px 0 0; }
-.guide-title { margin: 12px 0 4px; font-size: 0.8rem; font-weight: 600; }
-.guide-body code { font-size: 0.75rem; }
-.row { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
-.row .k { min-width: 76px; text-transform: none; letter-spacing: 0; font-size: 0.78rem; }
-code {
-  font-family: ui-monospace, 'JetBrains Mono', Menlo, monospace; font-size: 0.78rem;
-  background: rgba(120, 120, 120, 0.1); border-radius: 8px; padding: 5px 8px; word-break: break-all;
+.platform-grid .btn[aria-pressed='true'] { color: var(--aicode-primary); background: var(--aicode-primary-soft); border-color: currentColor; }
+.platform-status { margin-left: auto; color: var(--muted); font-weight: 400; font-size: .75rem; }
+@media (min-width: 640px) {
+  .platform-grid { grid-template-columns: repeat(auto-fit, minmax(143px, 1fr)); }
+  .engine-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-code.wrap { word-break: break-all; }
-pre {
-  margin: 10px 0 0; padding: 12px 14px; border-radius: 10px; overflow: auto;
-  font-family: ui-monospace, 'JetBrains Mono', Menlo, monospace; font-size: 0.76rem;
-  background: rgba(120, 120, 120, 0.1); line-height: 1.6;
+.selection-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.selection-bar .file-meta { margin-right: auto; }
+@media (max-width: 410px) {
+  .selection-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .selection-bar .file-meta { order: -1; }
 }
-pre.log { white-space: pre-wrap; word-break: break-word; max-height: 260px; }
-.mini {
-  padding: 8px 12px; font-size: 0.76rem; border-radius: 9px;
-  border: 1px solid rgba(120, 120, 120, 0.3); background: transparent; color: inherit; cursor: pointer;
+.progress .bar { height: 6px; border-radius: 99px; background: var(--aicode-surface-variant); overflow: hidden; }
+.progress .bar i { display: block; height: 100%; background: var(--aicode-primary); }
+.file-row { display: flex; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.file-row .file-main { flex: 1; min-width: 0; }
+.file-main { display: flex; flex-direction: column; gap: 2px; }
+.file-main.tappable { cursor: pointer; }
+.file-name-row { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.file-name-row > svg { color: var(--aicode-primary); flex: none; width: 18px; height: 18px; }
+.file-name { font-size: .875rem; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-meta { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.file-meta.warn-text { color: var(--aicode-warning); }
+.rename-icon {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px;
+  background: transparent; border: none; border-radius: 10px; color: var(--muted);
 }
-/* 删除类按钮用暖色描边，和普通操作区分开。 */
-.mini.danger {
-  border-color: rgba(196, 74, 62, 0.5);
-  color: #c44a3e;
-}
-.mini[disabled].danger { opacity: 0.4; }
-.hint { margin: 8px 0 0; font-size: 0.78rem; opacity: 0.65; line-height: 1.6; }
-.field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
-.field label { font-size: 0.78rem; opacity: 0.7; }
-.text-input {
-  width: 100%; padding: 9px 11px; font-size: 0.84rem; color: inherit;
-  background: var(--aicode-bg, #fafafa); border: 1px solid rgba(120, 120, 120, 0.28); border-radius: 10px;
-}
-.setting-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 13px 0; font-size: 0.88rem; border-top: 1px solid rgba(120, 120, 120, 0.12);
-}
-.setting-row span { line-height: 1.4; }
-.setting-row:first-of-type { margin-top: 6px; }
-.switch { position: relative; flex: 0 0 auto; width: 44px; height: 24px; display: inline-block; }
-.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.switch .slider {
-  position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
-  background: rgba(120, 120, 120, 0.35); transition: background 0.18s;
-}
-.switch .slider::before {
-  content: ''; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform 0.18s;
-}
-.switch input:checked + .slider { background: var(--aicode-primary, #4a5bd6); }
-.switch input:checked + .slider::before { transform: translateX(20px); }
-.err { color: var(--aicode-error, #c62828); }
-.progress { margin: 0 0 14px; }
-.progress .bar { height: 6px; border-radius: 999px; background: rgba(120, 120, 120, 0.2); overflow: hidden; }
-.progress .bar i { display: block; height: 100%; width: 0; background: var(--aicode-primary, #4a5bd6); transition: width 0.3s; }
-.toast {
-  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
-  background: rgba(30, 30, 34, 0.92); color: #fff; padding: 9px 16px; border-radius: 999px;
-  font-size: 0.8rem; opacity: 0; transition: opacity 0.2s; pointer-events: none; max-width: 90vw;
-}
-.toast.show { opacity: 1; }
+.rename-icon svg { width: 17px; height: 17px; }
+.rename-icon:active { background: var(--aicode-surface-variant); }
+.pick { display: grid; place-items: center; flex: 0 0 30px; min-height: 44px; cursor: pointer; }
+.pick input { width: 18px; height: 18px; margin: 0; accent-color: var(--aicode-primary); cursor: pointer; }
 
-/* 文件列表：沿用标签—值节奏，行内只放必要动作。 */
-.file-list { display: flex; flex-direction: column; }
-.file-row {
-  display: flex; align-items: center; gap: 10px; padding: 11px 0;
-  border-top: 1px solid rgba(120, 120, 120, 0.12);
+/* 左滑前由不透明的整行内容覆盖删除按钮。 */
+.swipe-row { display: block; padding: 0; position: relative; overflow: hidden; touch-action: pan-y; }
+.file-row-body {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 0;
+  position: relative; z-index: 1; background: var(--panel); transform: translateX(0);
 }
-.file-row:first-child { border-top: none; }
-
-/*
- * 左滑显示删除。
- *
- * 行本身不裁切，删除按钮固定贴在行尾、默认被行主体盖住；
- * 展开时只把主体往左推，按钮就露出来。
- *
- * 注意 `.file-row` 自带 display:flex，这里必须改回 block，
- * 否则主体会成为 flex 项、按内容宽度收缩，右侧会一直露出删除按钮。
- * padding 也要移到主体上，删除按钮才能盖满整个行高。
- */
-.swipe-row {
-  display: block;
-  padding: 0;
-  position: relative;
-  overflow: hidden;
-  touch-action: pan-y;
-}
-.swipe-row .file-row-body {
-  display: flex; align-items: center; gap: 10px;
-  width: 100%;
-  padding: 11px 0;
-  /* 只有主体参与横滑，删除按钮不能跟着跑 */
-  transition: transform 0.18s ease;
-  transform: translateX(0);
-  position: relative; z-index: 1;
-  /* 必须不透明，否则没左滑就能透过它看到下面的删除按钮。 */
-  background: var(--aicode-surface, #fff);
-}
-/*
- * 滑出距离比按钮宽 6px，留一线空隙：
- * 否则滑到底时「下载」按钮会紧贴着删除按钮，视觉上挤成一团。
- */
+.file-row-body .mini { flex: none; padding-inline: 10px; }
+.file-row-body .file-main > .file-meta { padding-left: 24px; }
 .swipe-row.swiped .file-row-body { transform: translateX(-70px); }
-
-/*
- * 左滑露出的删除按钮。
- *
- * 不再用铺满整行高度的纯红方块：那样既没有圆角、与卡片的 12px 圆角不协调，
- * 也缺少可点的反馈。改成内缩的圆角块：图标在上、文字在下，
- * 与行之间留出空隙，看起来是一块独立可点的按钮而不是一块背景。
- */
 .swipe-delete {
   position: absolute; top: 8px; right: 8px; bottom: 8px; width: 56px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  padding: 0; font-size: 0.7rem; line-height: 1; letter-spacing: 0.02em;
-  color: #fff;
-  border: none; border-radius: 10px;
-  cursor: pointer;
-  background: var(--aicode-error, #c62828);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  transition: transform 0.08s ease, filter 0.15s ease;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 0; font-size: .75rem; line-height: 1; color: var(--aicode-error);
+  border: 1px solid currentColor; border-radius: 10px; background: transparent;
 }
-.swipe-delete svg { width: 16px; height: 16px; display: block; }
-/* 按下去要看得出来，否则手机会让人觉得没反应。 */
-.swipe-delete:active { transform: scale(0.94); filter: brightness(0.92); }
-.swipe-delete[disabled] { opacity: 0.45; cursor: default; box-shadow: none; }
-.swipe-delete[disabled]:active { transform: none; }
-
-/* 文件名尾部的小改名按钮：默认淡化，不喧宾夺主。 */
-.rename-icon {
-  flex: 0 0 auto; margin-left: 4px; padding: 0 4px;
-  font-size: 0.8rem; line-height: 1.4; opacity: 0.35;
-  background: transparent; border: none; border-radius: 4px;
-  color: inherit; cursor: pointer;
+.swipe-delete svg { width: 16px; height: 16px; }
+.toast {
+  position: fixed; z-index: 5; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: var(--aicode-on-surface); color: var(--aicode-surface); padding: 10px 16px; border-radius: 14px;
+  font-size: .875rem; opacity: 0; pointer-events: none; width: max-content; max-width: 90vw;
 }
-.rename-icon:hover { opacity: 0.85; }
-.rename-icon[disabled] { opacity: 0.15; cursor: default; }
-
-/* 文件夹整行可点：给一点视觉暗示，但仍保持与文件行同高的紧凑度。 */
-.file-main.tappable { cursor: pointer; }
-.file-main.tappable .file-name { text-decoration: none; }
-.file-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.file-name { font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 文件名与改名图标同行：图标紧跟名字尾部，不靠行尾。 */
-.file-name-row { display: flex; align-items: center; min-width: 0; gap: 2px; }
-.file-meta { font-size: 0.72rem; opacity: 0.55; }
-.file-meta.warn-text { opacity: 1; color: #a8761c; }
-.tabs { display: flex; gap: 8px; margin-bottom: 16px; }
-.tab {
-  padding: 8px 14px; font-size: 0.82rem; border-radius: 999px; cursor: pointer;
-  border: 1px solid rgba(120, 120, 120, 0.28); background: transparent; color: inherit;
-}
-.tab.active { background: var(--aicode-primary, #4a5bd6); border-color: transparent; color: #fff; }
-.empty { padding: 18px 0; font-size: 0.82rem; opacity: 0.55; text-align: center; }
-
-/* 能力说明：标签在上、说明在下，长句不会再被挤成两行。 */
-.ability { padding: 11px 0; border-top: 1px solid rgba(120, 120, 120, 0.12); }
-.ability:first-of-type { border-top: none; }
-.ability .k { display: block; margin-bottom: 4px; }
-.ability-text { font-size: 0.84rem; opacity: 0.8; line-height: 1.6; word-break: break-word; }
-
-/*
- * 平台选择：两列等宽。
- * 用 .actions 的 flex 时按钮宽度跟着文字走，长短不一会参差，
- * 这里固定两列、每列等分，视觉上对齐。
- */
-.platform-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 16px;
-}
-.platform-grid .btn {
-  width: 100%;
-  min-width: 0;
-  padding: 10px 8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 未登录标记：比汉字括号窄，避免长平台名被截断。 */
-.platform-grid .dot {
-  font-size: 0.72rem;
-  opacity: 0.55;
-  white-space: nowrap;
-}
-
-/* 文件行的多选框：与「打开/下载」按钮左边缘对齐。 */
-.pick {
-  flex: 0 0 auto;
-  width: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.pick input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--aicode-primary, #4a5bd6);
-  cursor: pointer;
+.toast.show { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .file-row-body { transition: transform .18s ease; }
+  .progress .bar i { transition: width .3s; }
+  .toast { transition: opacity .18s; }
 }

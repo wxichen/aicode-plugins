@@ -1,7 +1,7 @@
 <template>
-  <div id="app" class="aicode-page">
+  <div class="aicode-page">
     <header class="aicode-page-header">
-      <aicode-icon-button label="返回" @click="handleBack">
+      <aicode-icon-button label="返回" :disabled="saving && view === 'edit'" @click="handleBack">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="19" y1="12" x2="5" y2="12"></line>
@@ -9,28 +9,30 @@
         </svg>
       </aicode-icon-button>
       <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list'" label="新建" @click="openCreate">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-      </aicode-icon-button>
-      <aicode-icon-button v-if="view === 'detail'" label="编辑" @click="openEdit(currentItem as MemoryItem)">
+      <button v-if="view === 'list'" class="top-action" :disabled="busy" @click="openCreate">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>新建
+      </button>
+      <aicode-icon-button v-if="view === 'detail'" class="edit-action" label="编辑" @click="openEdit(currentItem as MemoryItem)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
         </svg>
       </aicode-icon-button>
-      <button v-if="view === 'edit'" class="aicode-text-button" :disabled="saving" @click="save">保存</button>
+      <button v-if="view === 'edit'" class="top-action" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
     </header>
 
     <div class="page-content">
       <p v-if="errorLine" class="aicode-error" role="alert">{{ errorLine }}</p>
       <p v-if="notice" class="aicode-text" role="status">{{ notice }}</p>
 
-      <section v-show="view === 'list'" class="view">
-        <aicode-segmented v-model="activeScope" :options="tabOptions" class="scope-tabs" />
+      <section v-show="view === 'list'" class="view list" :aria-busy="busy">
+        <aicode-segmented v-model="activeScope" :options="tabOptions" />
+        <div v-if="!errorLine" class="summary">
+          <span role="status">{{ busy ? '正在读取记忆…' : `共 ${itemCount} 条记忆` }}</span>
+          <span v-if="itemCount && !busy">左滑删除</span>
+        </div>
 
         <aicode-group v-if="activeScope === 'global'" :collapsible="false">
           <template v-if="globalItems.length">
@@ -38,11 +40,11 @@
               <div v-if="index > 0" class="aicode-divider"></div>
               <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
                 <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  badge="全局" :selectable="false" @click="openDetail(item)"></aicode-row>
+                  icon="book" @click="openDetail(item)"></aicode-row>
               </aicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else text="暂无全局记忆" />
+          <aicode-empty v-else-if="!busy && !errorLine" text="暂无全局记忆，点右上角「新建」添加" />
         </aicode-group>
 
         <aicode-group v-else :collapsible="false">
@@ -63,15 +65,15 @@
               <div v-if="index > 0" class="aicode-divider"></div>
               <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
                 <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  badge="项目" :selectable="false" @click="openDetail(item)"></aicode-row>
+                  icon="file" @click="openDetail(item)"></aicode-row>
               </aicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else-if="!projectNote" text="当前项目暂无记忆" />
+          <aicode-empty v-else-if="!busy && !errorLine && !projectNote" text="当前项目暂无记忆，点右上角「新建」添加" />
         </aicode-group>
       </section>
 
-      <section v-show="view === 'detail'" class="view">
+      <section v-show="view === 'detail'" class="view detail">
         <aicode-group title="信息" :collapsible="false">
           <aicode-info-row label="范围" :value="currentItem ? scopeLabel(currentItem.scope) : ''" />
           <aicode-divider flat></aicode-divider>
@@ -102,10 +104,10 @@
         </aicode-group>
         <aicode-group title="正文" :collapsible="false">
           <aicode-field label="">
-            <aicode-textarea v-model="form.content" :disabled="saving" placeholder="记忆的具体内容" />
+            <aicode-textarea aria-label="正文" v-model="form.content" :disabled="saving" placeholder="记忆的具体内容" />
           </aicode-field>
         </aicode-group>
-        <p v-if="editNote" class="aicode-text">{{ editNote }}</p>
+        <p v-if="editNote" class="aicode-text edit-note">{{ editNote }}</p>
       </section>
     </div>
 
@@ -171,6 +173,8 @@ export default defineComponent({
       errorLine: '',
       notice: '',
       editNote: '',
+      disposed: false,
+      refreshVersion: 0,
       backStop: null as (() => void) | null
     };
   },
@@ -180,6 +184,9 @@ export default defineComponent({
       if (this.view === 'edit') return this.editingItem ? '编辑记忆' : '新建记忆';
       if (this.view === 'detail') return this.currentItem ? this.currentItem.name : '记忆管理';
       return '记忆管理';
+    },
+    itemCount(): number {
+      return this.activeScope === 'global' ? this.globalItems.length : this.projectItems.length;
     },
     scopeOptions(): { value: string; label: string }[] {
       return [
@@ -197,13 +204,19 @@ export default defineComponent({
 
   async mounted() {
     const context = await aicode.context();
+    if (this.disposed) return;
     this.workspace = 'workspace' in context ? context.workspace : '';
     this.home = 'home' in context ? context.home : '';
     await this.refresh();
-    this.backStop = await aicode.ui.onBack(() => this.handleBack());
+    if (this.disposed) return;
+    const stop = await aicode.ui.onBack(() => this.handleBack());
+    if (this.disposed) stop();
+    else this.backStop = stop;
   },
 
   beforeUnmount() {
+    this.disposed = true;
+    this.refreshVersion++;
     this.backStop?.();
   },
 
@@ -217,6 +230,8 @@ export default defineComponent({
         return true;
       }
       if (this.view === 'edit') {
+        if (this.saving) return true;
+        this.errorLine = '';
         this.view = this.editingItem ? 'detail' : 'list';
         this.editingItem = null;
         this.editNote = '';
@@ -226,6 +241,8 @@ export default defineComponent({
       return true;
     },
     async refresh() {
+      if (this.disposed) return;
+      const request = ++this.refreshVersion;
       this.busy = true;
       this.errorLine = '';
       try {
@@ -234,33 +251,30 @@ export default defineComponent({
           home: this.home,
           projectDir: this.projectDir
         });
+        if (request !== this.refreshVersion) return;
         this.projectNote = context.projectNote;
         this.projectCandidates = context.projectCandidates;
         this.candidateCounts = context.candidateCounts;
         if (!this.projectDir && context.currentProjectDir) this.projectDir = context.currentProjectDir;
 
-        const global = await aicode.invoke<ListResult>('pages.memory.list', {
-          scope: 'global',
-          workspace: this.workspace,
-          home: this.home,
-          projectDir: this.projectDir
-        });
-        const project = await aicode.invoke<ListResult>('pages.memory.list', {
-          scope: 'project',
-          workspace: this.workspace,
-          home: this.home,
-          projectDir: this.projectDir
-        });
+        const paths = { workspace: this.workspace, home: this.home, projectDir: this.projectDir };
+        const [global, project] = await Promise.all([
+          aicode.invoke<ListResult>('pages.memory.list', { ...paths, scope: 'global' }),
+          aicode.invoke<ListResult>('pages.memory.list', { ...paths, scope: 'project' })
+        ]);
+        if (request !== this.refreshVersion) return;
         this.globalItems = global.items;
         this.projectItems = project.items;
         if (project.note) this.projectNote = project.note;
       } catch (error) {
-        this.errorLine = (error as Error).message || String(error);
+        if (request === this.refreshVersion) this.errorLine = (error as Error).message || String(error);
       } finally {
-        this.busy = false;
+        if (request === this.refreshVersion) this.busy = false;
       }
     },
     openCreate() {
+      this.notice = '';
+      this.errorLine = '';
       this.editingItem = null;
       this.form = {
         name: '',
@@ -272,6 +286,9 @@ export default defineComponent({
       this.view = 'edit';
     },
     openDetail(item: MemoryItem) {
+      if (this.busy) return;
+      this.notice = '';
+      this.errorLine = '';
       this.currentItem = item;
       this.view = 'detail';
     },
@@ -326,12 +343,13 @@ export default defineComponent({
       return count > 0 ? `${count} 条记忆` : '暂无记忆';
     },
     async chooseDir(name: string) {
-      if (name === this.projectDir) {
-        this.dirSheetOpen = false;
-        return;
-      }
-      this.projectDir = name;
       this.dirSheetOpen = false;
+      if (this.busy || (name === this.projectDir && !this.errorLine)) return;
+      if (name !== this.projectDir) {
+        this.projectDir = name;
+        this.projectItems = [];
+        this.projectNote = '';
+      }
       await this.refresh();
     },
     async removeItem(item: MemoryItem) {
@@ -364,18 +382,63 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.page-content {
-  padding: 0 16px 24px;
+:global(body) { margin: 0; background: var(--aicode-page-bg); }
+.aicode-page {
+  --gutter: clamp(12px, 4vw, 24px);
+  box-sizing: border-box;
+  width: 100%; max-width: 800px; margin: 0 auto;
+  font-family: var(--aicode-font-sans, system-ui);
+  overflow-wrap: anywhere;
 }
-
-.view {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.aicode-page-header { min-height: 72px; padding: 0 var(--gutter) 0 calc(var(--gutter) - 10px); }
+.aicode-page-title { font-weight: 700; font-size: calc(21px * var(--aicode-font-scale)); }
+.top-action, .edit-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 44px; padding: 0 14px; border: none; border-radius: 12px;
+  font: inherit; font-size: calc(14px * var(--aicode-font-scale)); font-weight: 600;
+  background: var(--aicode-primary); color: var(--aicode-on-primary); cursor: pointer;
 }
-
-.scope-tabs {
-  margin-top: 4px;
+.top-action svg { width: 18px; height: 18px; }
+.top-action:active { filter: brightness(.9); }
+.top-action:disabled { opacity: .55; }
+.edit-action { width: 44px; height: 44px; padding: 0; color: var(--aicode-primary); background: var(--aicode-primary-soft); }
+.page-content { padding: 0 var(--gutter) calc(24px + env(safe-area-inset-bottom)); }
+.page-content > p, .edit-note {
+  padding: 12px 14px; margin: 0 0 12px; border-radius: 12px; font-size: calc(13px * var(--aicode-font-scale));
+  line-height: 1.6; background: var(--aicode-primary-soft); color: var(--aicode-on-surface);
+}
+.page-content > .aicode-error { color: var(--aicode-error); background: var(--aicode-card-surface); }
+.view { display: flex; flex-direction: column; gap: 14px; }
+.view :deep(.aicode-group-header) { padding: 4px 4px 8px; font-weight: 600; color: var(--aicode-on-surface); }
+.view :deep(.aicode-card) { border-radius: 16px; border: 1px solid var(--aicode-outline-soft); }
+.view :deep(.aicode-segmented) { height: auto; min-height: 48px; align-items: stretch; }
+.view :deep(.aicode-segment) { height: auto; padding: 8px 4px; }
+.view :deep(.aicode-segment[aria-pressed='true']) { color: var(--aicode-primary); }
+.summary {
+  display: flex; justify-content: space-between; gap: 8px; padding: 0 4px; margin: 2px 0 -6px;
+  font-size: calc(13px * var(--aicode-font-scale)); color: var(--aicode-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.list :deep(.aicode-row) { padding: 14px; }
+.list :deep(.aicode-row-main) { gap: 4px; }
+.list :deep(.aicode-row-icon) {
+  width: 36px; height: 36px; border-radius: 11px; margin-right: 10px;
+  color: var(--aicode-primary); background: var(--aicode-primary-soft);
+}
+.list :deep(.aicode-row-icon svg) { width: 19px; height: 19px; }
+.list :deep(.aicode-row-title) { font-weight: 600; }
+.list :deep(.aicode-row-subtitle) {
+  font-size: calc(13px * var(--aicode-font-scale)); white-space: normal; line-height: 1.55;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.list .aicode-divider { margin-left: 60px; }
+.list :deep(.aicode-empty) { padding: 36px 20px; text-align: center; }
+.detail :deep(.aicode-info-row > span:first-child) { flex: none; }
+.detail :deep(pre) { overflow-x: auto; }
+.detail :deep(img) { max-width: 100%; }
+.aicode-page :deep(button:focus-visible) { outline: 2px solid var(--aicode-primary); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .view :deep(.aicode-segmented-thumb) { transition: none; }
 }
 
 .dir-picker {
@@ -385,7 +448,7 @@ export default defineComponent({
   width: 100%;
   padding: 12px 16px;
   border: none;
-  background: none;
+  background: var(--aicode-primary-soft);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -428,11 +491,9 @@ export default defineComponent({
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 0;
+  padding: 8px 16px 16px;
+  flex-wrap: wrap;
 }
-
-.scope-label {
-  font-size: 14px;
-  opacity: 0.7;
-}
+.scope-row :deep(.aicode-segmented) { flex: 1 1 210px; min-width: 0; }
+.scope-label { font-size: calc(14px * var(--aicode-font-scale)); color: var(--aicode-on-surface-variant); }
 </style>

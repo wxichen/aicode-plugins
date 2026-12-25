@@ -1,6 +1,9 @@
 <template>
-  <div id="app" class="aicode-page">
+  <div class="aicode-page">
     <header class="aicode-page-header">
+      <svg v-if="view === 'list'" class="page-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8C3 8 5 1 8.5 3S12 8 12 8Zm0 0c9 0 7-7 3.5-5S12 8 12 8Z" />
+      </svg>
       <aicode-icon-button v-if="view === 'detail'" label="返回" @click="handleBack">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -8,15 +11,14 @@
           <polyline points="12 19 5 12 12 5"></polyline>
         </svg>
       </aicode-icon-button>
-      <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list'" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
-          <polyline points="23 4 23 10 17 10"></polyline>
-          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-        </svg>
-      </aicode-icon-button>
-      <aicode-icon-button v-if="view === 'detail'" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
+      <div class="heading">
+        <h1 class="aicode-page-title">{{ pageTitle }}</h1>
+        <div v-if="view === 'list'" class="list-head" role="status">
+          <span class="list-summary">{{ refreshing ? '正在刷新…' : summaryText }}</span>
+          <span v-if="fetchedText" class="list-updated">{{ fetchedText }}</span>
+        </div>
+      </div>
+      <aicode-icon-button class="refresh" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
           <polyline points="23 4 23 10 17 10"></polyline>
@@ -28,25 +30,20 @@
     <div class="page">
       <!-- 列表 -->
       <template v-if="view === 'list'">
-        <p v-if="syncingText" class="sync-note">{{ syncingText }}</p>
-
-        <div class="list-head">
-          <span class="list-summary">{{ refreshing ? '正在刷新…' : summaryText }}</span>
-          <span v-if="fetchedText" class="list-updated">{{ fetchedText }}</span>
-        </div>
+        <p v-if="syncingText" class="sync-note" role="status">{{ syncingText }}</p>
 
         <aicode-segmented v-model="filter" :options="filterOptions" class="filter" />
 
-        <div v-if="activeItems.length === 0 && expiredItems.length === 0" class="empty-wrap">
-          <aicode-empty text="暂无福利条目" />
+        <div v-if="state && !filteredItems.length" class="empty-wrap" role="status">
+          <aicode-empty :text="filter === 'all' ? '暂无福利条目' : '该分类暂无福利，试试其他分类'" />
         </div>
 
-        <div v-for="item in activeItems" :key="item.id" class="perk-card" role="button" tabindex="0"
-          @click="openItem(item)" @keydown.enter="openItem(item)">
+        <div class="perk-list">
+        <div v-for="item in activeItems" :key="item.id" class="perk-card" @click="openItem(item)">
           <div class="card-head">
             <div class="card-title-wrap">
               <span class="card-title">{{ item.title }}</span>
-              <span v-if="item.vendor" class="card-vendor">{{ item.vendor }}</span>
+              <span class="card-vendor">{{ kindLabel(item.kind) }}<template v-if="item.vendor"> · {{ item.vendor }}</template></span>
             </div>
             <span class="badge" :class="'badge-' + toneOf(item)">{{ timeBadge(item) }}</span>
           </div>
@@ -71,8 +68,12 @@
                 {{ importingId === item.id ? '导入中…' : '导入到提供商' }}
               </aicode-button>
             </div>
-            <span class="card-cta">{{ '点击卡片查看详情' }}</span>
+            <button class="card-cta" :aria-label="`查看${item.title}详情`" @click.stop="openItem(item)">
+              点击卡片查看详情
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+            </button>
           </div>
+        </div>
         </div>
 
         <aicode-group v-if="expiredItems.length" class="expired-group" :collapsible="true"
@@ -80,11 +81,11 @@
           <div v-for="(item, index) in expiredItems" :key="item.id">
             <div v-if="index > 0" class="aicode-divider"></div>
             <div class="perk-card perk-card-expired" role="button" tabindex="0"
-              @click="openDetail(item)" @keydown.enter="openDetail(item)">
+              @click="openDetail(item)" @keydown.enter="openDetail(item)" @keydown.space.prevent="openDetail(item)">
               <div class="card-head">
                 <div class="card-title-wrap">
                   <span class="card-title">{{ item.title }}</span>
-                  <span v-if="item.vendor" class="card-vendor">{{ item.vendor }}</span>
+                  <span class="card-vendor">{{ kindLabel(item.kind) }}<template v-if="item.vendor"> · {{ item.vendor }}</template></span>
                 </div>
                 <span class="badge badge-expired">已结束</span>
               </div>
@@ -97,7 +98,7 @@
       <!-- 详情 -->
       <template v-else-if="current">
         <div class="detail-head">
-          <p v-if="current.vendor" class="detail-vendor">{{ current.vendor }}</p>
+          <p class="detail-vendor">{{ kindLabel(current.kind) }}<template v-if="current.vendor"> · {{ current.vendor }}</template></p>
           <p v-if="current.summary" class="detail-summary">{{ current.summary }}</p>
         </div>
 
@@ -132,7 +133,7 @@
                   <span class="qw-account-name">{{ acc.phone || acc.uid }}</span>
                   <span class="qw-account-tag">{{ acc.active ? '当前网关' : '备用' }}</span>
                 </div>
-                <aicode-info-row label="积分" :value="acc.points ? acc.points.total : '—'" />
+                <aicode-info-row label="积分" :value="acc.points ? String(acc.points.total) : '—'" />
                 <aicode-info-row label="微信" :value="acc.wechatBound ? '已绑定' : '未绑定'" />
                 <aicode-info-row label="签到" :value="checkinTextOf(acc)" />
                 <aicode-info-row label="邀请码" :value="inviteTextOf(acc)" />
@@ -152,14 +153,16 @@
                   <aicode-button v-if="!acc.inviteBound" compact :disabled="quworkBusy" @click="quworkBindInvite(acc.id)">
                     绑定邀请码
                   </aicode-button>
-                  <aicode-button compact :disabled="quworkBusy" @click="quworkLogout(acc.id)">
+                  <aicode-button compact variant="danger" :disabled="quworkBusy" @click="quworkLogout(acc.id)">
                     退出这个账号
                   </aicode-button>
                 </div>
               </div>
               <aicode-info-row label="本地网关" :value="quworkState && quworkState.running ? quworkState.baseUrl : ((quworkState && quworkState.error) || '未启动')" />
-              <aicode-info-row label="每日自动签到" value="每天 0 点后自动签（需已绑微信）" />
-              <aicode-switch :model-value="!!(quworkState && quworkState.autoCheckin)" :disabled="quworkBusy" @update:model-value="quworkSetAutoCheckin" />
+              <div class="auto-checkin">
+                <span>每日自动签到<small>每天 0 点后自动签（需已绑微信）</small></span>
+                <aicode-switch aria-label="每日自动签到" :model-value="!!(quworkState && quworkState.autoCheckin)" :disabled="quworkBusy" @update:model-value="quworkSetAutoCheckin" />
+              </div>
             </template>
             <template v-else>
               <aicode-field label="手机号">
@@ -281,6 +284,10 @@ const showKey = ref(false);
 const notice = ref('');
 const now = ref(Date.now());
 const importedModels = ref<string[]>([]);
+let modelsRequest = 0;
+let quworkRequest = 0;
+let detailVersion = 0;
+let disposed = false;
 
 interface QuworkPublicAccount {
   loggedIn: boolean;
@@ -452,8 +459,10 @@ function scrollToY(y: number): void {
 }
 
 function openDetail(item: PerkItem): void {
+  detailVersion++;
   listScrollTop.value = scrollTopNow();
   currentId.value = item.id;
+  importedModels.value = [];
   view.value = 'detail';
   notice.value = '';
   showKey.value = false;
@@ -461,11 +470,15 @@ function openDetail(item: PerkItem): void {
   quworkAdding.value = false;
   quworkWechatCancel();
   if (item.providerId) void loadProviderModels(item.providerId);
-  if (item.kind === 'gateway') void loadQuworkState();
+  if (item.kind === 'gateway' && !quworkBusy.value) void loadQuworkState();
   void nextTick(() => scrollToY(0));
 }
 
 function backToList(): void {
+  detailVersion++;
+  quworkRequest++;
+  modelsRequest++;
+  quworkWechatCancel();
   view.value = 'list';
   notice.value = '';
   const restore = listScrollTop.value;
@@ -482,7 +495,10 @@ function handleBack(): boolean {
 }
 
 async function loadProviderModels(providerId: string): Promise<void> {
-  importedModels.value = await currentProviderModels(providerId);
+  if (view.value !== 'detail' || current.value?.providerId !== providerId) return;
+  const request = ++modelsRequest;
+  const models = await currentProviderModels(providerId);
+  if (request === modelsRequest && current.value?.providerId === providerId) importedModels.value = models;
 }
 
 async function refresh(): Promise<void> {
@@ -516,14 +532,14 @@ async function importItem(item: PerkItem): Promise<void> {
   notice.value = '';
   try {
     const outcome = await importToProvider(item, item.providerId);
-    notice.value = outcome.message;
+    if (currentId.value === item.id) notice.value = outcome.message;
     // 列表卡片和详情页都要立刻给出反馈；失败时说明原因，不再静默结束。
     aicode.toast(outcome.message).catch(() => {});
     if (outcome.ok) void loadProviderModels(item.providerId);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const message = `导入失败：${detail}`;
-    notice.value = message;
+    if (currentId.value === item.id) notice.value = message;
     aicode.toast(message).catch(() => {});
   } finally {
     importingId.value = '';
@@ -560,6 +576,7 @@ function checkinTextOf(account: QuworkPublicAccount): string {
 
 async function quworkCheckin(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   quworkMessage.value = '';
   try {
@@ -575,6 +592,7 @@ async function quworkCheckin(accountId: string): Promise<void> {
 
 async function quworkSetAutoCheckin(enabled: boolean): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   try {
     quworkState.value = await aicode.invoke<QuworkState>('quwork.setAutoCheckin', { enabled });
@@ -587,10 +605,12 @@ async function quworkSetAutoCheckin(enabled: boolean): Promise<void> {
 }
 
 async function loadQuworkState(): Promise<void> {
+  const request = ++quworkRequest;
   try {
-    quworkState.value = await aicode.invoke<QuworkState>('quwork.state', {});
+    const state = await aicode.invoke<QuworkState>('quwork.state', {});
+    if (request === quworkRequest) quworkState.value = state;
   } catch {
-    quworkState.value = null;
+    if (request === quworkRequest) quworkState.value = null;
   }
 }
 
@@ -625,6 +645,7 @@ async function quworkLogin(): Promise<void> {
     quworkMessage.value = '请输入短信验证码';
     return;
   }
+  quworkRequest++;
   quworkBusy.value = true;
   quworkMessage.value = '';
   try {
@@ -644,6 +665,7 @@ async function quworkLogin(): Promise<void> {
 
 async function quworkRefreshAccount(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   try {
     quworkState.value = await aicode.invoke<QuworkState>('quwork.refresh', { accountId });
@@ -657,6 +679,7 @@ async function quworkRefreshAccount(accountId: string): Promise<void> {
 
 async function quworkLogout(accountId?: string): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   try {
     const result = await aicode.invoke<{ ok: boolean; state: QuworkState }>('quwork.logout', accountId ? { accountId } : {});
@@ -671,6 +694,7 @@ async function quworkLogout(accountId?: string): Promise<void> {
 
 async function quworkSetActive(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   try {
     const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.setActive', { accountId });
@@ -685,6 +709,7 @@ async function quworkSetActive(accountId: string): Promise<void> {
 
 async function quworkBindInvite(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
+  quworkRequest++;
   quworkBusy.value = true;
   quworkMessage.value = '';
   try {
@@ -700,10 +725,13 @@ async function quworkBindInvite(accountId: string): Promise<void> {
 
 async function quworkWechatStart(accountId: string): Promise<void> {
   if (quworkBusy.value) return;
+  const version = detailVersion;
+  quworkRequest++;
   quworkBusy.value = true;
   quworkMessage.value = '';
   try {
     const result = await aicode.invoke<{ ok: boolean; message?: string; url?: string }>('quwork.wechatStart', { accountId });
+    if (version !== detailVersion) return;
     if (!result.ok || !result.url) {
       quworkMessage.value = result.message || '获取微信授权页失败';
       return;
@@ -712,8 +740,10 @@ async function quworkWechatStart(accountId: string): Promise<void> {
     quworkWechatAccount.value = accountId;
     quworkWechatCallback.value = '';
     await aicode.ui.openUrl(result.url);
+    if (version !== detailVersion) return;
     quworkMessage.value = '已打开微信授权页，扫码后把地址栏整段粘回下面';
   } catch (error) {
+    if (version !== detailVersion) return;
     quworkMessage.value = `打开授权页失败：${error instanceof Error ? error.message : String(error)}`;
   } finally {
     quworkBusy.value = false;
@@ -733,6 +763,7 @@ async function quworkWechatFinish(): Promise<void> {
     quworkMessage.value = '请粘贴扫码完成后的回调地址';
     return;
   }
+  quworkRequest++;
   quworkBusy.value = true;
   try {
     const result = await aicode.invoke<{ ok: boolean; message: string; state: QuworkState }>('quwork.wechatFinish', {
@@ -771,12 +802,17 @@ function tick(): void {
 
 onMounted(async () => {
   state.value = await loadInitialState();
+  if (disposed) return;
   if (state.value.justSynced && state.value.source === 'remote' && state.value.added && state.value.added.length > 0) {
     // 打开页面时那次自动拉取发现新增福利，也用页面内 toast 提醒
     aicode.toast(addedPerkToast(state.value.added)).catch(() => {});
   }
   timer = setInterval(tick, 60000);
   backStop = await aicode.ui.onBack(() => handleBack());
+  if (disposed) {
+    backStop?.();
+    return;
+  }
   cleanupEvents = aicode.events.on((event) => {
     if (event.name === 'ui.lifecycle' && event.payload && typeof event.payload === 'object'
       && (event.payload as { reason?: string }).reason === 'resumed') {
@@ -786,6 +822,10 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  detailVersion++;
+  quworkRequest++;
+  modelsRequest++;
   if (timer) clearInterval(timer);
   backStop?.();
   cleanupEvents?.();
@@ -793,7 +833,22 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 盒子模型统一 border-box：.page 有 width:100% + 左右内边距，content-box 会把页面撑出屏幕 */
+:global(body) { margin: 0; background: var(--aicode-page-bg); }
+.aicode-page {
+  --inset: clamp(12px, 4vw, 20px);
+  --line: var(--aicode-outline-soft, var(--aicode-subtle-border));
+  width: 100%; max-width: 860px; margin: 0 auto; overflow-wrap: anywhere;
+}
+.aicode-page-header { gap: 12px; padding: 16px var(--inset); }
+.heading { flex: 1; min-width: 0; }
+.aicode-page-title { font-size: calc(20px * var(--aicode-font-scale)); white-space: normal; text-wrap: balance; }
+.page-mark { flex: none; width: 40px; height: 40px; padding: 9px; border-radius: 13px; color: var(--aicode-primary); background: var(--aicode-primary-soft); }
+.refresh { color: var(--aicode-primary); border-radius: 14px; width: 44px; height: 44px; background: var(--aicode-card-surface); border: 1px solid var(--line); }
+.aicode-page :deep(:focus-visible) { outline: 2px solid var(--aicode-primary); outline-offset: -2px; }
+@media (max-width: 360px) {
+  .aicode-page-header { gap: 8px; }
+  .aicode-page-title { font-size: calc(18px * var(--aicode-font-scale)); }
+}
 *,
 *::before,
 *::after {
@@ -810,9 +865,7 @@ onBeforeUnmount(() => {
 
 .page {
   width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 0 16px 24px;
+  padding: 0 var(--inset) calc(28px + env(safe-area-inset-bottom));
 }
 
 .sync-note {
@@ -821,8 +874,11 @@ onBeforeUnmount(() => {
   font-size: calc(13px * var(--aicode-font-scale));
 }
 
-.spin {
-  animation: perk-spin 0.9s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .spin { animation: perk-spin 0.9s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page :deep(.aicode-segmented-thumb), .page :deep(.aicode-chevron) { transition: none; }
 }
 
 @keyframes perk-spin {
@@ -832,16 +888,15 @@ onBeforeUnmount(() => {
 
 .list-head {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
+  gap: 0 12px;
+  margin-top: 3px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  line-height: 1.5;
 }
 
 .list-summary {
-  color: var(--aicode-on-surface);
-  font-size: calc(14px * var(--aicode-font-scale));
+  color: var(--aicode-on-surface-variant);
+  font-size: calc(13px * var(--aicode-font-scale));
   font-weight: 500;
 }
 
@@ -850,9 +905,13 @@ onBeforeUnmount(() => {
   font-size: calc(12px * var(--aicode-font-scale));
 }
 
-.filter {
-  margin-bottom: 12px;
-}
+.filter { margin-bottom: 16px; height: auto; border-radius: 14px; }
+.filter :deep(.aicode-segment) { height: auto; min-height: 42px; padding: 6px 2px; font-size: calc(13px * var(--aicode-font-scale)); }
+.filter :deep([aria-pressed='true']) { color: var(--aicode-primary); }
+.perk-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+.auto-checkin { display: flex; align-items: center; gap: 12px; justify-content: space-between; margin: 8px 16px 12px; font-size: calc(14px * var(--aicode-font-scale)); }
+.auto-checkin small { display: block; color: var(--aicode-on-surface-variant); margin-top: 4px; }
+.auto-checkin > :last-child { flex: none; }
 
 /* 主按钮改为浅底主题色文字，避免大面积高饱和蓝的视觉冲击 */
 :deep(.aicode-button-primary) {
@@ -866,29 +925,24 @@ onBeforeUnmount(() => {
   filter: brightness(0.94);
 }
 
-.empty-wrap {
-  margin-top: 16px;
-}
+.empty-wrap :deep(.aicode-empty) { text-align: center; padding: 36px 12px; border: 1px dashed var(--aicode-text-field-border); border-radius: 16px; background: var(--aicode-card-surface); }
 
 .perk-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 10px;
-  padding: 12px 14px;
-  border-radius: 12px;
+  min-width: 0;
+  padding: 16px 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
   background: var(--aicode-card-surface);
   cursor: pointer;
 }
 
 .perk-card-expired {
-  opacity: 0.7;
-  margin-bottom: 0;
+  padding: 14px 16px;
+  border: 0;
   border-radius: 0;
-}
-
-.perk-card-expired .card-actions {
-  display: none;
 }
 
 .expired-group {
@@ -899,10 +953,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
+  flex-wrap: wrap;
 }
 
 .card-title-wrap {
+  flex: 1 1 142px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -932,7 +988,8 @@ onBeforeUnmount(() => {
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
   line-height: 1.5;
-  white-space: nowrap;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
 .badge-active {
@@ -1030,8 +1087,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  margin-top: 2px;
+  gap: 2px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 /* 操作按钮：两列等宽网格，按钮数奇数时第一个（主按钮）独占一行 */
@@ -1055,23 +1113,26 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding-left: 8px;
-  padding-right: 8px;
+  min-height: 42px;
+  border-radius: 11px;
+  padding: 7px 8px;
   white-space: normal;
   text-align: center;
 }
 
 .card-cta {
-  color: var(--aicode-primary);
+  display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
+  min-height: 40px; font-family: inherit; background: transparent; border: none; border-radius: 10px;
+  color: var(--aicode-on-surface-variant);
   font-size: calc(12px * var(--aicode-font-scale));
   font-weight: 500;
   line-height: 1.45;
   text-align: center;
 }
 
-/* 详情页：内容统一 16px 左对齐（与宿主 .aicode-group-header 的内边距对齐） */
+.card-cta svg { width: 14px; height: 14px; }
 .detail-head {
-  padding: 2px 16px 12px;
+  padding: 0 2px 14px;
 }
 
 .detail-vendor {
@@ -1090,9 +1151,10 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
-:deep(.aicode-group) {
-  margin-bottom: 12px;
-}
+.page :deep(.aicode-group) { margin-bottom: 14px; }
+.page :deep(.aicode-card) { border: 1px solid var(--line); border-radius: 16px; }
+.page :deep(.aicode-info-row) { flex-wrap: wrap; gap: 4px 10px; }
+.page :deep(.aicode-info-row > span:last-child) { margin-left: auto; }
 
 :deep(.aicode-group-header) {
   padding: 12px 16px 6px;
@@ -1132,8 +1194,8 @@ onBeforeUnmount(() => {
 }
 
 .detail-actions {
-  margin-top: 2px;
-  padding: 0 12px 0;
+  margin: 6px 0 12px;
+  padding: 0 16px;
 }
 
 .detail-note {
@@ -1182,7 +1244,7 @@ onBeforeUnmount(() => {
 
 .qw-account .detail-actions {
   padding: 0;
-  margin-top: 8px;
+  margin: 8px 0 0;
 }
 
 .detail-note-block {

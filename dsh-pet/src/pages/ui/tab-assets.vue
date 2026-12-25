@@ -24,8 +24,8 @@
       <p v-if="assetHint" class="sp-hint">{{ assetHint }}</p>
 
       <div class="sp-field">
-        <label>下载源</label>
-        <select class="sp-input" :value="settings.assetSource.provider" @change="onSourcePick">
+        <label for="asset-source">下载源</label>
+        <select id="asset-source" class="sp-input" :value="settings.assetSource.provider" @change="onSourcePick">
           <option v-for="item in assetSources" :key="item.value" :value="item.value">{{ item.label }}</option>
         </select>
       </div>
@@ -38,8 +38,9 @@
         />
       </template>
       <div v-if="settings.assetSource.provider === 'custom'" class="sp-field">
-        <label>自建地址</label>
+        <label for="asset-url">自建地址</label>
         <input
+          id="asset-url"
           v-model="baseUrlValue"
           class="sp-input"
           placeholder="https://example.com/pet-assets"
@@ -65,7 +66,7 @@
     <div class="sp-block">
       <h2>维护</h2>
       <div class="sp-actions">
-        <button class="sp-btn" :disabled="busy" @click="emitReset">恢复默认设置</button>
+        <button class="sp-btn danger" :disabled="busy" @click="emitReset">恢复默认设置</button>
         <button class="sp-btn ghost" :disabled="busy || !settings.pet.enabled" @click="emitHide">关闭浮层</button>
       </div>
       <div class="sp-row">
@@ -167,52 +168,40 @@ function emitHide(): void {
 
 <style>
 /* 动画开关：与整体设计语言一致，但用 chip 表达「可开关的小格子」。 */
-.anim-group {
-  padding: 8px 0;
-}
-
-.anim-title {
-  font-size: 0.76rem;
-  opacity: 0.6;
-  margin-bottom: 6px;
-}
-
-.anim-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.anim-group + .anim-group {
+  border-top: 1px solid var(--sp-line);
 }
 
 .anim-chip {
-  padding: 5px 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(120, 120, 120, 0.28);
-  background: transparent;
-  color: inherit;
-  font-size: 0.74rem;
-  font-family: inherit;
-  line-height: 1.2;
-  cursor: pointer;
+  min-height: 40px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--sp-tint);
+  color: var(--sp-accent);
+  font-size: 0.8125rem;
 }
 
 .anim-chip.core {
-  border-color: var(--aicode-primary, #4a5bd6);
+  border-color: var(--sp-primary);
 }
 
-.anim-chip.off {
-  opacity: 0.4;
-  text-decoration: line-through;
+.anim-chip.off, .anim-chip.missing {
+  border-color: var(--sp-border);
+  color: var(--sp-muted);
+  background: transparent;
 }
 
-.anim-chip.missing {
-  border-style: dashed;
-  opacity: 0.65;
-}
+.anim-chip.off { text-decoration: line-through; }
+.anim-chip.missing { border-style: dashed; }
 
 .anim-entry-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
+
+.anim-entry-row .sp-btn { flex-basis: 200px; }
+.anim-entry-row .sp-hint { flex: 2 1 300px; }
 </style>

@@ -1,42 +1,64 @@
 <template>
-  <div class="settings-page">
+  <div
+    class="settings-page"
+    :inert="resetting"
+    @pointerdown.passive="startPress"
+    @pointerup="endPress"
+    @pointercancel="endPress"
+    @lostpointercapture="endPress"
+  >
     <header class="sp-header">
+      <svg class="sp-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="8.8" cy="5.7" rx="1.9" ry="2.6" transform="rotate(-12 8.8 5.7)" />
+        <ellipse cx="15.2" cy="5.7" rx="1.9" ry="2.6" transform="rotate(12 15.2 5.7)" />
+        <ellipse cx="4.3" cy="10.7" rx="1.8" ry="2.3" transform="rotate(-25 4.3 10.7)" />
+        <ellipse cx="19.7" cy="10.7" rx="1.8" ry="2.3" transform="rotate(25 19.7 10.7)" />
+        <path d="M12 11c-2.3 0-3.3 2.3-5.1 4.2C4 18.3 6.3 22 9.7 20.6a6.1 6.1 0 0 1 4.6 0c3.4 1.4 5.7-2.3 2.8-5.4C15.3 13.3 14.3 11 12 11Z" />
+      </svg>
       <div>
         <h1>桌宠设置</h1>
         <p class="sp-sub">{{ subtitle }}</p>
       </div>
-      <span class="sp-badge" :class="statusKind">{{ statusText }}</span>
+      <span class="sp-badge" :class="statusKind" role="status">{{ statusText }}</span>
     </header>
 
-    <div class="sp-tabs">
-      <button
-        v-for="item in tabs"
-        :key="item.value"
-        class="sp-tab"
-        :class="{ active: tab === item.value }"
-        @click="tab = item.value"
-      >{{ item.label }}</button>
-    </div>
-
-    <p v-if="voiceMissingHint" class="sp-warn">
-      {{ voiceMissingHint }}
-      <button class="sp-link" @click="tab = 'voice'">去配置语音</button>
+    <p v-if="statusKind === 'error'" class="sp-warn" role="alert">{{ status }}</p>
+    <p v-if="!settingsReady" class="sp-warn sp-gate" role="status">
+      <span>{{ loadingSettings ? '正在读取设置…' : '尚未读到已保存的设置，修改已停用。' }}</span>
+      <button v-if="!loadingSettings" class="sp-link" @click="load">重新读取</button>
     </p>
 
-    <div class="sp-grid">
+    <div class="sp-body" :inert="!settingsReady">
+      <div class="sp-grid">
       <div class="sp-card">
         <span class="sp-k">动作</span>
-        <span class="sp-v">{{ availableCount }} / {{ totalCount }}</span>
+        <span class="sp-v">{{ availableCount }} <small>/ {{ totalCount }}</small></span>
       </div>
       <div class="sp-card">
         <span class="sp-k">心情</span>
-        <span class="sp-v">{{ state.mood }} / 100</span>
+        <span class="sp-v">{{ state.mood }} <small>/ 100</small></span>
       </div>
       <div class="sp-card">
         <span class="sp-k">语音</span>
         <span class="sp-v">{{ ttsReady ? '已配置' : '未配置' }}</span>
       </div>
     </div>
+
+    <nav class="sp-tabs" aria-label="桌宠设置分类">
+      <button
+        v-for="item in tabs"
+        :key="item.value"
+        class="sp-tab"
+        :class="{ active: tab === item.value }"
+        :aria-pressed="tab === item.value"
+        @click="tab = item.value"
+      >{{ item.label }}</button>
+    </nav>
+
+      <p v-if="voiceMissingHint" class="sp-warn">
+      {{ voiceMissingHint }}
+      <button class="sp-link" @click="tab = 'voice'">去配置语音</button>
+    </p>
 
     <TabLook
       v-if="tab === 'look'"
@@ -67,8 +89,8 @@
       :tts-has-key="ttsHasKey"
       :voice-hint="voiceHint"
       :tts-hint="ttsHint"
-      :saving="saving"
-      :busy="busy"
+      :saving="saving || busy"
+      :busy="busy || saving"
       :sleeping="state.sleeping"
       @save="save"
       @toggle-voice="toggleVoice"
@@ -115,7 +137,7 @@
       :groups="animationGroups"
       :asset-sources="assetSources"
       :data-dir="dataDir"
-      :busy="busy"
+      :busy="busy || saving"
       @download="downloadAssets"
       @cancel="cancelDownload"
       @save="save"
@@ -127,7 +149,7 @@
     <AnimationsDrawer
       :open="animationsOpen"
       :groups="animationGroups"
-      :role-sets="roleAnimationSets"
+      :role-sets="animationsOpen ? roleAnimationSets : []"
       @close="animationsOpen = false"
       @toggle="toggleAnimation"
     />
@@ -136,6 +158,7 @@
       <button class="sp-btn primary" :disabled="saving" @click="save">
         {{ saving ? '保存中…' : '保存设置' }}
       </button>
+    </div>
     </div>
   </div>
 </template>
@@ -147,7 +170,7 @@
  * 只负责：页签切换、加载一次全量状态、把保存/下载等动作转给进程。
  * 各页签拆成独立组件（ui/tab-*.vue），互不影响，也避免单个文件膨胀到难以维护。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
 import {
   DEFAULT_SETTINGS,
@@ -169,11 +192,11 @@ interface PetStateView {
 }
 
 interface StateResult {
+  ready?: boolean;
   settings?: PetSettings;
   state?: PetStateView;
   launchError?: string | null;
   overlayOpen?: boolean;
-  assets?: string[];
 }
 
 interface VoiceModel {
@@ -199,11 +222,15 @@ const version = ref('');
 const dataDir = ref('');
 const settings = ref<PetSettings>(normalizeSettings(DEFAULT_SETTINGS));
 const state = ref<PetStateView>({ sleeping: false, mood: MOOD_DEFAULT });
-const installed = ref<string[]>([]);
+const downloadedCount = ref(0);
 const catalogCount = ref(0);
 const coreCount = ref(0);
 const status = ref('');
+const settingsReady = ref(false);
+const loadingSettings = ref(true);
+let loadRunning = false;
 
+const resetting = ref(false);
 const saving = ref(false);
 const busy = ref(false);
 const assetHint = ref('');
@@ -243,9 +270,9 @@ const assetSources = [
   { label: '自建镜像', value: 'custom' }
 ];
 
-const animationRows = ref<AnimationRow[]>([]);
+const animationRows = shallowRef<Omit<AnimationRow, 'disabled'>[]>([]);
 const animationsOpen = ref(false);
-const roleList = ref<RoleSummary[]>([]);
+const roleList = shallowRef<RoleSummary[]>([]);
 const roleHint = ref('');
 /** 排队等待下载的角色 ID 列表。 */
 const roleQueue = ref<string[]>([]);
@@ -260,10 +287,11 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 const animationGroups = computed<AnimationGroup[]>(() => {
+  const disabled = new Set(settings.value.behavior.disabledAnimations);
   const groups = new Map<string, AnimationRow[]>();
   for (const row of animationRows.value) {
     if (!groups.has(row.cat)) groups.set(row.cat, []);
-    groups.get(row.cat)!.push(row);
+    groups.get(row.cat)!.push({ ...row, disabled: disabled.has(row.name) });
   }
   return [...groups.entries()].map(([cat, items]) => ({
     cat,
@@ -316,7 +344,7 @@ const roleAnimationSets = computed<RoleAnimGroupSet[]>(() => {
   return sets;
 });
 
-const availableCount = computed(() => coreCount.value + installed.value.filter((name) => !name.includes('--')).length);
+const availableCount = computed(() => coreCount.value + downloadedCount.value);
 const totalCount = computed(() => catalogCount.value);
 const missingCount = computed(() => Math.max(0, totalCount.value - availableCount.value));
 const progressPercent = computed(() =>
@@ -324,17 +352,22 @@ const progressPercent = computed(() =>
 );
 
 const overlayText = computed(() => {
+  if (!settingsReady.value) return '未就绪';
   if (settings.value.pet.enabled === false) return '已关闭';
   return status.value || '运行中';
 });
 
 const statusText = computed(() => {
+  if (status.value.includes('失败：')) return status.value.split('：')[0];
+  if (!settingsReady.value) return '未就绪';
   if (settings.value.pet.enabled === false) return '已关闭';
   if (status.value.startsWith('未显示')) return '未显示';
   return '运行中';
 });
 
 const statusKind = computed(() => {
+  if (status.value.includes('失败：')) return 'error';
+  if (!settingsReady.value) return 'busy';
   if (settings.value.pet.enabled === false) return '';
   return status.value.startsWith('未显示') ? 'busy' : 'ok';
 });
@@ -373,34 +406,50 @@ const modelOptions = computed<ProviderOption[]>(() => {
 });
 
 async function load(): Promise<void> {
+  if (loadRunning || settingsReady.value) return;
+  loadRunning = true;
+  loadingSettings.value = true;
+  status.value = '';
   try {
-    const context = await aicode.context();
-    dataDir.value =
-      typeof context === 'object' && context && 'dataDir' in context
-        ? String((context as AicodePageContext).dataDir)
-        : '';
-    version.value = String((context as AicodePageContext).version ?? '');
-  } catch {
-    version.value = '';
+    try {
+      const context = await aicode.context();
+      dataDir.value =
+        typeof context === 'object' && context && 'dataDir' in context
+          ? String((context as AicodePageContext).dataDir)
+          : '';
+      version.value = String((context as AicodePageContext).version ?? '');
+    } catch {
+      version.value = '';
+    }
+    try {
+      const result = await aicode.invoke<StateResult>('ui.pet.state');
+      if (disposed) return;
+      if (!result?.ready) {
+        status.value = '';
+        return;
+      }
+      settings.value = normalizeSettings(result.settings ?? DEFAULT_SETTINGS);
+      settingsReady.value = true;
+      state.value = {
+        sleeping: result?.state?.sleeping === true,
+        mood: typeof result?.state?.mood === 'number' ? result.state.mood : MOOD_DEFAULT
+      };
+      status.value = result?.overlayOpen
+        ? '运行中'
+        : result?.launchError
+          ? '未显示（' + result.launchError + '）'
+          : '未显示';
+    } catch (error) {
+      if (!disposed) status.value = '读取失败：' + (error as Error).message;
+      return;
+    }
+    syncVoiceDraft();
+    await Promise.all([loadAnimations(), loadRoles()]);
+    if (!disposed) await Promise.all([loadVoiceOptions(), watchDownload()]);
+  } finally {
+    loadRunning = false;
+    loadingSettings.value = false;
   }
-  try {
-    const result = await aicode.invoke<StateResult>('ui.pet.state');
-    settings.value = normalizeSettings(result?.settings ?? DEFAULT_SETTINGS);
-    state.value = {
-      sleeping: result?.state?.sleeping === true,
-      mood: typeof result?.state?.mood === 'number' ? result.state.mood : MOOD_DEFAULT
-    };
-    installed.value = Array.isArray(result?.assets) ? result.assets : [];
-    status.value = result?.overlayOpen
-      ? '运行中'
-      : result?.launchError
-        ? '未显示（' + result.launchError + '）'
-        : '未显示';
-  } catch (error) {
-    status.value = '读取失败：' + (error as Error).message;
-  }
-  await Promise.all([loadVoiceOptions(), loadAnimations(), loadAssets(), loadRoles()]);
-  syncVoiceDraft();
 }
 
 async function loadVoiceOptions(): Promise<void> {
@@ -419,49 +468,30 @@ async function loadAnimations(): Promise<void> {
       items?: Array<{ name: string; cat: string; core: boolean; noMirror: boolean; available: boolean }>;
     }>('ui.pet.animations');
     const items = Array.isArray(result?.items) ? result.items : [];
-    const disabled = new Set(settings.value.behavior.disabledAnimations);
-    const installedSet = new Set(installed.value);
     animationRows.value = items.map((item) => ({
       name: item.name,
       cat: item.cat,
       core: item.core === true,
       noMirror: item.noMirror === true,
-      available: item.core === true || installedSet.has(item.name),
-      disabled: disabled.has(item.name),
+      available: item.core || item.available,
       coresHint: item.core ? '随插件包分发' : item.available ? '已下载' : '尚未下载'
     }));
     catalogCount.value = items.length;
     coreCount.value = items.filter((item) => item.core).length;
+    downloadedCount.value = items.filter((item) => !item.core && item.available).length;
   } catch {
     // 动画清单读不到不影响其它设置。
   }
 }
 
-async function loadAssets(): Promise<void> {
-  try {
-    const result = await aicode.invoke<{ names?: string[] }>('ui.assets.downloaded');
-    installed.value = Array.isArray(result?.names) ? result.names : installed.value;
-    const statusResult = await aicode.invoke<{
-      running?: boolean;
-      roleId?: string | null;
-      queue?: string[];
-      progress?: AssetProgress;
-    }>('ui.assets.status');
-    downloading.value = statusResult?.running === true;
-    activeRole.value = typeof statusResult?.roleId === 'string' ? statusResult.roleId : null;
-    roleQueue.value = Array.isArray(statusResult?.queue) ? statusResult.queue : [];
-    if (statusResult?.progress) progress.value = statusResult.progress;
-  } catch {
-    // 素材状态读不到不影响其它设置。
-  }
-}
-
-async function loadRoles(): Promise<void> {
+async function loadRoles(): Promise<boolean> {
   try {
     const result = await aicode.invoke<{ roles?: RoleSummary[] }>('ui.roles.list');
     roleList.value = Array.isArray(result?.roles) ? result.roles : roleList.value;
+    return true;
   } catch {
     // 角色列表读不到不影响其它设置。
+    return false;
   }
 }
 
@@ -474,18 +504,38 @@ function syncVoiceDraft(): void {
   ttsHasKey.value = settings.value.voice.tts.hasKey;
 }
 
-async function save(): Promise<void> {
-  if (saving.value) return;
+let saveTask: Promise<boolean> | null = null;
+let saveQueued = false;
+
+function save(): Promise<boolean> {
+  if (!settingsReady.value) return Promise.resolve(false);
+  saveQueued = true;
+  if (!saveTask) saveTask = Promise.resolve().then(flushSettings);
+  return saveTask;
+}
+
+async function flushSettings(): Promise<boolean> {
   saving.value = true;
   try {
-    const result = await aicode.invoke<StateResult>('ui.settings.save', { settings: settings.value });
-    if (result?.settings) settings.value = normalizeSettings(result.settings);
-    status.value = result?.overlayOpen ? '运行中' : '未显示';
-    installed.value = Array.isArray(result?.assets) ? result.assets : installed.value;
-    await loadAnimations();
-  } catch (error) {
-    status.value = '保存失败：' + (error as Error).message;
+    do {
+      saveQueued = false;
+      const snapshot = JSON.stringify(settings.value);
+      try {
+        const result = await aicode.invoke<StateResult>('ui.settings.save', { settings: JSON.parse(snapshot) });
+        // 滑块和输入框在 change 之前就会更新本地草稿。
+        if (!saveQueued && result?.settings && snapshot === JSON.stringify(settings.value)) {
+          settings.value = normalizeSettings(result.settings);
+        }
+        status.value = result?.overlayOpen ? '运行中' : '未显示';
+      } catch (error) {
+        if (saveQueued) continue;
+        status.value = '保存失败：' + (error as Error).message;
+        return false;
+      }
+    } while (saveQueued);
+    return true;
   } finally {
+    saveTask = null;
     saving.value = false;
   }
 }
@@ -504,6 +554,10 @@ let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPreview: WorkStatusPreview | null = null;
 
 function previewWorkStatus(payload: WorkStatusPreview): void {
+  if (previewLingerTimer) {
+    clearTimeout(previewLingerTimer);
+    previewLingerTimer = null;
+  }
   pendingPreview = payload;
   if (previewTimer) return;
   previewTimer = setTimeout(() => {
@@ -547,7 +601,7 @@ function settleWorkStatusPreview(): void {
     clearTimeout(previewTimer);
     previewTimer = null;
   }
-  void aicode.invoke('ui.settings.save', { settings: settings.value }).catch(() => {});
+  void save();
   if (previewLingerTimer) clearTimeout(previewLingerTimer);
   previewLingerTimer = setTimeout(() => {
     previewLingerTimer = null;
@@ -612,8 +666,7 @@ async function saveTts(): Promise<void> {
         mcpVoice: ttsDraft.value.mcpVoice.trim()
       }
     };
-    await save();
-    ttsHint.value = '已保存';
+    ttsHint.value = (await save()) ? '已保存' : status.value;
   } catch (error) {
     ttsHint.value = '保存失败：' + (error as Error).message;
   } finally {
@@ -690,7 +743,8 @@ async function downloadAssets(): Promise<void> {
   downloading.value = true;
   assetHint.value = '正在开始下载…';
   try {
-    await aicode.invoke('ui.assets.download');
+    const result = await aicode.invoke<{ message?: string }>('ui.assets.download');
+    assetHint.value = result?.message ?? '';
     await watchDownload();
   } catch (error) {
     assetHint.value = '下载失败：' + (error as Error).message;
@@ -702,12 +756,10 @@ async function downloadAssets(): Promise<void> {
 async function downloadRole(roleId: string): Promise<void> {
   roleHint.value = '正在开始下载…';
   try {
-    await aicode.invoke('ui.roles.download', { roleId });
+    const result = await aicode.invoke<{ started?: boolean; message?: string }>('ui.roles.download', { roleId });
+    roleHint.value = result?.message ?? '';
+    if (result?.started) rolesChanged = true;
     await watchDownload();
-    await loadRoles();
-    // 下载完成后把新的角色素材同步给各窗口（否则已选该角色的窗口仍是旧素材）。
-    await aicode.invoke('ui.roles.refresh').catch(() => {});
-    roleHint.value = '';
   } catch (error) {
     roleHint.value = '下载失败：' + (error as Error).message;
   }
@@ -718,11 +770,9 @@ async function downloadAllRoles(): Promise<void> {
   roleHint.value = '正在下载全部角色…';
   try {
     const result = await aicode.invoke<{ started?: boolean; message?: string }>('ui.roles.downloadAll');
-    if (result?.started === false) roleHint.value = result?.message || '无需下载';
+    roleHint.value = result?.started ? '' : result?.message || '无需下载';
+    if (result?.started) rolesChanged = true;
     await watchDownload();
-    await loadRoles();
-    await aicode.invoke('ui.roles.refresh').catch(() => {});
-    roleHint.value = '';
   } catch (error) {
     roleHint.value = '下载失败：' + (error as Error).message;
   }
@@ -732,69 +782,78 @@ async function removeRole(roleId: string): Promise<void> {
   try {
     const result = await aicode.invoke<{ ok?: boolean; removed?: number }>('ui.roles.remove', { roleId });
     roleHint.value = result?.removed ? `已删除 ${result.removed} 个素材` : '';
-    await Promise.all([loadRoles(), loadAssets()]);
+    if (!(await loadRoles())) {
+      rolesChanged = true;
+      await watchDownload();
+    }
   } catch (error) {
     roleHint.value = '删除失败：' + (error as Error).message;
   }
 }
 
-let downloadWatchTimer: ReturnType<typeof setInterval> | null = null;
+let downloadWatchTimer: ReturnType<typeof setTimeout> | null = null;
+let polling = false;
+let pollAgain = false;
+let rolesChanged = false;
+let disposed = false;
 
-/** 轮询后台下载状态，直到空闲。 */
-function watchDownload(): Promise<void> {
-  return new Promise((resolve) => {
-    const tick = async (): Promise<void> => {
-      await Promise.all([loadAssets(), loadRoles()]);
-      await loadRoleStatus();
-      const busyDownload = downloading.value || roleQueue.value.length > 0;
-      if (!busyDownload) {
-        if (downloadWatchTimer) clearInterval(downloadWatchTimer);
-        downloadWatchTimer = null;
-        resolve();
-      }
-    };
-    if (downloadWatchTimer) clearInterval(downloadWatchTimer);
-    downloadWatchTimer = setInterval(() => void tick(), 700);
-    void tick();
-  });
-}
-
-/** 单独拉角色下载队列状态（ui.roles.status 返回当前角色 + 队列）。 */
-async function loadRoleStatus(): Promise<void> {
+async function watchDownload(): Promise<void> {
+  if (disposed) return;
+  if (polling) {
+    pollAgain = true;
+    return;
+  }
+  if (downloadWatchTimer) clearTimeout(downloadWatchTimer);
+  polling = true;
   try {
-    const statusResult = await aicode.invoke<{
-      running?: boolean;
-      roleId?: string | null;
-      queue?: string[];
-      progress?: AssetProgress;
-    }>('ui.roles.status');
-    if (typeof statusResult?.running === 'boolean') downloading.value = statusResult.running;
-    if (statusResult && 'roleId' in statusResult) {
-      activeRole.value = typeof statusResult.roleId === 'string' ? statusResult.roleId : null;
+    const result = await aicode.invoke<{
+      running: boolean;
+      installed: number;
+      roleId: string | null;
+      queue: string[];
+      progress: AssetProgress;
+    }>('ui.assets.status');
+    if (disposed || pollAgain) return;
+    const previousRole = activeRole.value;
+    downloading.value = result.running;
+    activeRole.value = result.roleId;
+    roleQueue.value = result.queue;
+    progress.value = result.progress;
+    if (result.roleId || result.queue.length) rolesChanged = true;
+    if (previousRole && previousRole !== result.roleId && result.running) await loadRoles();
+    if (result.running) {
+      downloadedCount.value = result.installed;
+    } else {
+      if (rolesChanged) {
+        const refreshed = await loadRoles();
+        if (refreshed) {
+          const published = await aicode.invoke('ui.roles.refresh').then(() => true).catch(() => false);
+          if (published) rolesChanged = false;
+        }
+      }
+      if (previousRole === '' || downloadedCount.value !== result.installed) await loadAnimations();
     }
-    if (Array.isArray(statusResult?.queue)) roleQueue.value = statusResult.queue;
   } catch {
-    // 读不到不影响其它。
+    // 临时读取失败时保留已知的下载状态，下一轮重试。
+  } finally {
+    polling = false;
+    if (!disposed && (pollAgain || downloading.value || rolesChanged)) {
+      downloadWatchTimer = setTimeout(watchDownload, pollAgain ? 0 : 700);
+    }
+    pollAgain = false;
   }
 }
 
 async function cancelDownload(): Promise<void> {
   assetHint.value = '正在取消…';
-  downloading.value = false;
-  roleQueue.value = [];
-  if (downloadWatchTimer) {
-    clearInterval(downloadWatchTimer);
-    downloadWatchTimer = null;
-  }
   try {
     const result = await aicode.invoke<{ ok?: boolean; message?: string }>('ui.assets.cancel');
     assetHint.value = result?.message || '已取消，已下载的部分会保留';
   } catch (error) {
     assetHint.value = '取消失败：' + (error as Error).message;
   }
-  await loadAssets();
-  await loadAnimations();
-  await loadRoleStatus();
+  if (rolesChanged) roleHint.value = assetHint.value;
+  await watchDownload();
 }
 
 function toggleAnimation(name: string): void {
@@ -802,23 +861,39 @@ function toggleAnimation(name: string): void {
   if (list.has(name)) list.delete(name);
   else list.add(name);
   settings.value.behavior = { ...settings.value.behavior, disabledAnimations: [...list] };
-  const row = animationRows.value.find((item) => item.name === name);
-  if (row) row.disabled = !row.disabled;
   void save();
 }
 
 async function reset(): Promise<void> {
-  if (saving.value) return;
+  if (saving.value || !settingsReady.value) return;
+  resetting.value = true;
   saving.value = true;
   try {
     const result = await aicode.invoke<StateResult>('ui.settings.reset');
     if (result?.settings) settings.value = normalizeSettings(result.settings);
     syncVoiceDraft();
-    await loadAnimations();
     status.value = result?.overlayOpen ? '运行中' : '未显示';
+  } catch (error) {
+    status.value = '重置失败：' + (error as Error).message;
   } finally {
+    resetting.value = false;
     saving.value = false;
   }
+}
+
+let pressed: HTMLElement | null = null;
+
+function startPress(event: PointerEvent): void {
+  if (!event.isPrimary || event.pointerType !== 'touch' || !(event.target instanceof Element)) return;
+  endPress(event);
+  pressed = event.target.closest<HTMLElement>('button:enabled, label.sp-row');
+  pressed?.classList.add('sp-pressed');
+}
+
+function endPress(event: PointerEvent): void {
+  if (!event.isPrimary) return;
+  pressed?.classList.remove('sp-pressed');
+  pressed = null;
 }
 
 onMounted(() => {
@@ -827,6 +902,8 @@ onMounted(() => {
 
 // 页面关闭时立刻收回预览：常驻示例会把浮层一直占着。
 onBeforeUnmount(() => {
+  disposed = true;
+  if (downloadWatchTimer) clearTimeout(downloadWatchTimer);
   endWorkStatusPreview();
 });
 </script>
@@ -837,13 +914,13 @@ onBeforeUnmount(() => {
 html,
 body {
   margin: 0;
-  background: var(--aicode-bg, #fafafa);
+  background: var(--sp-bg);
 }
 
 body {
-  color: var(--aicode-on-surface, #1b1b1f);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  font-size: calc(14px * var(--aicode-font-scale, 1));
+  color: var(--sp-text);
+  font-family: var(--aicode-font-sans, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 

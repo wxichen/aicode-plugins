@@ -35,7 +35,7 @@
       </span>
     </div>
 
-    <div v-if="notice" class="notice">{{ notice }}</div>
+    <div v-if="notice" class="notice" role="status">{{ notice }}</div>
   </div>
 </template>
 
@@ -71,6 +71,7 @@ import {
   base64ToBlobUrl,
   bundledUrl,
   cachedUrl,
+  clearAssets,
   loadCatalog,
   pendingUrl,
   rememberUrl,
@@ -82,8 +83,9 @@ const canvasEl = ref<HTMLCanvasElement | null>(null);
 
 const settings = ref<PetSettings>(DEFAULT_SETTINGS);
 
-/** 已经应用过的配置签名；pullSettings 据此判断是否还要继续请求。 */
-let pulledSignature = '';
+let disposed = false;
+let settingsReceived = false;
+let settingsRetry = 0;
 const state = ref<PetState>({
   sleeping: false,
   runActive: false,
@@ -291,18 +293,23 @@ async function resolveSource(entry: AnimationEntry): Promise<string | null> {
       armTimer,
       resolve: (base64) => {
         if (timer) clearTimeout(timer);
-        const url = base64ToBlobUrl(base64, 'video/webm');
-        rememberUrl(entry.name, url);
-        resolve(url);
+        try {
+          const url = base64ToBlobUrl(base64, 'video/webm');
+          rememberUrl(entry.name, url);
+          resolve(url);
+        } catch (error) {
+          reject(error);
+        }
       },
       reject: (error) => {
         if (timer) clearTimeout(timer);
         reject(error);
       }
     });
+    const waiter = assetWaiters.get(entry.name);
     void aicode.overlay.postMessage({ type: 'asset.request', name: entry.name }).catch((error) => {
       if (timer) clearTimeout(timer);
-      assetWaiters.delete(entry.name);
+      if (assetWaiters.get(entry.name) === waiter) assetWaiters.delete(entry.name);
       reject(error);
     });
   });
@@ -389,6 +396,7 @@ function flushLayout(): void {
 }
 
 function layout(): void {
+  if (disposed) return;
   // 拖动中改窗口尺寸会打断宿主的触摸序列（断触），表现为拖一下就松手。
   // 拖动期间只记下待办，松手后再补。
   if (dragActive.value || phase === 'drag' || phase === 'fly') {
@@ -424,6 +432,7 @@ function layout(): void {
  */
 async function applyWindowSize(targetW: number, targetH: number): Promise<void> {
   const applied = await resizeTo(targetW, targetH);
+  if (disposed) return;
   sizedOnce = true;
   if (applied.width === targetW && applied.height === targetH) {
     windowWidth.value = targetW;
@@ -433,6 +442,7 @@ async function applyWindowSize(targetW: number, targetH: number): Promise<void> 
   }
   // 宿主没照办：再发一次。
   const retry = await resizeTo(targetW, targetH);
+  if (disposed) return;
   windowWidth.value = retry.width;
   windowHeight.value = retry.height;
   window.setTimeout(mountCanvas, 60);
@@ -823,7 +833,10 @@ function recoverPhase(target: PetPhase): void {
   }
 }
 
+let phaseRequest = 0;
+
 async function playPhase(target: PetPhase, force = false): Promise<void> {
+  const request = ++phaseRequest;
   const entry = pickForPhase(target);
   if (!entry) {
     recoverPhase(target);
@@ -835,6 +848,7 @@ async function playPhase(target: PetPhase, force = false): Promise<void> {
   } catch {
     url = null;
   }
+  if (disposed || request !== phaseRequest || phase !== target) return;
   if (!url) {
     recoverPhase(target);
     return;
@@ -844,6 +858,7 @@ async function playPhase(target: PetPhase, force = false): Promise<void> {
     { name: entry.name, url, loop: looping, noMirror: entry.noMirror },
     force
   );
+  if (disposed || request !== phaseRequest || phase !== target) return;
   if (!ok) {
     recoverPhase(target);
     return;
@@ -1153,7 +1168,8 @@ function applyRole(raw: Record<string, unknown> | null): void {
 function applySettings(raw: unknown): void {
   settings.value = normalizeSettings(raw);
   // 记下「已经拿到真实配置」，pullSettings 的轮询据此结束。
-  pulledSignature = JSON.stringify(settings.value);
+  settingsReceived = true;
+  window.clearTimeout(settingsRetry);
   // 开关关掉或跟随运行状态被关闭时，旧文字不应该继续挂着。
   // 但预览期间例外：使用者在调位置，正要看着它，不能因为开关状态把它抹掉。
   if (!showWorkStatus.value && previewPos.value === null) workStatusText.value = '';
@@ -1369,7 +1385,9 @@ function onMessage(raw: OverlayMessage): void {
         if (entry) {
           void resolveSource(entry).then((url) => {
             if (!url) return;
-            void engine.value?.play({ name: entry.name, url, loop: false, noMirror: entry.noMirror }, true);
+            return engine.value?.play({ name: entry.name, url, loop: false, noMirror: entry.noMirror }, true);
+          }).catch(() => {
+            if (!disposed) flashNotice('素材加载失败：' + entry.name);
           });
         }
       }
@@ -1439,6 +1457,7 @@ async function warmUp(): Promise<void> {
 
   const sources: Array<{ name: string; url: string; loop: boolean; noMirror: boolean }> = [];
   for (const entry of picked) {
+    if (disposed) return;
     try {
       const url = await resolveSource(entry);
       if (!url) continue;
@@ -1483,6 +1502,7 @@ function clearLongPressReset(): void {
 
 async function boot(): Promise<void> {
   const loaded = await loadCatalog();
+  if (disposed) return;
   catalog.value = loaded.catalog;
   // 角色数据可能先于目录到达（applyRole 已按角色生成条目池）：
   // 不能无条件用默认目录覆盖，否则角色条目被冲掉，窗口回落默认角色
@@ -1504,7 +1524,9 @@ async function boot(): Promise<void> {
   }
 
   await syncOverlayGeometry();
+  if (disposed) return;
   await resolveWindowIdentity();
+  if (disposed) return;
 
   // 先不直接入 idle：等 pet.role（或超时）再进，避免首帧先画默认角色。
   // 之前直接 dispatch ready 会在角色数据到达前先播一帧大肥鱼，
@@ -1583,29 +1605,36 @@ function reportDiag(tag: string): void {
  * 仍然要等：插件更新后进程刚启动，配置可能还没读完，此时回推的是默认值；
  * 进程侧在未就绪时会直接跳过，页面下一轮会再问。
  */
-async function pullSettings(): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      await aicode.overlay.postMessage({ type: 'pet.hello' });
-    } catch {
-      // 单次失败继续重试。
-    }
-    if (pulledSignature) return;
-    // 间隔递增，累计约 4 秒。
-    await new Promise((resolve) => window.setTimeout(resolve, 200 + attempt * 100));
+async function pullSettings(attempt = 0): Promise<void> {
+  if (disposed || settingsReceived) return;
+  try {
+    await aicode.overlay.postMessage({ type: 'pet.hello' });
+  } catch {
+    // 单次失败继续重试。
   }
+  if (disposed || settingsReceived || attempt >= 19) return;
+  settingsRetry = window.setTimeout(() => void pullSettings(attempt + 1), 200 + attempt * 100);
 }
 
 onMounted(() => {
   offMessage = aicode.overlay.onMessage(onMessage);
   window.addEventListener('pointerdown', onImmediatePointerDown, { passive: true });
   void boot().catch((error) => {
-    flashNotice('初始化失败：' + (error as Error).message, 6000);
+    if (!disposed) flashNotice('初始化失败：' + (error as Error).message, 6000);
   });
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   if (offMessage) offMessage();
+  window.removeEventListener('pointerdown', onImmediatePointerDown);
+  canvasEl.value?.removeEventListener('pointerdown', unlockAudio);
+  window.clearTimeout(settingsRetry);
+  if (previewWatchdog) clearTimeout(previewWatchdog);
+  for (const waiter of assetWaiters.values()) waiter.reject(new Error('浮层已关闭'));
+  assetWaiters.clear();
+  speechEl?.pause();
+  speechEl = null;
   stopFrameLoop();
   if (bootTimer) clearTimeout(bootTimer);
   if (idleTimer) clearTimeout(idleTimer);
@@ -1614,6 +1643,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', mountCanvas);
   engine.value?.dispose();
   engine.value = null;
+  clearAssets();
   void audioCtx?.close().catch(() => {});
   audioCtx = null;
 });
@@ -1692,10 +1722,10 @@ button {
   align-items: flex-start;
   padding: 5px 7px;
   border-radius: 12px;
-  background: var(--aicode-surface);
-  color: var(--aicode-on-surface);
-  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.18);
-  font-size: calc(11px * var(--aicode-font-scale));
+  background: var(--aicode-surface, #fff);
+  color: var(--aicode-on-surface, #1b1b1f);
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.24), 0 1px 4px rgba(0, 0, 0, 0.10);
+  font-size: calc(11px * var(--aicode-font-scale, 1));
   line-height: 1.35;
   z-index: 3;
 }
@@ -1763,7 +1793,8 @@ button {
 
 /* 文字区域的常驻虚线框：开关打开就一直显示，框住文字本身的占位。 */
 .work-status.outline .work-status-inner {
-  outline: 1px dashed rgba(74, 91, 214, 0.7);
+  outline: 1px dashed var(--aicode-primary, #4a5bd6);
+  outline-color: color-mix(in srgb, var(--aicode-primary, #4a5bd6) 75%, transparent);
   outline-offset: 3px;
   border-radius: 4px;
 }
@@ -1858,10 +1889,14 @@ button {
   right: 6px;
   bottom: 6px;
   padding: 5px 8px;
-  border-radius: 8px;
-  background: rgba(20, 24, 34, 0.86);
-  color: #fff;
-  font-size: 11px;
+  border-radius: 10px;
+  background: var(--aicode-surface, #20232c);
+  color: var(--aicode-on-surface, #fff);
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.24), 0 1px 4px rgba(0, 0, 0, 0.10);
+  font-size: calc(11px * var(--aicode-font-scale, 1));
+  line-height: 1.4;
+  font-weight: 500;
+  overflow-wrap: anywhere;
   text-align: center;
   z-index: 6;
   pointer-events: none;

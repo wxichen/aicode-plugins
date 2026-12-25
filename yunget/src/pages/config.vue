@@ -1,45 +1,46 @@
 <template>
   <div class="page">
     <header>
-      <div>
-        <h1>网盘</h1>
-        <p class="sub">10 家网盘 · 凭据只存在宿主的加密存储里</p>
-      </div>
-      <span class="badge" :class="badgeClass">{{ badgeText }}</span>
+      <svg class="page-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M7 18H6a5 5 0 0 1-.5-10A7 7 0 0 1 19 9a4.5 4.5 0 0 1-.5 9H17M12 21V10m-4 4 4-4 4 4" />
+      </svg>
+      <h1>网盘</h1>
+      <p class="sub">凭据仅保存在 AiCode 的加密存储中</p>
+      <span class="badge" role="status" :class="badgeClass">{{ badgeText }}</span>
     </header>
 
     <section class="grid">
       <div class="card"><span class="k">已登录</span><span class="v">{{ loggedCount }} / {{ platforms.length }}</span></div>
-      <div class="card"><span class="k">下载目录</span><span class="v">{{ downloadDirInput || effectiveDir || '~/Downloads' }}</span></div>
+      <div class="card"><span class="k">下载目录</span><span class="v path">{{ downloadDirInput || effectiveDir || '~/Downloads' }}</span></div>
       <div class="card"><span class="k">进行中</span><span class="v">{{ jobs.downloading ?? 0 }}</span></div>
       <div class="card"><span class="k">已完成</span><span class="v">{{ jobs.done ?? 0 }}</span></div>
     </section>
 
     <section class="actions">
-      <button class="btn primary" :disabled="busy" @click="refresh">刷新状态</button>
-      <button class="btn ghost" :disabled="busy" @click="saveSettings">保存设置</button>
+      <button class="btn" :disabled="busy" @click="refresh">刷新状态</button>
+      <button class="btn primary" :disabled="busy || !settingsReady" @click="saveSettings">保存设置</button>
     </section>
 
-    <p v-if="errorLine" class="hint err">{{ errorLine }}</p>
+    <p v-if="errorLine" role="alert" class="hint err">{{ errorLine }}</p>
 
     <section class="card-block">
       <h2>账号</h2>
-      <div v-for="item in platforms" :key="item.platform" class="setting-row">
+      <div v-for="item in platforms" :key="item.platform" class="setting-row account" :class="{ connected: item.loggedIn }">
         <span>
           {{ item.name }}
-          <span class="hint" style="display: block; margin: 2px 0 0">
+          <span class="hint">
             {{ item.loggedIn ? (item.label || '已登录') : '未登录' }}
           </span>
         </span>
-        <span style="display: flex; gap: 8px">
-          <button class="mini" @click="openAccount(item.platform)">{{ item.loggedIn ? '更新' : '登录' }}</button>
-          <button v-if="item.loggedIn" class="mini" @click="removeAccount(item.platform)">移除</button>
+        <span class="account-actions">
+          <button class="mini" :disabled="busy" :aria-expanded="editing === item.platform" @click="openAccount(item.platform)">{{ item.loggedIn ? '更新' : '登录' }}</button>
+          <button v-if="item.loggedIn" class="mini danger" :disabled="busy" @click="removeAccount(item.platform)">移除</button>
         </span>
       </div>
       <p class="hint">{{ cookieHint }}</p>
     </section>
 
-    <section v-if="editing" class="card-block">
+    <section v-if="editing" ref="accountPanel" class="card-block" tabindex="-1" :aria-label="`${editingName} 账号`">
       <h2>{{ editingName }} 账号</h2>
 
       <section v-if="availableModes.length > 1" class="actions" style="margin: 0 0 14px">
@@ -47,6 +48,7 @@
           v-for="mode in availableModes"
           :key="mode.value"
           class="btn"
+          :aria-pressed="loginMode === mode.value"
           :class="{ primary: loginMode === mode.value }"
           :disabled="busy"
           @click="switchMode(mode.value)"
@@ -70,7 +72,7 @@
           <label>备注（可选）</label>
           <input v-model="labelInput" class="text-input" type="text" placeholder="例如：主账号" />
         </div>
-        <p v-if="accountError" class="hint err">{{ accountError }}</p>
+        <p v-if="accountError" class="hint err" role="alert">{{ accountError }}</p>
         <section class="actions" style="margin: 10px 0 0">
           <button class="btn ghost" :disabled="busy" @click="editing = ''">取消</button>
           <button class="btn primary" :disabled="busy" @click="saveAccount">保存并校验</button>
@@ -87,7 +89,7 @@
           <label>密码</label>
           <input v-model="passwordInput" class="text-input" type="password" autocomplete="current-password" />
         </div>
-        <p v-if="accountError" class="hint err">{{ accountError }}</p>
+        <p v-if="accountError" class="hint err" role="alert">{{ accountError }}</p>
         <section class="actions" style="margin: 10px 0 0">
           <button class="btn ghost" :disabled="busy" @click="editing = ''">取消</button>
           <button class="btn primary" :disabled="busy" @click="passwordLogin">登录</button>
@@ -110,7 +112,7 @@
           <input v-model="smsCodeInput" class="text-input" type="text" inputmode="numeric" placeholder="收到的短信验证码" />
         </div>
         <p v-if="smsHint" class="hint">{{ smsHint }}</p>
-        <p v-if="accountError" class="hint err">{{ accountError }}</p>
+        <p v-if="accountError" class="hint err" role="alert">{{ accountError }}</p>
         <section class="actions" style="margin: 10px 0 0">
           <button class="btn ghost" :disabled="busy" @click="editing = ''">取消</button>
           <button class="btn primary" :disabled="busy" @click="verifySms">登录</button>
@@ -118,7 +120,7 @@
       </template>
     </section>
 
-    <section class="card-block">
+    <section class="card-block" :inert="!settingsReady" @input="settingsRevision++">
       <h2>下载与上传</h2>
       <div class="field">
         <label>下载目录（容器或服务器上的绝对路径）</label>
@@ -140,12 +142,12 @@
       <div class="setting-row">
         <span>上传完成后发送通知</span>
         <label class="switch">
-          <input v-model="notifyInput" type="checkbox" />
+          <input v-model="notifyInput" type="checkbox" aria-label="上传完成后发送通知" />
           <span class="slider"></span>
         </label>
       </div>
 
-      <h3 style="margin: 18px 0 10px; font-size: 0.86rem">下载引擎</h3>
+      <h3>下载引擎</h3>
       <div class="engine-picker">
         <label
           v-for="opt in enginePickerOptions"
@@ -203,7 +205,7 @@ go install github.com/GopeedLab/gopeed/cmd/gopeed@latest</pre>
         </div>
       </details>
 
-      <h3 style="margin: 18px 0 10px; font-size: 0.86rem">下载线程</h3>
+      <h3>下载线程</h3>
       <div class="field">
         <label>全局并发上限（1–{{ effectiveMaxThreads }}）</label>
         <input
@@ -226,6 +228,7 @@ go install github.com/GopeedLab/gopeed/cmd/gopeed@latest</pre>
           <span class="file-meta">建议上限 {{ threadInfo.safeCaps[item.platform] }}</span>
           <input
             class="text-input thread-input"
+            :aria-label="`${item.name} 下载线程`"
             type="number"
             min="1"
             :max="threadInfo.maxConfigurable"
@@ -238,7 +241,7 @@ go install github.com/GopeedLab/gopeed/cmd/gopeed@latest</pre>
       <p class="hint">单个平台留空表示跟随全局值；填了则优先使用填的值，但仍受该平台建议上限约束。</p>
 
       <section class="actions" style="margin: 18px 0 0">
-        <button class="btn primary" :disabled="busy" @click="saveSettings">保存设置</button>
+        <button class="btn primary" :disabled="busy || !settingsReady" @click="saveSettings">保存设置</button>
       </section>
     </section>
 
@@ -251,12 +254,12 @@ go install github.com/GopeedLab/gopeed/cmd/gopeed@latest</pre>
       <p class="hint">把分享链接或「把某个文件传到网盘」直接告诉 AI 即可，它会调用这些能力。</p>
     </section>
 
-    <div class="toast" :class="{ show: toastVisible }">{{ toastText }}</div>
+    <div class="toast" role="status" :class="{ show: toastVisible }">{{ toastVisible ? toastText : '' }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 type Platform =
   | 'quark'
@@ -408,6 +411,13 @@ const phoneInput = ref('');
 const smsCodeInput = ref('');
 const smsHint = ref('');
 const countdown = ref(0);
+let countdownTimer = 0;
+let toastTimer = 0;
+let disposed = false;
+let statusRequest: symbol | null = null;
+const settingsReady = ref(false);
+const settingsRevision = ref(0);
+let savedRevision = 0;
 const credentialInput = ref('');
 const labelInput = ref('');
 const accountError = ref('');
@@ -480,9 +490,11 @@ function onPlatformThreadInput(platform: Platform, event: Event): void {
 }
 
 function toast(text: string): void {
+  if (disposed) return;
   toastText.value = text;
   toastVisible.value = true;
-  window.setTimeout(() => {
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
     toastVisible.value = false;
   }, 2200);
 }
@@ -497,8 +509,7 @@ function applyStatus(status: Status): void {
   if (status.engine) {
     engineInfo.value = status.engine;
   }
-  // 用户正在输入时不要抢输入框。
-  if (document.activeElement?.tagName !== 'INPUT') {
+  if (settingsRevision.value === savedRevision) {
     downloadDirInput.value = status.settings.downloadDir;
     notifyInput.value = status.settings.notifyOnFinish;
     globalThreadsInput.value = status.threads?.global ?? status.settings.globalThreads ?? 16;
@@ -508,16 +519,25 @@ function applyStatus(status: Status): void {
 }
 
 async function refresh(): Promise<void> {
+  if (disposed) return;
+  const request = Symbol();
+  statusRequest = request;
   try {
     const status = (await api.invoke('ui.status', {})) as Status;
+    if (statusRequest !== request) return;
     applyStatus(status);
+    settingsReady.value = true;
     errorLine.value = '';
   } catch (error) {
-    errorLine.value = '读取状态失败：' + message(error);
+    if (statusRequest === request) errorLine.value = '读取状态失败：' + message(error);
+  } finally {
+    if (statusRequest === request) statusRequest = null;
   }
 }
 
 async function saveSettings(): Promise<void> {
+  if (busy.value || !settingsReady.value) return;
+  const revision = settingsRevision.value;
   busy.value = true;
   try {
     // 空串表示清除覆盖，回到跟随全局值；界面用 0 表达。
@@ -533,9 +553,10 @@ async function saveSettings(): Promise<void> {
       threadsByPlatform: byPlatform,
       downloadEngine: engineInput.value
     })) as { settings: Status['settings'] };
-    downloadDirInput.value = result.settings.downloadDir;
+    savedRevision = revision;
+    if (settingsRevision.value === revision) downloadDirInput.value = result.settings.downloadDir;
     await refresh();
-    toast('设置已保存');
+    toast(settingsRevision.value === revision ? '设置已保存' : '上次提交已保存，新的修改尚未保存');
   } catch (error) {
     toast('保存失败：' + message(error));
   } finally {
@@ -555,8 +576,11 @@ const availableModes = computed(() => {
 
 function useDefaultDir(): void {
   // 清空即回到默认目录，不在输入框里写死一个可能不存在的路径。
+  settingsRevision.value++;
   downloadDirInput.value = '';
 }
+
+const accountPanel = ref<HTMLElement | null>(null);
 
 function openAccount(platform: Platform): void {
   editing.value = platform;
@@ -570,8 +594,12 @@ function openAccount(platform: Platform): void {
   phoneInput.value = '';
   smsCodeInput.value = '';
   smsHint.value = '';
-  countdown.value = 0;
+  stopCountdown();
   accountError.value = '';
+  void nextTick(() => {
+    accountPanel.value?.focus({ preventScroll: true });
+    accountPanel.value?.scrollIntoView({ block: 'start' });
+  });
 }
 
 function switchMode(mode: LoginMode): void {
@@ -579,11 +607,16 @@ function switchMode(mode: LoginMode): void {
   accountError.value = '';
 }
 
+function stopCountdown(): void {
+  window.clearInterval(countdownTimer);
+  countdown.value = 0;
+}
+
 function startCountdown(): void {
+  stopCountdown();
   countdown.value = 60;
-  const timer = window.setInterval(() => {
-    countdown.value -= 1;
-    if (countdown.value <= 0) window.clearInterval(timer);
+  countdownTimer = window.setInterval(() => {
+    if (--countdown.value <= 0) stopCountdown();
   }, 1000);
 }
 
@@ -597,6 +630,7 @@ async function passwordLogin(): Promise<void> {
       password: passwordInput.value,
       label: labelInput.value.trim()
     });
+    stopCountdown();
     editing.value = '';
     toast('已登录');
     await refresh();
@@ -615,6 +649,7 @@ async function sendSms(): Promise<void> {
       platform: editing.value,
       phone: phoneInput.value.trim()
     })) as { message: string };
+    if (disposed) return;
     smsHint.value = result.message;
     startCountdown();
   } catch (error) {
@@ -633,6 +668,7 @@ async function verifySms(): Promise<void> {
       code: smsCodeInput.value.trim(),
       label: labelInput.value.trim()
     });
+    stopCountdown();
     editing.value = '';
     toast('已登录');
     await refresh();
@@ -652,6 +688,7 @@ async function saveAccount(): Promise<void> {
       credential: credentialInput.value.trim(),
       label: labelInput.value.trim()
     });
+    stopCountdown();
     editing.value = '';
     toast('账号已保存');
     await refresh();
@@ -678,9 +715,15 @@ async function removeAccount(platform: Platform): Promise<void> {
 let timer = 0;
 onMounted(() => {
   void refresh();
-  timer = window.setInterval(() => void refresh(), 8000);
+  timer = window.setInterval(() => {
+    if (!document.hidden && !busy.value && !statusRequest) void refresh();
+  }, 8000);
 });
 onUnmounted(() => {
+  disposed = true;
+  statusRequest = null;
+  stopCountdown();
+  window.clearTimeout(toastTimer);
   if (timer) window.clearInterval(timer);
 });
 </script>

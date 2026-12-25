@@ -67,18 +67,10 @@ const DEFAULT_LIST_TTL_MS = 6 * 60 * 60 * 1000;
 /** 并发上限：太多会互相抢带宽，反而更慢。 */
 const MAX_MIRRORS = 8;
 
-/** 按 host 复用连接，避免每个文件都重新握手。 */
-const agents = new Map<string, Agent>();
-
-function agentFor(url: URL): Agent {
-  const key = url.origin;
-  let agent = agents.get(key);
-  if (!agent) {
-    agent = new Agent({ keepAlive: true, maxSockets: 6, keepAliveMsecs: 15_000 });
-    agents.set(key, agent);
-  }
-  return agent;
-}
+/** 素材、测速与镜像清单共享连接上限，避免多域名分别占满并发。 */
+export const assetAgent = new Agent({ maxSockets: 2, maxTotalSockets: 2 });
+let refreshing: Promise<Mirror[]> | null = null;
+let retryAfter = 0;
 
 let cached: { at: number; mirrors: Mirror[] } | null = null;
 /** 本次会话里已失败的镜像，避免反复撞同一个坏节点。 */
@@ -158,7 +150,7 @@ function fetchText(url: string, timeoutMs: number): Promise<string> {
       const parsed = new URL(url);
       request = httpsGet(
         parsed,
-        { agent: agentFor(parsed), timeout: timeoutMs, headers: { 'User-Agent': USER_AGENT, Accept: '*/*' } },
+        { agent: assetAgent, timeout: timeoutMs, headers: { 'User-Agent': USER_AGENT, Accept: '*/*' } },
         (response) => {
         const status = response.statusCode ?? 0;
         if (status !== 200) {
@@ -191,17 +183,22 @@ export async function loadMirrors(options: MirrorOptions = {}): Promise<Mirror[]
   const ttl = options.listTtlMs ?? DEFAULT_LIST_TTL_MS;
   if (cached && Date.now() - cached.at < ttl) return cached.mirrors;
 
-  // 远程列表还在路上时先用兜底，避免首屏干等 4~5 秒。
-  if (!cached) {
-    void refreshMirrorList(options);
-    return BOOTSTRAP_MIRRORS.filter((m) => !dead.has(m.key));
-  }
-  void refreshMirrorList(options);
-  return cached.mirrors;
+  if (!probeRunning && Date.now() >= retryAfter) void refreshMirrorList(options);
+  return cached?.mirrors ?? BOOTSTRAP_MIRRORS.filter((m) => !dead.has(m.key));
 }
 
 /** 真正去拉远程列表，返回解析后的镜像；失败时返回空数组。 */
-async function refreshMirrorList(options: MirrorOptions): Promise<Mirror[]> {
+function refreshMirrorList(options: MirrorOptions): Promise<Mirror[]> {
+  if (!refreshing) {
+    refreshing = fetchMirrorList(options).finally(() => {
+      refreshing = null;
+      retryAfter = Date.now() + 60_000;
+    });
+  }
+  return refreshing;
+}
+
+async function fetchMirrorList(options: MirrorOptions): Promise<Mirror[]> {
   const url = options.listUrl ?? DEFAULT_LIST_URL;
   const text = await fetchText(url, options.listTimeoutMs ?? DEFAULT_LIST_TIMEOUT_MS);
   if (!text) return [];
@@ -264,6 +261,7 @@ export function markMirrorDead(key: string, reason: string): void {
 export function resetMirrorHealth(): void {
   dead.clear();
   cached = null;
+  retryAfter = 0;
   probeActive = false;
   probedAt = 0;
 }
@@ -283,7 +281,7 @@ const PROBE_URL =
 const PROBE_BYTES = 65536;
 const PROBE_TIMEOUT_MS = 5000;
 /** 同时测多少个镜像：太多会互相抢带宽，反而测不准。 */
-const PROBE_CONCURRENCY = 4;
+const PROBE_CONCURRENCY = 2;
 /** 最多测几个：列表按网友数据排序，取前若干个即可覆盖最快的候选。 */
 const PROBE_LIMIT = 8;
 /** 测速结果在内存里保留多久：同一会话内不必重复测。 */
@@ -312,7 +310,7 @@ function probeMirror(mirror: Mirror): Promise<number | null> {
       request = httpsGet(
         url,
         {
-          agent: agentFor(new URL(url)),
+          agent: assetAgent,
           timeout: PROBE_TIMEOUT_MS,
           headers: {
             'User-Agent': USER_AGENT,
@@ -451,10 +449,10 @@ export async function fetchWithFallback(
   for (const candidate of candidates) {
     const isMirror = candidate.mirror !== null;
     try {
-      const parsed = new URL(candidate.url);
-      const bytes = await read(candidate.url, isMirror ? mirrorTimeout : 0, agentFor(parsed));
+      const bytes = await read(candidate.url, isMirror ? mirrorTimeout : 0, assetAgent);
       return { bytes, usedMirror: candidate.mirror };
     } catch (error) {
+      if (error instanceof Error && error.name === 'CancelledError') throw error;
       // Node 的网络错误常常 message 为空、只有 code，缺了它日志会变成「失败：」。
       const code = error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : '';
       const raw = error instanceof Error ? error.message : String(error);

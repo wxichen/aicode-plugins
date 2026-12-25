@@ -528,12 +528,14 @@ const handlers: Record<string, PluginHandler> = {
 
   'ui.pet.state': async () => {
     await load();
+    if (!isLoaded()) return { ready: false };
     // 兜底自愈：开关是开的、但主窗口或同伴窗口缺失时顺手补建。
     // 用户打开设置页这一动作本身就是「现在要用桌宠」的明确信号。
     if (getSettings().pet.enabled) {
       await syncOverlayWindows(getSettings().roles.slots).catch(() => null);
     }
     return {
+      ready: true,
       settings: getSettings(),
       state,
       assets: installedAssets(),

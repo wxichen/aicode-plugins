@@ -1,11 +1,12 @@
 <template>
   <div class="page">
     <header>
-      <div>
-        <h1>ARTEX Ops</h1>
-        <p class="sub">对话式渗透编排</p>
-      </div>
-      <span class="badge" :class="modeClass">{{ badgeText }}</span>
+      <svg class="page-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8.5 12l2.5 2.5 4.5-5" />
+      </svg>
+      <h1>ARTEX Ops</h1>
+      <p class="sub">对话式渗透编排</p>
+      <span role="status" class="badge" :class="modeClass">{{ badgeText }}</span>
     </header>
 
     <section class="grid">
@@ -30,7 +31,7 @@
       </div>
     </section>
 
-    <div v-if="errorText" class="alert error">{{ errorText }}</div>
+    <div v-if="errorText" role="alert" class="alert error">{{ errorText }}</div>
 
     <section class="card-block">
       <h2>当前 mission</h2>
