@@ -198,16 +198,13 @@ export function paintRect(
   const dw = sw * scale;
   const dh = sh * scale;
 
-  const gapPx = Math.max(0, bottomGapPx);
-  // 按角色脚底贴底。窗口高度由 tightWindow 保证放得下整个绘制框，
-  // 这里不再夹取：夹取会让不同动作的脚底落在不同高度，切换时上下跳。
-  // 绘制框超出画布是「显示面积 < 100%」时的预期行为，交给 canvas 自然裁剪。
+  // 精细取景允许负留白；夹到 0 会把底边的裁剪转移到头顶。
   const baseline = hasChar ? entry!.char[1] : sy + sh;
   const footOffset = (baseline - sy) * scale;
   // 固定 gap：脚底以下多出的部分（阴影、道具）由窗口统一预留。
   // 若在这里按动作自适应 gap，不同动作的脚底就会落在不同高度，
   // 切换动作时角色上下跳 —— 这正是「长按/拖动时角色变小下移」的来源。
-  const dy = Math.round(canvasHeight - gapPx - footOffset);
+  const dy = Math.round(canvasHeight - bottomGapPx - footOffset);
 
   // 横向按角色本体中心对齐；同样不夹取，保持所有动作左右一致。
   const dx = hasChar

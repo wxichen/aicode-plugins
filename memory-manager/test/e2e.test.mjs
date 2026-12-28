@@ -48,6 +48,10 @@ function serveHost(method, params) {
     writeFileSync(target, String(params.content ?? ''), 'utf8');
     return { ok: true };
   }
+  if (method === 'host.fs.mkdir') {
+    mkdirSync(target, { recursive: true });
+    return { ok: true };
+  }
   if (method === 'host.fs.list') {
     if (!existsSync(target) || !statSync(target).isDirectory()) {
       throw Object.assign(new Error(`not a directory: ${path_}`), { code: 'NOT_FOUND' });
@@ -151,8 +155,11 @@ try {
   assert.ok(!existsSync(file), '旧文件名应被清理');
   assert.ok(existsSync(path.join(aicodeDir, 'memory', 'renamed.md')));
 
-  // 本地模式项目记忆：插件进程读不到项目目录，必须经 host.fs.* 落到宿主真实目录
+  // 本地模式项目记忆：首次打开时目录尚不存在，列表调用应负责初始化目录
+  const projectMemoryDir = path.join(workspaceDir, '.aicode', 'memory');
+  assert.equal(existsSync(projectMemoryDir), false);
   const emptyProject = await invoke('pages.memory.list', { scope: 'project', ...localArgs });
+  assert.equal(existsSync(projectMemoryDir), true, '首次读取项目记忆应创建宿主目录');
   assert.deepEqual(emptyProject.items, []);
   await invoke('pages.memory.save', {
     scope: 'project', ...localArgs,

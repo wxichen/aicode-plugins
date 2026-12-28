@@ -1,4 +1,5 @@
 import { definePlugin, hostCall } from '@jieapi/plugin-sdk';
+import { withFeedback } from '../../feedback-client/client';
 import { QQBotChannel, type QQInbound } from './channels/qqbot.js';
 import {
   WeixinChannel,
@@ -640,7 +641,7 @@ async function resolveActiveAccount(): Promise<{ account: ChannelAccount; userId
 // handlers
 // ---------------------------------------------------------------------------
 
-definePlugin({
+withFeedback(definePlugin, hostCall, require('../plugin.json'))({
   handlers: {
     'hooks.boot': async () => {
       const started = await startEnabledAccounts();

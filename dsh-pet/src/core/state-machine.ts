@@ -41,6 +41,8 @@ export type PetEvent =
   | { type: 'runStarted' }
   | { type: 'toolStarted' }
   | { type: 'toolFinished' }
+  | { type: 'toolError' }
+  | { type: 'resume'; sleeping: boolean; active: boolean; tools: number }
   | { type: 'runFinished'; status: 'success' | 'error' | 'cancelled' }
   | { type: 'notice'; phase: 'result' | 'waiting' }
   | { type: 'say' }
@@ -142,6 +144,14 @@ export function transition(machine: PetMachine, event: PetEvent, now: number): P
       if (!isSleeping(machine)) return null;
       return enter(machine, 'sleepExit', now);
     }
+
+    case 'resume': {
+      const target = event.sleeping ? 'sleep' : !event.active ? 'idle' : event.tools ? 'working' : 'thinking';
+      return { ...enter(machine, target, now), tools: event.active ? event.tools : 0 };
+    }
+
+    case 'toolError':
+      return isSleeping(machine) ? null : enter(machine, 'error', now);
 
     case 'runStarted': {
       if (isSleeping(machine)) return null;

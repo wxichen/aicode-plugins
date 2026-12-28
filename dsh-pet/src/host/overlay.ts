@@ -11,9 +11,10 @@
  */
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import { maxActionSize, normalizeCatalog, workStatusPad, type AnimationEntry } from '../core';
-import type { PetSettings } from '../core/settings';
-import { CATALOG_JSON } from '../catalog-data';
+import { measure } from '../../../feedback-client/client';
+import { visibleSlots } from '../core/settings';
+import { slotFrame } from '../framing';
+import { readAsset } from './asset-files';
 import { PET_SURFACE, errorCode, getSettings, state, statePayload } from './store';
 
 export const CREATE_WIDTH = 240;
@@ -26,6 +27,7 @@ export type PetSurface = (typeof PET_SURFACES)[number];
 
 type OverlayMap = Map<PetSurface, string>;
 const overlays: OverlayMap = new Map();
+const sentRoles = new Map<PetSurface, string>();
 const overlayPromises = new Map<PetSurface, Promise<string>>();
 /**
  * 窗口刚创建的时分：刚建好的 WebView 还没加载页面脚本，不会回 pet.pong。
@@ -35,6 +37,33 @@ const overlayPromises = new Map<PetSurface, Promise<string>>();
 const overlayCreatedAt = new Map<PetSurface, number>();
 const OVERLAY_GRACE_MS = 5000;
 let launchError = '';
+let windowEpoch = 0;
+let playbackSeq = 0;
+const playback = new Map<string, (reason?: string) => void>();
+
+function wantsWindow(surface: PetSurface): boolean {
+  const settings = getSettings();
+  return settings.pet.enabled && state.hiddenUntil <= Date.now() && Boolean(visibleSlots(settings)[PET_SURFACES.indexOf(surface)]);
+}
+
+export function finishPlayback(requestId: string, reason?: string): void {
+  playback.get(requestId)?.(reason);
+}
+
+export async function requestPlayback(payload: Record<string, unknown>, surface: PetSurface = 'pet'): Promise<void> {
+  if (!currentOverlayId(surface) || !wantsWindow(surface)) throw new Error('桌宠浮层已关闭');
+  const requestId = `${surface}:${Date.now()}-${++playbackSeq}`;
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => finishPlayback(requestId, '桌宠未确认播放，请检查浮层'), 20_000);
+    playback.set(requestId, (reason) => {
+      clearTimeout(timer);
+      playback.delete(requestId);
+      if (reason) reject(new Error(reason));
+      else resolve();
+    });
+    void postOverlay({ ...payload, requestId }, surface).catch(() => finishPlayback(requestId, '桌宠播放消息投递失败，请检查浮层'));
+  });
+}
 
 /** 某个 surface 的窗口 id；默认取主窗口。 */
 export function currentOverlayId(surface: PetSurface = PET_SURFACE): string | null {
@@ -67,7 +96,7 @@ export function surfaceOfOverlay(overlayId: string): PetSurface | null {
 export function adoptOverlayId(overlayId: string): void {
   if (!overlayId) return;
   const surface = surfaceOfOverlay(overlayId);
-  if (surface) overlays.set(surface, overlayId);
+  if (surface && wantsWindow(surface)) overlays.set(surface, overlayId);
 }
 export function lastLaunchError(): string {
   return launchError;
@@ -109,6 +138,7 @@ export async function aliveOverlayId(surface: PetSurface = PET_SURFACE, timeoutM
     // 刚创建还没加载完页面的窗口不会回 pong：宽限期内直接按存活处理。
     const createdAt = overlayCreatedAt.get(surface) ?? 0;
     if (Date.now() - createdAt < OVERLAY_GRACE_MS) return id;
+    const epoch = windowEpoch;
     const alive = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         if (pongWaiters.get(surface) === onPong) pongWaiters.delete(surface);
@@ -125,9 +155,12 @@ export async function aliveOverlayId(surface: PetSurface = PET_SURFACE, timeoutM
         resolve(false);
       });
     });
+    if (epoch !== windowEpoch) return null;
+    measure('alive',alive);
     if (alive) return id;
     if (overlays.get(surface) === id) {
       overlays.delete(surface);
+      sentRoles.delete(surface);
       overlayCreatedAt.delete(surface);
     }
     return null;
@@ -140,34 +173,37 @@ export async function aliveOverlayId(surface: PetSurface = PET_SURFACE, timeoutM
   }
 }
 
-/** 两个开关都开着才会显示文字，与页面侧同一条件。 */
-function workStatusShown(settings: PetSettings): boolean {
-  return settings.workStatusEnabled && settings.workStatus.textEnabled;
+let batchId = 0;
+let batch: { id: number; surfaces: PetSurface[]; ready: Set<PetSurface>; timer: ReturnType<typeof setTimeout> } | null = null;
+
+async function revealBatchNow(id: number): Promise<void> {
+  if (!batch || batch.id !== id) return;
+  const targets = batch.surfaces;
+  clearTimeout(batch.timer);
+  batch = null;
+  await Promise.all(targets.map((s) => postOverlay({ type: 'pet.reveal', batch: id }, s).catch(() => {})));
 }
 
-/**
- * 按当前设置算出浮层初始尺寸。
- *
- * 早先固定用 240×300 创建，再靠页面发 resize 纠正；
- * 一旦 resize 没能及时生效（插件更新后尤其常见），画面就是被裁的，
- * 必须手动关掉重开。这里在创建时就给出正确尺寸，消除这个窗口期。
- */
-function createSizeFor(): { width: number; height: number } {
-  try {
-    const settings = getSettings();
-    const items: AnimationEntry[] = normalizeCatalog(CATALOG_JSON);
-    return maxActionSize(items, {
-      size: settings.pet.size,
-      areaPercent: settings.pet.areaPercent,
-      areaFineTune: settings.pet.areaFineTune,
-      areaInset: settings.pet.areaInset,
-      // 与页面用同一条留白：文字开启时给角色上下各留一段，
-      // 否则进程建窗按紧贴算、页面又朝下留，两边会反复 resize。
-      statusPad: workStatusShown(settings) ? workStatusPad(settings.workStatus.textSize) : 0
-    });
-  } catch {
-    return { width: CREATE_WIDTH, height: CREATE_HEIGHT };
+export function revealBatch(surface: PetSurface): number {
+  return batch && batch.surfaces.includes(surface) ? batch.id : 0;
+}
+
+async function revealIfComplete(): Promise<void> {
+  const pending = batch;
+  if (pending && pending.surfaces.every((s) => !wantsWindow(s) || pending.ready.has(s))) {
+    await revealBatchNow(pending.id);
   }
+}
+
+export async function frameReady(surface: PetSurface, id: number): Promise<void> {
+  if (!batch || batch.id !== id || !batch.surfaces.includes(surface)) return;
+  // 从第一只可见起限制等待时间，慢解码或丢失回执不能拖住其它窗口。
+  if (!batch.ready.size) {
+    clearTimeout(batch.timer);
+    batch.timer = setTimeout(() => void revealBatchNow(id), 100);
+  }
+  batch.ready.add(surface);
+  await revealIfComplete();
 }
 
 export async function ensureOverlay(
@@ -175,10 +211,12 @@ export async function ensureOverlay(
   height?: number,
   surface: PetSurface = PET_SURFACE
 ): Promise<string> {
-  const target = width && height ? { width, height } : createSizeFor();
+  const epoch = windowEpoch;
+  const target = width && height ? { width, height } : slotFrame(getSettings(), PET_SURFACES.indexOf(surface));
   width = target.width;
   height = target.height;
   const alive = await aliveOverlayId(surface);
+  if (epoch !== windowEpoch || !wantsWindow(surface)) throw new Error('桌宠已关闭');
   if (alive) {
     // 窗口已存在：宿主 create 会直接复用并**忽略**传入的宽高，
     // 尺寸只能走 update 改。
@@ -191,11 +229,15 @@ export async function ensureOverlay(
       surface,
       width,
       height,
-      visibilityPolicy: getSettings().pet.alwaysOnTop ? 'always' : 'foreground'
+      visibilityPolicy: getSettings().plus.background ? 'background' : getSettings().pet.alwaysOnTop ? 'always' : 'foreground'
     })
       .then(async (info) => {
         const id = info?.overlayId ? String(info.overlayId) : '';
         if (!id) throw new Error(`桌宠浮层未返回 overlayId（${surface}）`);
+        if (epoch !== windowEpoch || !wantsWindow(surface)) {
+          await hostCall('host.overlay.close', { overlayId: id }).catch(() => {});
+          throw new Error('桌宠已关闭');
+        }
         overlays.set(surface, id);
         overlayCreatedAt.set(surface, Date.now());
         // 更新插件后宿主可能把旧窗口原尺寸还回来（它按上一版尺寸重建），
@@ -230,19 +272,23 @@ export async function postOverlay(
 
 async function postOverlayOne(payload: Record<string, unknown>, surface: PetSurface): Promise<void> {
   const id = overlays.get(surface);
-  // id 未知时按 surface 投递：宿主对进程侧调用支持这种定位，
-  // 也保证插件更新后（新进程还没拿到 id）设置仍能送达页面。
-  const ref = id ? { overlayId: id } : { surface };
+  if (!id || !wantsWindow(surface)) return;
+  // 连续保存可在上一条消息回执前切回原角色，按投递顺序而非回执顺序记账。
+  if (payload.role) sentRoles.set(surface, getSettings().roles.slots[PET_SURFACES.indexOf(surface)]);
   try {
-    await hostCall('host.overlay.postMessage', { ...ref, payload });
+    const result = await hostCall<{ ok?: boolean }>('host.overlay.postMessage', { overlayId: id, payload });
+    if (result?.ok === false && payload.role) sentRoles.delete(surface);
+    if (result?.ok === false && payload.requestId) throw new Error('桌宠播放消息投递失败');
   } catch (error) {
+    if (payload.role) sentRoles.delete(surface);
     if (errorCode(error) !== 'OVERLAY_NOT_FOUND') throw error;
-    // 窗口被系统回收后重建一次，避免一次失败导致后续所有推送都失效。
-    overlays.delete(surface);
-    overlayCreatedAt.delete(surface);
-    await ensureOverlay(undefined, undefined, surface);
-    const next = overlays.get(surface);
-    if (next) await hostCall('host.overlay.postMessage', { overlayId: next, payload });
+    // 被动消息不能拉起窗口；补建仅由显式同步和生命周期负责。
+    if (overlays.get(surface) === id) {
+      overlays.delete(surface);
+      sentRoles.delete(surface);
+      overlayCreatedAt.delete(surface);
+    }
+    if (payload.requestId) throw new Error('桌宠窗口已失效，请重新显示');
   }
 }
 
@@ -256,13 +302,12 @@ export function activeSurfaces(): PetSurface[] {
   return [...overlays.keys()];
 }
 
-export async function publishState(animation?: string | null): Promise<void> {
-  state.updatedAt = Date.now();
-  if (animation) state.lastAnimation = animation;
-  await postOverlay(
-    { type: 'pet.state', state: statePayload(), animation: animation ?? null },
-    'all'
-  );
+export async function publishState(animation?: string | null, outcome?: 'success' | 'error' | 'cancelled' | 'toolError'): Promise<void> {
+  state.updatedAt = Math.max(Date.now(), state.updatedAt + 1);
+  if (animation !== undefined) state.lastAnimation = animation;
+  await Promise.all(activeSurfaces().map(surface =>
+    postOverlay({ type: 'pet.state', state: statePayload(PET_SURFACES.indexOf(surface)), outcome }, surface).catch(() => {})
+  ));
 }
 
 /**
@@ -271,18 +316,31 @@ export async function publishState(animation?: string | null): Promise<void> {
  * 与动作分开推：文字是给使用者看的进度提示，即使动作没变（例如连续多个工具、
  * 同一阶段反复刷新）也要更新。`text` 为空表示清掉标签。
  */
-export async function publishWorkStatus(text: string, finished = false): Promise<void> {
+export async function publishWorkStatus(text: string, finished = false, clock = false): Promise<void> {
+  if(!finished && text===state.lastWorkStatus && clock===state.workClock)return;
   state.lastWorkStatus = text;
-  await postOverlay({ type: 'pet.workstatus', text, finished }, 'all');
+  state.workClock = clock;
+  await postOverlay({ type: 'pet.workstatus', text, finished, clock }, 'pet');
 }
 
 export async function closeOverlay(surface?: PetSurface): Promise<void> {
+  if (!surface) {
+    windowEpoch++;
+    if (batch) clearTimeout(batch.timer);
+    batch = null;
+    clearAssetCache();
+  }
+  for (const [id, finish] of playback) {
+    if (!surface || id.startsWith(`${surface}:`)) finish('桌宠已关闭');
+  }
   const targets: PetSurface[] = surface ? [surface] : [...PET_SURFACES];
   // 各窗口并行关：逐个 await 时窗口越多关闭越慢。
   await Promise.all(
     targets.map(async (s) => {
       const id = overlays.get(s);
+      notifyPong(s);
       overlays.delete(s);
+      sentRoles.delete(s);
       overlayCreatedAt.delete(s);
       if (id) await hostCall('host.overlay.close', { overlayId: id }).catch(() => {});
     })
@@ -301,7 +359,7 @@ export async function resizeOverlay(
   await hostCall('host.overlay.update', { overlayId: id, width: safeW, height: safeH }).catch(() => {});
 }
 
-/** 打开浮层并推送当前设置与状态；失败时记录可读的错误码。 */
+/** 页面注册消息监听后再主动请求快照，避免向尚未就绪的 WebView 广播。 */
 export async function openPet(surface: PetSurface = PET_SURFACE): Promise<{
   ok: boolean;
   overlayId?: string;
@@ -310,11 +368,11 @@ export async function openPet(surface: PetSurface = PET_SURFACE): Promise<{
 }> {
   try {
     await ensureOverlay(undefined, undefined, surface);
+    measure('overlay',true);
     launchError = '';
-    await publishSettings();
-    await publishState(state.lastAnimation);
     return { ok: true, overlayId: overlays.get(surface) };
   } catch (error) {
+    if(wantsWindow(surface))measure('overlay',false);
     launchError = errorCode(error) ?? 'OVERLAY_FAILED';
     log('打开桌宠浮层失败：' + errorMessageOf(error));
     return { ok: false, code: launchError, message: errorMessageOf(error) };
@@ -327,13 +385,35 @@ export async function openPet(surface: PetSurface = PET_SURFACE): Promise<{
  */
 let syncInFlight: Promise<{ opened: number; closed: number; alive: Partial<Record<PetSurface, boolean>> }> | null = null;
 
+export function hasCurrentRole(surface: PetSurface): boolean {
+  return sentRoles.get(surface) === getSettings().roles.slots[PET_SURFACES.indexOf(surface)];
+}
+
+export function windowsMatchSettings(): boolean {
+  return PET_SURFACES.every(surface => wantsWindow(surface) === overlays.has(surface));
+}
+
 export async function syncOverlayWindows(
   slots: string[]
 ): Promise<{ opened: number; closed: number; alive: Partial<Record<PetSurface, boolean>> }> {
   // 单飞：启动重试、保存设置、周期补建可能同时调到这里；
   // 两个并发的 sync 会同时 openPet 同一 surface，在宿主侧偶发失败。
-  if (syncInFlight) return syncInFlight;
-  syncInFlight = doSyncOverlayWindows(slots).finally(() => {
+  const epoch = windowEpoch;
+  if (syncInFlight) {
+    const result = await syncInFlight;
+    if (epoch !== windowEpoch || !getSettings().pet.enabled) return result;
+    if (PET_SURFACES.every((s) => wantsWindow(s) === Boolean(result.alive[s]))) return result;
+    return syncOverlayWindows(getSettings().roles.slots);
+  }
+  syncInFlight = (async () => {
+    let requested = slots;
+    for (;;) {
+      const result = await doSyncOverlayWindows(requested);
+      const current = getSettings();
+      if (epoch !== windowEpoch || !current.pet.enabled || requested.join(':') === current.roles.slots.join(':')) return result;
+      requested = current.roles.slots;
+    }
+  })().finally(() => {
     syncInFlight = null;
   });
   return syncInFlight;
@@ -342,25 +422,25 @@ export async function syncOverlayWindows(
 async function doSyncOverlayWindows(
   slots: string[]
 ): Promise<{ opened: number; closed: number; alive: Partial<Record<PetSurface, boolean>> }> {
+  const epoch = windowEpoch;
   let opened = 0;
   let closed = 0;
   const aliveMap: Partial<Record<PetSurface, boolean>> = {};
-  // 存活探活与关闭并行（快）；创建依次串行，避免并发 create 在宿主侧偶发失败：
-  // 串行创建最多 ~3 次顺序调用，远小于探活的 600ms 量级。
   const toCreate: PetSurface[] = [];
   await Promise.all(
     PET_SURFACES.map(async (surface, i) => {
       const role = typeof slots[i] === 'string' ? slots[i].trim() : '';
-      const want = role !== '';
-      const alive = Boolean(await aliveOverlayId(surface));
+      const want = role !== '' && wantsWindow(surface);
       if (!want) {
-        if (alive) {
+        if (currentOverlayId(surface) && !wantsWindow(surface)) {
           await closeOverlay(surface);
           closed += 1;
         }
         aliveMap[surface] = false;
         return;
       }
+      const alive = Boolean(await aliveOverlayId(surface));
+      if (epoch !== windowEpoch) return;
       if (alive) {
         aliveMap[surface] = true;
         return;
@@ -368,17 +448,29 @@ async function doSyncOverlayWindows(
       toCreate.push(surface);
     })
   );
-  // 按槽位顺序依次创建：每个建不起来的窗口重试一次。
-  for (const surface of PET_SURFACES) {
-    if (!toCreate.includes(surface)) continue;
-    let result = await openPet(surface);
-    if (!result.ok) result = await openPet(surface);
-    if (result.ok) {
-      opened += 1;
-      aliveMap[surface] = true;
-    } else {
-      aliveMap[surface] = false;
-    }
+  if (epoch !== windowEpoch) return { opened, closed, alive: aliveMap };
+  if (toCreate.length > 1) {
+    if (batch) void revealBatchNow(batch.id);
+    const id = ++batchId;
+    const timer = setTimeout(() => void revealBatchNow(id), OVERLAY_GRACE_MS);
+    batch = { id, surfaces: toCreate, ready: new Set(), timer };
+  }
+  const create = async (surface: PetSurface) => {
+    if (epoch !== windowEpoch || !wantsWindow(surface)) return;
+    const result = await openPet(surface);
+    if (epoch !== windowEpoch || !wantsWindow(surface)) return;
+    aliveMap[surface] = result.ok;
+    if (result.ok) opened++;
+  };
+  await Promise.all(toCreate.map(create));
+  // 宿主忙时可能拒绝并发创建，仅对失败的槽位串行补一次。
+  for (const surface of toCreate) {
+    if (aliveMap[surface] === false) await create(surface);
+  }
+  // 失败槽位不能继续阻塞同批次的 reveal；只等待真正建成的窗口。
+  if (batch) {
+    batch.surfaces = batch.surfaces.filter((surface) => aliveMap[surface] === true);
+    await revealIfComplete();
   }
   return { opened, closed, alive: aliveMap };
 }
@@ -388,44 +480,64 @@ function errorMessageOf(error: unknown): string {
 }
 
 /**
- * 把素材读到内存并按片返回。只保留最近一次请求，避免多只宠物同时点播时爆内存。
+ * 不同窗口按素材名分别续传分片。
  */
-const assetCache = new Map<string, { chunks: string[]; mimeType: string; bytes: number }>();
+const assetCache = new Map<string, { chunks: string[]; mimeType: string }>();
 
-export function clearAssetCache(): void {
-  assetCache.clear();
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+export function clearAssetCache(name?: string): void {
+  if (name) {
+    assetCache.delete(name);
+    previews.delete(name);
+  } else {
+    assetCache.clear();
+    previews.clear();
   }
-  return Buffer.from(binary, 'binary').toString('base64');
 }
 
 /** 素材文件名是否安全：只允许小写 ASCII、数字、连字符、下划线与中文，不允许路径分隔。 */
 function isSafeAssetName(name: string): boolean {
   if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) return false;
-  return /^[\w\u4e00-\u9fff-]+$/.test(name);
+  return /^[\w\u4e00-\u9fff，-]+$/.test(name);
+}
+
+const previews = new Map<string, string>();
+let previewCleanup: ReturnType<typeof setTimeout> | undefined;
+export async function previewChunk(name: string, index: number) {
+  if (!isSafeAssetName(name) || !Number.isSafeInteger(index) || index < 0) throw new Error('无效的素材请求');
+  const cached = index > 0 && previews.get(name);
+  const data = cached || await readAsset(name);
+  const step = 256 * 1024;
+  const start = step * index;
+  if (!data || start >= data.length) throw new Error('素材未就绪');
+  const more = start + step < data.length;
+  previews.delete(name);
+  if (more) {
+    if (previews.size >= 3) previews.delete(previews.keys().next().value!);
+    previews.set(name, data);
+    clearTimeout(previewCleanup);
+    previewCleanup = setTimeout(() => previews.clear(), 15000);
+  }
+  return { data: data.slice(start, start + step), more };
 }
 
 export async function pushAsset(name: string, surface: PetSurface = PET_SURFACE): Promise<{ ok: boolean; message?: string }> {
   if (!isSafeAssetName(name)) {
     return { ok: false, message: '非法素材名' };
   }
-  const path = 'data://assets/' + name + '.webm';
   try {
-    const file = await hostCall<{ base64?: unknown; size?: unknown }>('host.fs.readBinary', { path });
-    const base64 = typeof file?.base64 === 'string' ? file.base64 : '';
-    if (!base64) return { ok: false, message: '素材不存在或为空' };
-    const raw = Buffer.from(base64, 'base64');
+    const base64 = await readAsset(name);
+    if (!base64) throw new Error('素材不存在或为空');
+    // 分片长度是 3 的倍数，直接切宿主返回的 Base64 不会拆开编码单元。
+    const step = ASSET_CHUNK_BYTES / 3 * 4;
     const chunks: string[] = [];
-    for (let offset = 0; offset < raw.length; offset += ASSET_CHUNK_BYTES) {
-      chunks.push(toBase64(raw.subarray(offset, offset + ASSET_CHUNK_BYTES)));
+    for (let offset = 0; offset < base64.length; offset += step) {
+      chunks.push(base64.slice(offset, offset + step));
     }
-    assetCache.set(name, { chunks, mimeType: 'video/webm', bytes: raw.length });
+    if (chunks.length > 1) {
+      assetCache.delete(name);
+      assetCache.set(name, { chunks, mimeType: 'video/webm' });
+      if (assetCache.size > PET_SURFACES.length) assetCache.delete(assetCache.keys().next().value!);
+    }
     await postOverlay(
       {
         type: 'pet.assetChunk',

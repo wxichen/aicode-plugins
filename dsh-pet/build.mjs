@@ -2,6 +2,7 @@ import { build, context } from 'esbuild';
 import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync, watch } from 'node:fs';
 import path from 'node:path';
+import { addFeedbackPage } from '../feedback-client/bundle.mjs';
 import { buildPluginPages } from './build-pages.mjs';
 
 const args = new Set(process.argv.slice(2));
@@ -64,6 +65,7 @@ async function syncRolesData() {
 
 async function buildPages() {
   const pages = await buildPluginPages(process.cwd(), { minify: args.has('--minify') });
+  await addFeedbackPage(process.cwd(), manifest);
   for (const page of pages) {
     const kib = (page.size / 1024).toFixed(1);
     console.log(`构建页面 -> ${path.relative(process.cwd(), page.output)} (${kib} KiB)`);

@@ -52,8 +52,7 @@ interface CacheEntry {
 const READY_TIMEOUT_MS = 4000;
 /** 允许比素材时长更晚一点判定「真的结束」，吸收编码与时钟误差。 */
 const END_SLACK_SEC = 0.25;
-/** 常驻缓存上限。一段 640×360 VP9 解码后约 350 KB，12 段约 4 MB，够用且安全。 */
-const MAX_CACHED = 12;
+
 
 function createVideo(): HTMLVideoElement {
   const video = document.createElement('video');
@@ -115,6 +114,37 @@ export class AnimationEngine {
   private seq = 0;
   private watchdog = 0;
   private preloadSeq = 0;
+  private generation = 0;
+  private limit = 8;
+  private suspended = false;
+  private speed = 1;
+
+  setSpeed(rate: number) {
+    this.speed = rate;
+    if (this.visible && this.current) {
+      this.visible.video.playbackRate = rate;
+      this.armWatchdog(this.visible.video, this.current);
+    }
+  }
+
+  trim() {
+    for(const entry of this.cache.values()) if(entry!==this.visible && entry.ready)this.dropEntry(entry.name);
+  }
+
+  setCacheLimit(limit: number): void {
+    this.limit = limit;
+    this.evictIfNeeded(this.currentName);
+  }
+
+  clearRole(): void {
+    this.generation++;
+    this.seq++;
+    this.preloadSeq++;
+    window.clearTimeout(this.watchdog);
+    this.visible = null;
+    this.current = null;
+    for (const name of this.cachedNames) this.dropEntry(name);
+  }
 
   constructor(page: HTMLElement, hooks: EngineHooks = {}) {
     this.page = page;
@@ -168,16 +198,25 @@ export class AnimationEngine {
 
   /** LRU 淘汰：保留当前正在播的元素，其余按最久未用释放。 */
   private evictIfNeeded(keep: string): void {
-    if (this.cache.size <= MAX_CACHED) return;
+    if (this.cache.size <= this.limit) return;
     const candidates = [...this.cache.values()]
       .filter((entry) => entry.name !== keep && entry !== this.visible)
       .sort((a, b) => a.usedAt - b.usedAt);
-    let overflow = this.cache.size - MAX_CACHED;
+    let overflow = this.cache.size - this.limit;
     for (const entry of candidates) {
       if (overflow <= 0) break;
       this.dropEntry(entry.name);
       overflow -= 1;
     }
+  }
+
+  release(name: string): void {
+    if (this.current?.name === name) {
+      window.clearTimeout(this.watchdog);
+      this.current = null;
+      this.visible = null;
+    }
+    this.dropEntry(name);
   }
 
   private dropEntry(name: string): void {
@@ -199,12 +238,12 @@ export class AnimationEngine {
    * `force` 为 true 时即使同名也从头开始。
    */
   async play(source: ClipSource, force = false): Promise<boolean> {
-    if (this.disposed) return false;
+    if (this.disposed || this.suspended) return false;
+    const seq = ++this.seq;
     const currentEntry = this.current ? this.cache.get(this.current.name) : null;
-    if (!force && this.current?.name === source.name && currentEntry && !currentEntry.video.ended) {
+    if (!force && this.current?.name === source.name && this.current.loop === source.loop && currentEntry && !currentEntry.video.paused && !currentEntry.video.ended) {
       return true;
     }
-    const seq = ++this.seq;
     const entry = this.entryFor(source);
 
     if (!entry.ready) {
@@ -222,7 +261,7 @@ export class AnimationEngine {
         // 未完成加载时设置会抛错，canplay 后再补一次。
       }
       const ok = await waitReady(video);
-      if (this.disposed || seq !== this.seq) return false;
+      if (this.disposed || seq !== this.seq || this.cache.get(source.name) !== entry) return false;
       if (!ok) {
         this.dropEntry(source.name);
         this.hooks.onError?.(source.name, '素材加载失败');
@@ -244,9 +283,12 @@ export class AnimationEngine {
     }
 
     try {
-      void video.play().catch(() => {
-        // 被系统拒绝时保持旧画面，不算致命错误。
-      });
+      video.playbackRate=this.speed;
+      await video.play();
+      if (this.disposed || seq !== this.seq || this.cache.get(source.name) !== entry) {
+        if (entry !== this.visible) video.pause();
+        return false;
+      }
     } catch {
       return false;
     }
@@ -283,7 +325,7 @@ export class AnimationEngine {
    * 之后正式播放时无需再解码，切过去几乎无延迟。
    */
   async preload(source: ClipSource): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.cache.has(source.name)) return;
     const seq = ++this.preloadSeq;
     const entry = this.entryFor(source);
     if (entry.ready) return;
@@ -295,7 +337,7 @@ export class AnimationEngine {
       video.load();
     }
     const ok = await waitReady(video, 6000);
-    if (this.disposed || seq > this.preloadSeq) return;
+    if (this.disposed || seq !== this.preloadSeq || entry === this.visible || entry.ready) return;
     if (!ok) {
       this.dropEntry(source.name);
       return;
@@ -312,8 +354,9 @@ export class AnimationEngine {
 
   /** 批量预热；串行避免同时解码太多把 CPU 打满。 */
   async preloadMany(sources: ClipSource[]): Promise<void> {
+    const generation = this.generation;
     for (const source of sources) {
-      if (this.disposed) return;
+      if (this.disposed || this.suspended || generation !== this.generation) return;
       try {
         await this.preload(source);
       } catch {
@@ -331,7 +374,7 @@ export class AnimationEngine {
       if (this.disposed) return;
       if (this.current?.name !== source.name) return;
       this.hooks.onEnded?.(source.name);
-    }, duration * 1000 + 2000);
+    }, Math.max(0,duration-video.currentTime) * 1000 / this.speed + 2000);
   }
 
   private handleEnded(entry: CacheEntry): void {
@@ -370,11 +413,16 @@ export class AnimationEngine {
 
   /** 页面切到后台时彻底停解码，回来再恢复。 */
   setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
     if (suspended) {
-      this.pause();
-      return;
+      this.seq++;
+      window.clearTimeout(this.watchdog);
+      for (const entry of this.cache.values()) entry.video.pause();
+    } else if (this.visible && this.current) {
+      this.resume();
+      this.armWatchdog(this.visible.video, this.current);
     }
-    this.resume();
   }
 
   dispose(): void {

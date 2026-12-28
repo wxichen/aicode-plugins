@@ -1,9 +1,10 @@
 {
   "type": "object",
   "properties": {
+    "slot": {"type":"integer","enum":[0,1,2],"description":"0 主宠（默认），1 或 2 同伴"},
     "text": {
       "type": "string",
-      "description": "要显示在桌宠气泡中的短消息",
+      "description": "要让桌宠通过已配置的语音服务朗读的短消息",
       "maxLength": 240
     },
     "animation": {

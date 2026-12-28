@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "slot": {"type":"integer","enum":[0,1,2],"description":"0 主宠（默认），1 或 2 同伴"},
     "kind": {
       "type": "string",
       "description": "headpat 摸头、feed 喂食、cheer 求鼓励",

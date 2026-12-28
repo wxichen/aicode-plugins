@@ -11,7 +11,7 @@ import {
   type ProjectResolution,
   type StoreKind
 } from './paths';
-import { hostDelete, hostList, hostRead, hostWrite } from './hostfs';
+import { hostDelete, hostList, hostMkdir, hostRead, hostWrite } from './hostfs';
 import {
   deleteMemoryFile,
   formatMemory,
@@ -55,6 +55,7 @@ function scopeOf(value: unknown): 'global' | 'project' {
 }
 
 async function listHostMemories(root: string, scope: 'global' | 'project'): Promise<Memory[]> {
+  await hostMkdir(root);
   const entries = await hostList(root);
   if (!entries) return [];
   const items: Memory[] = [];
@@ -78,7 +79,10 @@ async function readStore(root: string, store: StoreKind, fileName: string): Prom
 
 async function writeStore(root: string, store: StoreKind, fileName: string, content: string): Promise<void> {
   const safe = safeFileName(fileName);
-  if (store === 'host') await hostWrite(`${root}/${safe}`, content);
+  if (store === 'host') {
+    await hostMkdir(root);
+    await hostWrite(`${root}/${safe}`, content);
+  }
   else writeMemoryFile(root, safe, content);
 }
 

@@ -60,7 +60,7 @@ export interface RolePack {
 }
 
 /** 上游素材名中的「工作状态」映射：按权重池的顺序解释为语义。 */
-const WORK_KEYS = ['thinking', 'tool', 'toolError', 'done', 'failed'] as const;
+const WORK_KEYS = ['thinking', 'working', 'result', 'waiting', 'success', 'error'] as const;
 
 /**
  * 规整 roles.json：逐条容错，缺少关键字段的角色丢弃，避免坏数据让整个角色包不可用。
@@ -329,42 +329,48 @@ export function pickRoleAnimation(
     | 'sleep'
     | 'sleepEnter'
     | 'sleepExit',
-  exclude?: string | null
+  exclude?: string | null,
+  allowed: (name: string) => boolean = () => true
 ): string | null {
   const a = role.animations;
+  const available = (names: string[]) => names.filter((name) => role.assets.includes(name) && allowed(roleAssetName(role.id, name)));
+  const first = (names: string[]) => firstOf(role, available(names));
   switch (phase) {
     case 'idle':
-      return firstOf(role, a.idle);
+      return first(a.idle);
     case 'turn':
-      return firstOf(role, a.turn);
+      return first(a.turn);
     case 'drag':
-      return firstOf(role, a.drag);
+      return first(a.drag);
     case 'click':
-      return randomOf(role, a.clicks, exclude);
+      return randomOf(role, available(a.clicks), exclude);
     case 'random': {
-      // 分类权重展开成候选池，与上游 categories 一致。
-      const pool: string[] = [];
-      for (const cat of a.categories) pool.push(...cat.actions);
-      return randomOf(role, pool.length > 0 ? pool : role.assets, exclude);
+      const pool = a.categories.map(({ weight, actions }) => ({ weight, actions: available(actions) }))
+        .filter((group) => group.weight > 0 && group.actions.length);
+      const alternatives = pool.filter((group) => group.actions.some((name) => roleAssetName(role.id, name) !== exclude));
+      const groups = alternatives.length ? alternatives : pool;
+      let ticket = Math.random() * groups.reduce((sum, group) => sum + group.weight, 0);
+      for (const group of groups) {
+        ticket -= group.weight;
+        if (ticket < 0) return randomOf(role, group.actions, exclude);
+      }
+      return null;
     }
     case 'thinking':
-      return randomOf(role, a.events.workStatus ?? [], exclude) ?? firstOf(role, a.idle);
     case 'working':
-      return randomOf(role, a.events.workStatus ?? [], exclude) ?? firstOf(role, a.idle);
     case 'waiting':
     case 'result':
-      return randomOf(role, a.events.workStatus ?? [], exclude) ?? firstOf(role, a.idle);
     case 'success':
     case 'error': {
-      const pool = a.events.workStatus ?? [];
-      const idx = phase === 'success' ? 4 : 5;
-      return firstOf(role, [pool[idx] ?? '', ...pool].filter(Boolean)) ?? randomOf(role, role.assets, exclude);
+      const name = a.events.workStatus?.[workPoolIndex(phase)];
+      return (name && first([name])) || first(a.idle);
     }
-    case 'sleep':
     case 'sleepEnter':
-      return firstOf(role, a.sleep[0]?.loop ?? []) ?? firstOf(role, a.sleep[0]?.start ?? []);
+      return first(a.sleep[0]?.start ?? []);
+    case 'sleep':
+      return first(a.sleep[0]?.loop ?? []) ?? first(a.idle);
     case 'sleepExit':
-      return firstOf(role, a.sleep[0]?.end ?? []) ?? firstOf(role, a.sleep[0]?.start ?? []);
+      return first(a.sleep[0]?.end ?? []);
     default:
       return null;
   }

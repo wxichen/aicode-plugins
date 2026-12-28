@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "slot": {"type":"integer","enum":[0,1,2],"description":"0 主宠（默认），1 或 2 同伴"},
     "category": {
       "type": "string",
       "description": "只看某一类：idle 待机、turn 转向、drag 拖拽、click 点击回应、move 移动、random 随机动作",

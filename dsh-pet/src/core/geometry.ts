@@ -6,11 +6,27 @@
  * ——后者会让 200dp 的设置在真机上只有 86dp 的角色，看起来永远长不大。
  */
 
-import { BODY_RATIO, BOTTOM_GAP_DP, CATALOG_CANVAS, type AnimationEntry } from './catalog';
+import { BODY_RATIO, CATALOG_CANVAS, paintRect, type AnimationEntry } from './catalog';
+import type { PetFraming } from './settings';
 
 /** 角色高度占 size 的比例：留出一点上下余量，避免顶到气泡。 */
 
 /** 气泡区预留高度（dp）。实际高度由页面按内容决定，这里只用于初算窗口。 */
+
+export interface WindowBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function centeredPosition(box: WindowBox, width: number, height: number) {
+  // 两边分别取整，奇偶尺寸往返时不会因两次 +0.5 而漂移 1 dp。
+  return {
+    x: box.x + Math.round(box.width / 2) - Math.round(width / 2),
+    y: box.y + Math.round(box.height / 2) - Math.round(height / 2)
+  };
+}
 
 export interface StageGeometry {
   /** 窗口宽度（dp） */
@@ -100,96 +116,54 @@ export function drawParams(entry: AnimationEntry | null): {
   };
 }
 
-/**
- * 按当前设置与素材清单算出「所有动作都能完整放下」的窗口尺寸（dp）。
- *
- * 必须取所有动作的最大需求：画布是统一坐标系，窗口只要小于某个动作的需求，
- * 那个动作就会被裁或被迫偏移，出现「某些动作脚部被裁」「切换时跳位」。
- *
- * 放在 core 是为了让**进程侧创建浮层时就能用正确尺寸**。
- * 早先创建窗口用固定 240×300，再靠页面发 resize 纠正；
- * 一旦 resize 没能及时生效（插件更新后尤其常见），画面就是被裁的。
- */
-export function maxActionSize(
-  items: AnimationEntry[],
-  options: {
-    size: number;
-    areaPercent: number;
-    areaFineTune: boolean;
-    areaInset: { top: number; bottom: number; left: number; right: number };
-    /**
-     * 上下各额外留的空白（dp），用于把状态文字放在角色之外。
-     *
-     * 窗口高度原本紧贴角色包围盒，头顶就是 0%、脚底就是 100%，
-     * 所以文字拖到两头也只能压在角色身上。留出这段空白后，
-     * 0% 在角色头顶上方、100% 在脚底下方。
-     */
-    statusPad?: number;
-  }
-): { width: number; height: number } {
-  const size = Math.max(32, Math.round(options.size));
-  const pct = Math.max(0, Math.min(100, options.areaPercent));
-  const ratio = pct / 100;
-  const inset = options.areaInset;
+export interface ActionFrame {
+  width: number;
+  height: number;
+  size: number;
+  centerX: number;
+  footY: number;
+}
 
-  let maxW = 0;
-  let maxH = 0;
-  let baseW = 0;
-  let baseH = 0;
+/** 待机范围是紧凑取景的下限。所有动作共用一个脚底锚点，分别取脚上、脚下的最大需求。 */
+export function maxActionSize(items: AnimationEntry[], options: PetFraming & { statusPad?: number }): ActionFrame {
+  const { size, areaFineTune, areaInset: inset } = options;
+  const idle = { half: size * 0.31, above: size, below: 0 };
+  const full = { ...idle };
   for (const entry of items) {
-    const charH = entry.char[2] > 8 ? entry.char[2] : 272;
-    const sc = size / charH;
-    const box = entry.box;
-
-    // 角色本体最小窗口：按身高估算的窄框，作为面积 0% 的基准。
-    const bodyW = charH * sc * 0.62;
-    baseW = Math.max(baseW, bodyW);
-    baseH = Math.max(baseH, size);
-
-    // 完整动作范围（角色中心居中、脚底贴底）
-    const dw = box[2] * sc;
-    const shift = (box[0] + box[2] / 2 - entry.char[0]) * sc;
-    maxW = Math.max(maxW, dw + Math.abs(shift) * 2);
-
-    const footOffset = (entry.char[1] - box[1]) * sc;
-    const dh = box[3] * sc;
-    maxH = Math.max(maxH, Math.max(footOffset + BOTTOM_GAP_DP, dh + BOTTOM_GAP_DP));
+    const [cx, foot, body] = entry.char;
+    const [x, y, w, h] = entry.box;
+    const scale = size / (body > 8 ? body : 272);
+    const half = Math.max(cx - x, x + w - cx) * scale;
+    const above = (foot - y) * scale;
+    const below = (y + h - foot) * scale;
+    full.half = Math.max(full.half, half);
+    full.above = Math.max(full.above, above);
+    full.below = Math.max(full.below, below);
+    if (entry.cat === 'idle') {
+      idle.half = Math.max(idle.half, half);
+      idle.above = Math.max(idle.above, above);
+      idle.below = Math.max(idle.below, below);
+    }
   }
+  const ratio = areaFineTune ? 0 : clamp(options.areaPercent, 0, 100) / 100;
+  const edge = (key: keyof typeof idle) => Math.ceil(idle[key] + (full[key] - idle[key]) * ratio) + 1;
+  const left = areaFineTune ? inset.left : 0;
+  const right = areaFineTune ? inset.right : 0;
+  const pad = options.statusPad ?? 0;
+  const above = edge('above') + pad + (areaFineTune ? inset.top : 0);
+  const below = edge('below') + pad + (areaFineTune ? inset.bottom : 0);
+  const width = Math.max(48, edge('half') * 2 + left + right);
+  const height = Math.max(48, above + below);
+  return { width, height, size, centerX: (width + left - right) / 2, footY: (height + above - below) / 2 };
+}
 
-  if (maxW === 0) {
-    const fallback = computeGeometry({ size });
-    maxW = fallback.width;
-    maxH = fallback.height;
-  }
-
-  // 角色本体基准：只按真实尺寸留 4dp 边距。
-  baseW = Math.max(baseW, 40) + 4;
-  baseH = Math.max(baseH, 40) + 4;
-
-  let w: number;
-  let h: number;
-  if (options.areaFineTune) {
-    // 精细调整：窗口 = 角色本体 + 四边留白。
-    //
-    // 关键是**必须装得下本体**：早先按 size*0.62 算宽度，
-    // size=36、留白 10 时得到 48×56——比角色本体还小，
-    // 绘制时只能被迫缩小，表现就是「桌宠变得很小」。
-    // 角色本体的宽高比约 0.62，这里按「宁可略宽也不缩小」给足空间。
-    const bodyW = Math.max(32, size * 0.62);
-    const insetL = Math.max(0, inset.left);
-    const insetR = Math.max(0, inset.right);
-    const insetT = Math.max(0, inset.top);
-    const insetB = Math.max(0, inset.bottom);
-    // 留白是「角色到窗口边缘的距离」，窗口 = 本体 + 两侧留白。
-    // 但本体宽度不足以容纳挥手/道具，横向额外给 40% 余量。
-    w = Math.round(bodyW * 1.4 + insetL + insetR);
-    h = Math.round(size + insetT + insetB);
-  } else {
-    w = Math.round(baseW + (Math.ceil(maxW) + 16 - baseW) * ratio);
-    h = Math.round(baseH + (Math.ceil(maxH) + 16 - baseH) * ratio);
-  }
-  const pad = Math.max(0, Math.round(options.statusPad ?? 0));
-  return { width: Math.max(48, w), height: Math.max(48, h + pad * 2) };
+/** 只有宿主实际窗口小于目标时才等比缩放整个取景，不能随当前动作缩小角色。 */
+export function framedRect(entry: AnimationEntry | null, frame: ActionFrame, width: number, height: number, dpr: number, mirror: boolean) {
+  const scale = Math.min(dpr, width / frame.width, height / frame.height);
+  const gap = (height - frame.height * scale) / 2 + (frame.height - frame.footY) * scale;
+  const rect = paintRect(entry, width, height, frame.size * scale, gap);
+  rect.dx += Math.round((frame.centerX - frame.width / 2) * scale * (mirror ? -1 : 1));
+  return rect;
 }
 
 /**

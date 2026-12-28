@@ -6,10 +6,26 @@
  */
 
 import { hostCall, log } from '@jieapi/plugin-sdk';
-import { clampMood, voiceOutputReady } from '../core/settings';
-import { getSettings, state, persistState } from './store';
-import { closeOverlay, currentOverlayId, hasAnyOverlay, PET_SURFACES, postOverlay, publishState, syncOverlayWindows } from './overlay';
-import { speakAloud, speakLine } from '../speech';
+import { clampMood, muted, visibleSlots, voiceOutputReady } from '../core/settings';
+import { attending, checkpoint, flushWrites, getSettings, isLoaded, recordVisit, state, persistState } from './store';
+import { closeOverlay, currentOverlayId, hasAnyOverlay, PET_SURFACES, publishState, syncOverlayWindows } from './overlay';
+import { cancelSpeech, sayLine } from '../speech';
+import { active, checkClock, minute, resumeFocus, stopFocusTimer, welcome } from './companion';
+
+let timerEpoch = 0;
+let cancelRetry: (() => void) | undefined;
+let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+function restoreLater(): void {
+  clearTimeout(restoreTimer);
+  if (state.hiddenUntil <= Date.now() || !getSettings().pet.enabled) return;
+  restoreTimer = setTimeout(() => {
+    checkpoint();
+    state.hiddenUntil = 0;
+    restartTimers();
+    persistState();
+    if (getSettings().pet.enabled) void syncOverlayWindows(getSettings().roles.slots).catch(() => {});
+  }, Math.min(3600000, state.hiddenUntil - Date.now()));
+}
 
 const MOOD_DRIFT_MS = 10 * 60_000;
 const MOOD_DRIFT_STEP = 2;
@@ -19,6 +35,7 @@ const WINDOW_HEAL_MS = 20_000;
 
 let whisperTimer: ReturnType<typeof setInterval> | null = null;
 let moodTimer: ReturnType<typeof setInterval> | null = null;
+let companionTimer: ReturnType<typeof setInterval> | null = null;
 let sleepTimer: ReturnType<typeof setTimeout> | null = null;
 let windowHealTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -26,6 +43,8 @@ function clearTimers(): void {
   if (whisperTimer) clearInterval(whisperTimer);
   if (moodTimer) clearInterval(moodTimer);
   if (sleepTimer) clearTimeout(sleepTimer);
+  if (companionTimer) clearInterval(companionTimer);
+  companionTimer = null;
   if (windowHealTimer) clearInterval(windowHealTimer);
   whisperTimer = null;
   moodTimer = null;
@@ -38,14 +57,9 @@ function canPoke(): boolean {
 }
 
 export async function whisper(): Promise<void> {
-  if (!canPoke()) return;
-  // 气泡已移除，没配语音时台词无处可去；这里直接跳过，
-  // 否则每次碎碎念都白花一次模型调用。
-  if (!voiceOutputReady(getSettings())) return;
-  const line = await speakLine('idle', state.mood);
-  // 碎碎念改为语音输出（气泡已移除）。
-  void speakAloud(line.text);
-  await publishState(state.mood < 30 ? '东张西望' : null);
+  if (!canPoke() || muted(getSettings(),state.mutedUntil)) return;
+  if (state.naps[0] || (!voiceOutputReady(getSettings()) && !['text','both'].includes(getSettings().plus.output))) return;
+  await sayLine('idle', state.mood);
 }
 
 function startWhisper(): void {
@@ -62,35 +76,28 @@ function startWhisper(): void {
 function startMoodDrift(): void {
   if (moodTimer) clearInterval(moodTimer);
   moodTimer = setInterval(() => {
-    if (state.sleeping) return;
-    const before = state.mood;
-    state.mood = clampMood(before + (state.mood < 50 ? MOOD_DRIFT_STEP : -MOOD_DRIFT_STEP));
-    if (state.mood !== before) {
+    if (!isLoaded() || !hasAnyOverlay()) return;
+    let changed = false;
+    for (const bond of attending()) {
+      if (bond.mood === 50) continue;
+      bond.mood += Math.sign(50 - bond.mood) * Math.min(MOOD_DRIFT_STEP, Math.abs(50 - bond.mood));
+      changed = true;
+    }
+    if (changed) {
       persistState();
-      void postOverlay({ type: 'pet.state', state: statePayloadForOverlay() }).catch(() => {});
+      void publishState().catch(() => {});
     }
   }, MOOD_DRIFT_MS);
-}
-
-function statePayloadForOverlay(): Record<string, unknown> {
-  return {
-    sleeping: state.sleeping,
-    runActive: state.runActive,
-    toolsActive: state.toolsActive,
-    mood: state.mood,
-    lastAnimation: state.lastAnimation,
-    updatedAt: state.updatedAt
-  };
 }
 
 function startAutoSleep(): void {
   if (sleepTimer) clearTimeout(sleepTimer);
   sleepTimer = null;
   const minutes = getSettings().behavior.autoSleepMinutes;
-  if (!minutes || minutes <= 0) return;
+  if (!getSettings().pet.enabled || state.sleeping || state.runActive || minutes <= 0) return;
   sleepTimer = setTimeout(() => {
     sleepTimer = null;
-    if (state.sleeping || state.runActive) return;
+    if (!isLoaded() || !canPoke()) return;
     void setSleeping(true).catch(() => {});
   }, minutes * 60_000);
 }
@@ -109,22 +116,20 @@ function startWindowHeal(): void {
   const settings = getSettings();
   if (!settings.pet.enabled || !settings.pet.autoStart) return;
   // 上一轮补建若还在跑就跳过，不叠发。
-  let healing = false;
+  let healing = false, stable=0, failures=0;
   windowHealTimer = setInterval(() => {
     if (healing) return;
+    if(stable>0 && (failures || (!state.runActive && currentOverlayId()))){stable--;return;}
     const current = getSettings();
     if (!current.pet.enabled || !current.pet.autoStart) return;
-    const missing = current.roles.slots.some((role, index) => {
-      const want = typeof role === 'string' && role.trim() !== '';
-      if (!want) return false;
-      const surface = ['pet', 'pet2', 'pet3'][index];
-      return surface ? currentOverlayId(surface as 'pet' | 'pet2' | 'pet3') === null : false;
-    });
-    if (!missing) return;
+    // 宿主回收 WebView 时可能保留窗口 ID，需通过同步中的 ping 确认存活。
     healing = true;
-    log('检测到缺失的桌宠窗口，自动补建');
     void syncOverlayWindows(current.roles.slots)
-      .catch(() => {})
+      .then(result=>{
+        if(visibleSlots(current).every((id,i)=>!id||result.alive[PET_SURFACES[i]])) {failures=0;stable=state.sleeping?5:2;}
+        else stable=Math.min(10,2**failures++);
+      })
+      .catch(() => {stable=Math.min(10,2**failures++);})
       .finally(() => {
         healing = false;
       });
@@ -133,7 +138,16 @@ function startWindowHeal(): void {
 
 /** 按当前设置重启全部定时器；设置页保存后调用。 */
 export function restartTimers(): void {
-  clearTimers();
+  stopTimers();
+  if (!getSettings().pet.enabled) return;
+  resumeFocus();
+  restoreLater();
+  if (state.hiddenUntil > Date.now()) return;
+  companionTimer = setInterval(() => {
+    if (!isLoaded() || !hasAnyOverlay()) return;
+    recordVisit();checkClock();minute();welcome();
+    if (state.runActive) checkpoint();
+  }, 60000);
   startWhisper();
   startMoodDrift();
   startAutoSleep();
@@ -141,44 +155,52 @@ export function restartTimers(): void {
 }
 
 export function stopTimers(): void {
+  clearTimeout(restoreTimer);
+  stopFocusTimer();
+  timerEpoch++;
+  cancelRetry?.();
+  cancelSpeech();
   clearTimers();
 }
 
 /** 用户操作后重置自动入睡计时。 */
 export function touchActivity(): void {
-  if (!getSettings().behavior.autoSleepMinutes) return;
-  if (sleepTimer) clearTimeout(sleepTimer);
+  active();
   startAutoSleep();
 }
 
 export async function setSleeping(next: boolean): Promise<{ ok: boolean; sleeping: boolean }> {
-  if (next === state.sleeping) return { ok: true, sleeping: state.sleeping };
+  if (next === state.sleeping && !state.naps.some(Boolean)) return { ok: true, sleeping: state.sleeping };
+  checkpoint();
   state.sleeping = next;
+  state.naps.fill(false);
+  if (!next && hasAnyOverlay()) recordVisit();
+  cancelSpeech();
   persistState();
+  startAutoSleep();
+  if (next) state.lastWorkStatus = '';
   if (hasAnyOverlay()) {
-    const line = await speakLine(next ? 'sleep' : 'wake', state.mood);
-    void speakAloud(line.text);
     await publishState(next ? '原地小憩沉眠' : '打瞌睡被惊醒');
+    if (!next && !state.sleeping && (voiceOutputReady(getSettings())||['text','both'].includes(getSettings().plus.output))) void sayLine('wake', state.mood);
   }
-  if (!next) restartTimers();
   return { ok: true, sleeping: state.sleeping };
 }
 
 /** 工作会让心情略微下降，成功/失败再各自加减。 */
 export function costWorkMood(amount = MOOD_WORK_COST): void {
-  state.mood = clampMood(state.mood - amount);
+  for (const b of attending(true)) b.mood = clampMood(b.mood - amount);
 }
 
-export function applyMood(delta: number): number {
-  state.mood = clampMood(state.mood + delta);
+export function applyMood(delta: number): void {
+  for (const b of attending(true)) b.mood = clampMood(b.mood + delta);
   persistState();
-  return state.mood;
 }
 
-/** 插件停用/关闭时的统一收尾。 */
 export async function shutdown(): Promise<void> {
   stopTimers();
-  await closeOverlay();
+  // 停用生效后宿主会回收浮窗，清理钩子只需等未完成的写入，不等窗口销毁回执。
+  void closeOverlay();
+  await flushWrites();
 }
 
 /**
@@ -196,17 +218,22 @@ export async function startAutomatically(): Promise<{ ok: boolean; overlayId?: s
   }
   if (!settings.pet.autoStart) return { ok: true };
 
+  const epoch = timerEpoch;
   // App 冷启动时浮层服务与权限往往还没就绪，第一次 create 会失败。
   // 按递增间隔退避到约 10 秒，覆盖「刚装好第一次打开 App」这种最慢的情况。
   const delays = [400, 900, 1800, 3000, 4000];
   let lastError: { code?: string; message?: string } | null = null;
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    if (epoch !== timerEpoch || !getSettings().pet.enabled) return { ok: true };
     const windows = await syncOverlayWindows(settings.roles.slots);
+    if (epoch !== timerEpoch) return { ok: true };
     // 判定成功要求「所有应该存在的窗口都存活」：只检查主窗口时，
     // 同伴（如 GPT）偶发创建失败会被当成成功返回，之后没人重试，
     // 它就一直缺失，要重启 App 才出来。
+    if (state.hiddenUntil > Date.now()) return { ok:true };
+    const slots = visibleSlots(settings);
     const allAlive = PET_SURFACES.every((surface, index) => {
-      const role = typeof settings.roles.slots[index] === 'string' ? settings.roles.slots[index].trim() : '';
+      const role = slots[index]?.trim() ?? '';
       return role === '' || windows.alive[surface] === true;
     });
     if (allAlive) {
@@ -215,7 +242,15 @@ export async function startAutomatically(): Promise<{ ok: boolean; overlayId?: s
     }
     if (attempt < delays.length) {
       if (windows.opened === 0 && windows.alive.pet !== true) lastError = { code: 'OVERLAY_FAILED' };
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(finish, delays[attempt]);
+        function finish() {
+          clearTimeout(timer);
+          cancelRetry = undefined;
+          resolve();
+        }
+        cancelRetry = finish;
+      });
     }
   }
   return { ok: false, code: lastError?.code ?? 'OVERLAY_FAILED' };

@@ -77,6 +77,37 @@ test('取消后再次启动会复位取消标志', () => {
   assert.strictEqual(started.ok, true, '应能重新启动');
 });
 
+test('图鉴预览仅下载待机，安装整套角色时复用已有片段', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const requests = t.mock.method(require('node:https'), 'get', (_url, _opts, callback) => {
+    const req = new EventEmitter();
+    queueMicrotask(() => {
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+      callback(res);
+      const name = decodeURIComponent(new URL(_url).pathname.split('/').pop()).slice(0, -5);
+      const bytes = Buffer.alloc(role.bytes[name]);
+      bytes.writeUInt32BE(0x1a45dfa3);
+      bytes.write('webm V_VP9', 4);
+      res.emit('data', bytes);
+      res.emit('end');
+      req.emit('close');
+    });
+    return req;
+  });
+  const mod = loadAssetPack();
+  mod.setAssetStateForTest([]);
+  const role = mod.roleCatalog().find(r => r.id === 'chatgpt');
+  const preview = await mod.downloadRole(role.id, true);
+  assert.equal(preview.okCount, 1);
+  assert.equal(requests.mock.callCount(), 1);
+  assert.ok(mod.isInstalled(`${role.id}--${role.animations.idle[0]}`));
+  assert.equal(mod.roleInstalled(role), false);
+  const full = await mod.downloadRole(role.id);
+  assert.equal(full.okCount, role.assets.length - 1);
+  assert.equal(requests.mock.callCount(), role.assets.length);
+  assert.equal(mod.roleInstalled(role), true);
+});
+
 test('角色下载可入队，取消会清空队列', async () => {
   const mod = loadAssetPack();
   mod.cancelDownload();

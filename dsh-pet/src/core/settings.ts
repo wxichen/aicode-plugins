@@ -10,6 +10,8 @@
  */
 
 
+import { options, type Options } from './options';
+
 export type VoiceMode = 'auto' | 'canned';
 export type TtsProvider = 'none' | 'openai' | 'gemini' | 'custom' | 'mcp';
 
@@ -42,24 +44,78 @@ export interface VoiceSettings {
   tts: TtsSettings;
 }
 
+export interface PetFraming {
+  size: number;
+  areaPercent: number;
+  areaFineTune: boolean;
+  areaInset: { top: number; bottom: number; left: number; right: number };
+}
+
+import { studio, type Studio } from './studio';
+
+export const PERFORMANCE = {
+  saver: { label: '极致省电', active: 12, idle: 3, cache: 2 },
+  hd: { label: '高清', active: 30, idle: 15, cache: 10 },
+  eco: { label: '省电', active: 15, idle: 5, cache: 4 },
+  balanced: { label: '均衡', active: 25, idle: 10, cache: 8 },
+  smooth: { label: '流畅', active: 30, idle: 15, cache: 12 }
+} as const;
+
+export const SCENES = { daily: '日常陪伴', focus: '编程专注', quiet: '安静陪伴', night: '夜间模式', minimal: '极简模式' };
+export const GESTURES = { menu: '快捷菜单', tap: '点击回应', sleep: '睡眠 / 唤醒', mute: '静音 15 分钟', mini:'迷你模式', feed:'喂点心', cheer:'求鼓励', focus:'专注计时', none: '不操作' };
+export function quietNow(s: PetSettings, now = Date.now()) {
+  const q = s.quietHours;
+  const minute = Math.floor(now / 60000 - q.offset) % 1440;
+  const start = Number(q.start.slice(0,2))*60 + Number(q.start.slice(3));
+  const end = Number(q.end.slice(0,2))*60 + Number(q.end.slice(3));
+  return s.scene === 'night' || (q.enabled && (start < end ? minute >= start && minute < end : minute >= start || minute < end));
+}
+export function muted(s: PetSettings, until: number, now = Date.now()) {
+  return s.scene === 'quiet' || s.scene === 'focus' || until > now || quietNow(s, now);
+}
+export function forSlot(s: PetSettings, slot: number): PetSettings {
+  const local = s.slots[slot];
+  return {...s, workStatusEnabled:s.workStatusEnabled && local.follow,
+    pet:{...s.pet, size:s.plus.profiles[s.roles.slots[slot]]?.size || local.size || s.pet.size,clickSound:local.sound==='inherit'?s.pet.clickSound:local.sound==='on'}};
+}
+export function customRandom<T extends {name:string; cat:string}>(items: T[], s: PetSettings, allowed: (item:T) => boolean, last: string | null, roll = Math.random()) {
+  const selected = new Set(s.randomPool);
+  const custom = items.filter(i => selected.has(i.name) && allowed(i));
+  const pool = custom.length ? custom : items.filter(i => i.cat === 'random' && allowed(i));
+  const weight = (item:T) => s.animationWeights[item.name] ?? (s.favorites.includes(item.name) ? s.favoriteWeight : 1);
+  if (!custom.length && !pool.some(i => weight(i) !== 1)) return null;
+  const candidates = pool.length > 1 ? pool.filter(i => i.name !== last) : pool;
+  let ticket = roll * candidates.reduce((sum,i) => sum + weight(i), 0);
+  return candidates.find(i => (ticket -= weight(i)) < 0) ?? null;
+}
+export function visibleSlots(s: PetSettings) {
+  return s.scene === 'minimal' ? [s.roles.slots[0], '', ''] : s.roles.slots;
+}
+function choice<T extends object>(choices: T, value: unknown, fallback: keyof T): keyof T {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(choices, value) ? value as keyof T : fallback;
+}
+function timeOfDay(value: unknown, fallback: string) {
+  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fallback;
+}
+
 export interface PetSettings {
-  pet: {
+  plus: Options;
+  studio: Studio;
+  scene: keyof typeof SCENES;
+  quietHours: { enabled: boolean; start: string; end: string; offset: number };
+  gestures: { single: keyof typeof GESTURES; double: keyof typeof GESTURES; triple:keyof typeof GESTURES; swipe:keyof typeof GESTURES; long: keyof typeof GESTURES };
+  workDetails: boolean;
+  performance: keyof typeof PERFORMANCE;
+  favoriteRoles: string[];
+  favorites: string[];
+  randomPool: string[];
+  favoriteWeight: number;
+  animationWeights: Record<string, number>;
+  together: boolean;
+  slots: Array<{size:number; sound:'inherit'|'on'|'off'; follow:boolean; frequency:number}>;
+  pet: PetFraming & {
     enabled: boolean;
     autoStart: boolean;
-    /** 角色大小（dp），即角色本体高度。 */
-    size: number;
-    /**
-     * 悬浮窗显示面积：按动作包围盒的百分比。
-     * 100 = 完整显示所有动作；越小窗口越紧凑，超出部分被裁。
-     */
-    areaPercent: number;
-    /** 是否启用四方向精细调整（关闭时只用 areaPercent）。 */
-    areaFineTune: boolean;
-    /**
-     * 精细调整：相对「角色本体」四边各留出多少 dp。
-     * 负数表示窗口收到角色本体之内（会裁掉本体边缘）。
-     */
-    areaInset: { top: number; bottom: number; left: number; right: number };
     /** 是否绘制悬浮窗面积虚线（调试辅助）。 */
     showAreaOutline: boolean;
     alwaysOnTop: boolean;
@@ -212,10 +268,17 @@ function readWorkPosition(value: unknown, fallback: number): number {
 }
 
 export const DEFAULT_SETTINGS: PetSettings = {
+  plus: options(),
+  studio: studio(),
+  performance: 'balanced',
+  favoriteRoles: [], favorites: [], randomPool: [], animationWeights: {}, favoriteWeight: 2, together: true,
+  slots: Array.from({length:3},()=>({size:0,sound:'inherit',follow:true,frequency:1})),
+  scene: 'daily', quietHours: { enabled: false, start: '23:00', end: '08:00', offset: 0 },
+  gestures: { single: 'tap', double: 'menu', triple:'none', swipe:'none', long: 'none' }, workDetails: true,
   pet: {
     enabled: true,
     autoStart: true,
-    size: 200,
+    size: 64,
     areaPercent: 100,
     areaFineTune: false,
     areaInset: { top: 8, bottom: 8, left: 8, right: 8 },
@@ -344,7 +407,7 @@ function readTtsProvider(value: unknown, fallback: TtsProvider): TtsProvider {
     : fallback;
 }
 
-function normalizeTts(raw: unknown): TtsSettings {
+export function normalizeTts(raw: unknown): TtsSettings {
   const input = isRecord(raw) ? raw : {};
   return {
     provider: readTtsProvider(input.provider, DEFAULT_SETTINGS.voice.tts.provider),
@@ -360,15 +423,15 @@ function normalizeTts(raw: unknown): TtsSettings {
 }
 
 /**
- * 旧版把 size 当作画布宽度（默认 200、范围 140–320）；新版当作角色高度（96–520）。
+ * 旧版把 size 当作画布宽度；新版当作角色高度。
  * 两套数值区间重叠，无法只凭数值判断来源，因此改由旧配置里的标志字段识别：
  * 旧版从未写过 `pet.snap`（新版才引入），有它说明已经是新格式；
  * 否则按旧语义折算。折算系数取 0.78（角色约占 640×360 画面的 78% 高）。
  */
 function migrateSize(rawSize: unknown, alreadyNewFormat: boolean): number {
-  const value = readNumber(rawSize, DEFAULT_SETTINGS.pet.size);
-  const mapped = alreadyNewFormat ? value : value * 0.78;
-  return Math.round(clamp(mapped, SIZE_MIN, SIZE_MAX));
+  const value = readNumber(rawSize, NaN);
+  if (!Number.isFinite(value)) return DEFAULT_SETTINGS.pet.size;
+  return Math.round(clamp(alreadyNewFormat ? value : value * 0.78, SIZE_MIN, alreadyNewFormat ? SIZE_MAX : 100));
 }
 
 function readStringArray(value: unknown): string[] {
@@ -383,6 +446,8 @@ function readStringArray(value: unknown): string[] {
 export function normalizeSettings(raw: unknown): PetSettings {
   const input = isRecord(raw) ? raw : {};
   const petRaw = isRecord(input.pet) ? input.pet : {};
+  const quiet = isRecord(input.quietHours) ? input.quietHours : {};
+  const gestures = isRecord(input.gestures) ? input.gestures : {};
   const voiceRaw = isRecord(input.voice) ? input.voice : {};
   const behaviorRaw = isRecord(input.behavior) ? input.behavior : {};
   const wsRaw = isRecord(input.workStatus) ? input.workStatus : {};
@@ -408,6 +473,26 @@ export function normalizeSettings(raw: unknown): PetSettings {
   );
 
   return {
+    favoriteRoles: readStringArray(input.favoriteRoles),
+    favorites: readStringArray(input.favorites), randomPool: readStringArray(input.randomPool),
+    favoriteWeight: clamp(Math.round(readNumber(input.favoriteWeight,2)),1,5),
+    animationWeights: Object.fromEntries(Object.entries(isRecord(input.animationWeights) ? input.animationWeights : {})
+      .filter(([, weight]) => typeof weight === 'number' && Number.isFinite(weight))
+      .map(([name, weight]) => [name, clamp(Math.round(Number(weight)), 1, 5)])),
+    together: readBoolean(input.together,true),
+    slots: [0,1,2].map(i => {
+      const raw = Array.isArray(input.slots) && isRecord(input.slots[i]) ? input.slots[i] : {};
+      const size = Math.round(readNumber(raw.size,0));
+      return {size:size ? clamp(size,SIZE_MIN,SIZE_MAX) : 0, sound:raw.sound==='on'||raw.sound==='off'?raw.sound:'inherit',
+        follow:readBoolean(raw.follow,true),frequency:clamp(readNumber(raw.frequency,1),0,3)};
+    }),
+    plus: options(input.plus),
+    studio: studio(input.studio),
+    scene: choice(SCENES,input.scene,'daily'),
+    workDetails: readBoolean(input.workDetails,true),
+    quietHours: { enabled: quiet.enabled === true, start: timeOfDay(quiet.start,'23:00'), end: timeOfDay(quiet.end,'08:00'), offset: clamp(readNumber(quiet.offset,0), -840,840) },
+    gestures: { single: choice(GESTURES,gestures.single,'tap'), double: choice(GESTURES,gestures.double,'menu'), triple:choice(GESTURES,gestures.triple,'none'), swipe:choice(GESTURES,gestures.swipe,'none'), long: choice(GESTURES,gestures.long,'none') },
+    performance: choice(PERFORMANCE,input.performance,'balanced'),
     pet: {
       enabled: readBoolean(petRaw.enabled, DEFAULT_SETTINGS.pet.enabled),
       autoStart: readBoolean(petRaw.autoStart, DEFAULT_SETTINGS.pet.autoStart),

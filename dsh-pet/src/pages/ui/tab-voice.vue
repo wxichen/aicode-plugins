@@ -120,27 +120,17 @@
             type="password"
             :placeholder="ttsHasKey ? '已保存，留空则不修改' : '填入后保存'"
           />
-          <p class="sp-hint">{{ ttsHasKey ? '已保存密钥，不会在界面上回显。' : '未保存密钥。' }}</p>
+          <p class="sp-hint">{{ ttsHasKey ? '当前服务已保存密钥。' : '请核对服务和地址后填写密钥。旧版通用密钥需要重新保存。' }}</p>
         </div>
       </template>
 
       <div class="sp-actions">
-        <button class="sp-btn primary" :disabled="saving" @click="emitSaveTts">保存语音设置</button>
+        <button class="sp-btn primary" :disabled="saving || busy" @click="emitSaveTts">保存语音设置</button>
         <button class="sp-btn" :disabled="busy" @click="emitPreviewTts">试听</button>
       </div>
       <p v-if="ttsHint" class="sp-hint">{{ ttsHint }}</p>
     </div>
 
-    <div class="sp-block">
-      <h2>快捷操作</h2>
-      <div class="sp-actions">
-        <button class="sp-btn" :disabled="busy" @click="emitInteract('headpat')">摸摸头</button>
-        <button class="sp-btn" :disabled="busy" @click="emitInteract('feed')">喂点心</button>
-        <button class="sp-btn" :disabled="busy" @click="emitToggleSleep">{{ sleeping ? '叫醒桌宠' : '哄它睡觉' }}</button>
-        <button v-if="enabled" class="sp-btn ghost" :disabled="busy" @click="emitHide">隐藏桌宠</button>
-        <button v-else class="sp-btn primary" :disabled="busy" @click="emitShow">显示桌宠</button>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -187,7 +177,6 @@ const props = defineProps<{
   ttsHint: string;
   saving: boolean;
   busy: boolean;
-  sleeping: boolean;
 }>();
 
 /** 语音能否出声；不能时台词与碎碎念都要给提示。 */
@@ -201,10 +190,6 @@ const emit = defineEmits<{
   (event: 'saveTts'): void;
   (event: 'previewTts'): void;
   (event: 'sayHello'): void;
-  (event: 'interact', kind: 'headpat' | 'feed'): void;
-  (event: 'toggleSleep'): void;
-  (event: 'hide'): void;
-  (event: 'show'): void;
   (event: 'update:ttsKeyInput', value: string): void;
 }>();
 
@@ -231,7 +216,7 @@ const ttsKeyInputValue = computed({
 const voiceProviderId = computed(() => props.settings.voice.providerId);
 const voiceModel = computed(() => props.settings.voice.model);
 
-const enabled = computed(() => props.settings.pet.enabled !== false);
+
 
 function emitSave(): void {
   emit('save');
@@ -253,22 +238,6 @@ function emitSayHello(): void {
   emit('sayHello');
 }
 
-function emitInteract(kind: 'headpat' | 'feed'): void {
-  emit('interact', kind);
-}
-
-function emitToggleSleep(): void {
-  emit('toggleSleep');
-}
-
-function emitHide(): void {
-  emit('hide');
-}
-
-function emitShow(): void {
-  emit('show');
-}
-
 function onProviderPick(event: Event): void {
   emit('pickProvider', (event.target as HTMLSelectElement).value);
 }
@@ -279,10 +248,10 @@ function onModelPick(event: Event): void {
 
 /** 选择语音来源（不启用 / 直连 / 自定义服务 / MCP）。 */
 function pickTtsKind(value: TtsProvider): void {
+  if (props.ttsDraft.provider === value) return;
   props.ttsDraft.provider = value;
-  // 切到自定义时给个可见的默认协议，否则用户不知道填哪种地址。
-  if (value === 'custom' && !props.ttsDraft.baseUrl.trim()) {
-    props.ttsDraft.baseUrl = 'https://api.openai.com/v1';
-  }
+  props.ttsDraft.baseUrl = '';
+  props.ttsDraft.model = '';
+  props.ttsDraft.voice = '';
 }
 </script>

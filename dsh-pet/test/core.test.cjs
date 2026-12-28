@@ -298,13 +298,22 @@ test('regression: random/turn/move 不循环（播完回 idle 才会换下一个
   assert.strictEqual(core.isLooping('drag'), true);
 });
 
-// 精细模式负留白（收进本体）不能反过来放大可用区，否则角色被下推出画布、脚被裁。
-test('regression: 精细定位把负留白按 0 处理（不放大可用区）', () => {
-  const fs = require('node:fs');
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
-  assert.ok(/const insetTop = Math\.max\(0, inset\.top\) \* dpr/.test(src), '纵向精细定位应先夹 0');
-  assert.ok(/const insetBottom = Math\.max\(0, inset\.bottom\) \* dpr/.test(src), '底部负留白应夹 0');
-  assert.ok(!/availH = Math\.max\(1, ch - inset\.top \* dpr - inset\.bottom \* dpr\)/.test(src), 'availH 不应再用原始负值放大');
+test('framing: 精细取景按指定边裁剪，镜像时左右留白不互换', () => {
+  const idle = { cat: 'idle', char: [320, 300, 200], box: [230, 100, 180, 200] };
+  const options = { size: 96, areaFineTune: true, areaPercent: 100, areaInset: { top: 0, bottom: 0, left: 0, right: 0 } };
+  const base = core.maxActionSize([idle], options);
+  const tuned = { ...options, areaInset: { top: -6, bottom: -12, left: 16, right: -4 } };
+  const frame = core.maxActionSize([idle], tuned);
+  assert.deepEqual(frame, core.maxActionSize([idle], { ...tuned, areaPercent: 0 }));
+  assert.equal(frame.height, base.height - 18);
+  assert.equal(frame.width, base.width + 12);
+  for (const mirror of [false, true]) {
+    const r = core.framedRect(idle, frame, frame.width * 2, frame.height * 2, 2, mirror);
+    const cx = (r.dx + r.dw / 2) / 2;
+    assert.ok(Math.abs((mirror ? frame.width - cx : cx) - base.centerX - 16) <= 0.5);
+    assert.equal(r.dh, 192);
+    assert.equal((r.dy + r.dh) / 2, base.footY - 6);
+  }
 });
 
 // ---------------------------------------------------------------- 设置迁移
@@ -513,7 +522,7 @@ test('regression: 绘制循环不得依赖 requestAnimationFrame', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
   const loop = src.slice(src.indexOf('function startFrameLoop'));
   const body = loop.slice(0, loop.indexOf('\n}') + 2);
-  assert.ok(body.includes('setInterval'), '绘制循环应使用 setInterval');
+  assert.ok(body.includes('setTimeout') && body.includes('due - now'), '绘制应按下一帧期限补偿定时器误差');
   assert.ok(!body.includes('requestAnimationFrame'), '绘制循环不应使用 requestAnimationFrame');
 });
 
@@ -793,17 +802,17 @@ test('settings: 精细调整默认关闭，四边内缩有范围限制且缺省�
 
 // ------------------------------------------------- 回归：更新后窗口被裁剪
 
-test('regression: 同步几何时不得用宿主实际尺寸覆盖目标尺寸', () => {
-  const fs = require('node:fs');
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
-  const fn = src.slice(src.indexOf('async function syncOverlayGeometry'));
-  const body = fn.slice(0, fn.indexOf('\n}\n'));
-  // 插件更新后宿主返回的是旧窗口尺寸；若覆盖 windowWidth/Height，
-  // layout() 会认为「尺寸已经对了」而不再纠正，画面一直是裁的。
-  assert.ok(
-    !/windowWidth\.value\s*=/.test(body) && !/windowHeight\.value\s*=/.test(body),
-    'syncOverlayGeometry 不应覆盖窗口尺寸'
-  );
+test('framing: 宿主复用偏小的旧窗口时等比适配，更新后恢复目标取景', () => {
+  const items = core.normalizeCatalog(require('../assets/catalog.json'));
+  const frame = core.maxActionSize(items, { ...core.DEFAULT_SETTINGS.pet, size: 96 });
+  const entry = items.find((item) => item.cat === 'idle');
+  for (const [w, h] of [[48, 56], [frame.width, frame.height], [480, 600]]) {
+    const r = core.framedRect(entry, frame, w * 2, h * 2, 2, false);
+    const ratio = Math.min(1, w / frame.width, h / frame.height);
+    assert.ok(Math.abs(r.dh / r.sh * entry.char[2] - 192 * ratio) < 1e-6);
+    assert.ok(r.dx >= 0 && r.dy >= 0 && r.dx + r.dw <= w * 2 && r.dy + r.dh <= h * 2);
+    assert.equal(frame.size, 96);
+  }
 });
 
 test('regression: 调整窗口后必须核对实际生效的尺寸', () => {
@@ -818,24 +827,38 @@ test('regression: 调整窗口后必须核对实际生效的尺寸', () => {
   assert.ok(/applied\.width === targetW/.test(body), '应比对实际与目标');
 });
 
-test('regression: 角色尺寸必须收缩到画布内，窗口偏小时不被裁', () => {
-  const fs = require('node:fs');
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
-  // 插件更新后宿主可能沿用旧窗口（比所有动作的最大需求还小），
-  // 此时按 size 原样绘制必然越界被裁。
-  assert.ok(src.includes('fitBodyToCanvas'), '应有按画布收缩角色尺寸的实现');
-  const fn = src.slice(src.indexOf('function fitBodyToCanvas'));
-  const body = fn.slice(0, fn.indexOf('\n}\n'));
-  assert.ok(body.includes('paintRect'), '应用 paintRect 试算真实绘制范围');
-  assert.ok(body.includes('fits(want)'), '应先判断期望尺寸是否放得下');
+test('framing: 默认与扩展角色切换取景不变高，紧凑容纳待机、完整容纳全部动作', () => {
+  const roles = core.normalizeRolePack(require('../assets/roles.json')).roles;
+  const sets = [core.normalizeCatalog(require('../assets/catalog.json')), ...roles.map(core.roleAnimationEntries)];
+  for (const items of sets) for (const size of [20, 64, 96, 100]) {
+    let previous = { width: 0, height: 0 };
+    for (const areaPercent of [0, 50, 100]) {
+      const opts = { ...core.DEFAULT_SETTINGS.pet, areaPercent, size };
+      const frame = core.maxActionSize(items, opts);
+      const pad = core.workStatusPad(12);
+      const primary = core.maxActionSize(items, { ...opts, statusPad: pad });
+      assert.equal(primary.width, frame.width);
+      assert.ok(primary.height >= frame.height && primary.height <= frame.height + pad * 2);
+      assert.ok(frame.width >= Math.max(48, previous.width) && frame.height >= Math.max(48, previous.height));
+      previous = frame;
+      for (const entry of items) {
+        const r = core.framedRect(entry, frame, frame.width * 2, frame.height * 2, 2, false);
+        assert.ok(Math.abs(r.dh / r.sh * entry.char[2] - size * 2) < 1e-6, entry.name);
+        assert.ok(Math.abs(r.dy + (entry.char[1] - r.sy) * r.dh / r.sh - frame.footY * 2) <= 0.501, entry.name);
+        if (areaPercent === 100 || entry.cat === 'idle') {
+          assert.ok(r.dx >= 0 && r.dy >= 0 && r.dx + r.dw <= frame.width * 2 && r.dy + r.dh <= frame.height * 2, entry.name);
+        }
+      }
+    }
+  }
 });
 
 test('regression: 启动时要主动拉设置，不依赖 overlay 推送', () => {
   const fs = require('node:fs');
   const src = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'pet.vue'), 'utf8');
-  // 更新后 overlayId 可能失配，pet.ready 会被丢弃，推送永远到不了；
-  // 走 ui.settings.get 这条 RPC 才能拿到设置并校正窗口。
-  assert.ok(src.includes('ui.settings.get'), '应主动拉设置');
+  const pull = src.slice(src.indexOf('async function pullSettings'), src.indexOf('onMounted(() =>'));
+  assert.match(pull, /attempt \? 'pet.hello' : 'pet.ready'/, '首次报到和超时重试不应同时请求快照');
+  assert.match(pull, /initReceived/, '完整快照到达后才停止重试');
   const boot = src.slice(src.indexOf('async function boot'));
   const body = boot.slice(0, boot.indexOf('\n}\n'));
   assert.ok(body.includes('pullSettings()'), 'boot 里应调用 pullSettings');
@@ -878,9 +901,8 @@ test('regression: 配置读取失败时不得标记为已加载', () => {
   const body = fn.slice(0, fn.indexOf('\n}\n'));
   // 插件更新后进程可能早于文件系统就绪；一次读失败就置 loaded，
   // 会让整个生命周期都用默认值（size=200），表现为尺寸不对。
-  assert.ok(body.includes('if (!result.ok)'), '应检查读取结果');
-  assert.ok(/if \(!result\.ok\) \{\s*\/\/[^\n]*\n\s*return;/.test(body) || body.includes('// 不置 loaded'),
-    '读取失败时应提前返回、不置 loaded');
+  const guard = body.indexOf('if (!await ensureSettings()) return;');
+  assert.ok(guard >= 0 && guard < body.indexOf('loaded = true'), '应先确认设置读取成功，再完成初始化');
 });
 
 test('regression: 页面拉设置要重试，不能只拉一次', () => {
@@ -1078,12 +1100,10 @@ test('regression: 按住/拖动不改动作、不触发动作', () => {
   const m = src.match(/if \(next === 'drag'\)[\s\S]{0,260}/);
   assert.ok(m, '缺少 drag 进入处理');
   assert.ok(!/playPhase\('/.test(m[0]), '进入 drag 不应切换任何动画');
-  // 按下入口（window 级 pointerdown 与 canvas 的 pointerdown）不得 dispatch 状态机事件。
-  for (const fn of ['onImmediatePointerDown', 'onPointerDownEvent']) {
-    const body = src.match(new RegExp(`function ${fn}[\\s\\S]*?\\n\\}`));
-    assert.ok(body, `缺少 ${fn}`);
-    assert.ok(!/dispatch\(/.test(body[0]), `${fn} 不应 dispatch（按住不触发动作）`);
-  }
+  assert.match(src, /window\.addEventListener\('pointerdown', onImmediatePointerDown/);
+  assert.doesNotMatch(src, /@pointerdown|canvas\.addEventListener\('pointerdown'/, '不能重复触发按下处理');
+  const down = src.match(/function onImmediatePointerDown[\s\S]*?\n\}/);
+  assert.ok(down && !/dispatch\(|playClickSound\(|gesture\(/.test(down[0]), '按住不应触发动作或声音');
   // 宿主发来的 dragStart / longPress 不得 dispatch 状态机事件。
   const dragStart = src.match(/case 'dragStart':[\s\S]*?break;/);
   assert.ok(dragStart && !/dispatch\(/.test(dragStart[0]), 'dragStart 不应改动作');
@@ -1169,6 +1189,82 @@ test('roles: 按映射选素材（idle/turn/drag/click/work/sleep）', () => {
   assert.ok(worked && worked.startsWith('gemini--'), 'thinking 应有素材');
 });
 
+test('点播结束按最新快照恢复，不重放过期任务', () => {
+  const from = { ...core.INITIAL, phase: 'click' };
+  for (const [active, tools, sleeping, phase] of [[true, 2, false, 'working'], [true, 0, false, 'thinking'], [false, 0, false, 'idle'], [true, 1, true, 'sleep']]) {
+    assert.equal(core.transition(from, { type: 'resume', active, tools, sleeping }, 10).phase, phase);
+  }
+});
+
+test('roles: 各角色工作映射、睡眠分段、禁用过滤与权重', () => {
+  const { roles } = core.normalizeRolePack(require('../assets/roles.json'));
+  for (const role of roles) {
+    const key = (name) => `${role.id}--${name}`;
+    ['thinking', 'working', 'result', 'waiting', 'success', 'error'].forEach((phase, index) => {
+      assert.equal(core.pickRoleAnimation(role, phase), key(role.animations.events.workStatus[index]));
+    });
+    for (const [phase, stage] of [['sleepEnter', 'start'], ['sleep', 'loop'], ['sleepExit', 'end']]) {
+      assert.equal(core.pickRoleAnimation(role, phase), key(role.animations.sleep[0][stage][0]));
+    }
+    const [a, b] = role.animations.clicks;
+    role.animations.categories = [{ weight: 0, actions: [a] }, { weight: 1, actions: [b] }];
+    assert.equal(core.pickRoleAnimation(role, 'random'), key(b));
+    assert.equal(core.pickRoleAnimation(role, 'random', null, () => false), null);
+    assert.equal(core.pickRoleAnimation(role, 'click', null, (name) => name === key(a)), key(a));
+  }
+});
+
+test('场景：跨夜免打扰按手机时区判断，结束边界恢复', () => {
+  const s = core.normalizeSettings({quietHours:{enabled:true, start:'23:00',end:'08:00',offset:-480}});
+  const time = (h,m=0) => Date.UTC(2026,5,1,h,m);
+  assert.equal(core.quietNow(s,time(14,59)),false);
+  assert.equal(core.quietNow(s,time(15)),true);
+  assert.equal(core.quietNow(s,time(23,59)),true);
+  assert.equal(core.quietNow(s,time(0)),false);
+  assert.equal(core.muted(s,time(2),time(1)),true);
+  assert.equal(core.muted(s,time(2),time(2)),false);
+  for (const scene of ['focus','night','quiet']) assert.ok(core.muted({...s,scene},0,time(3)));
+});
+
+test('极简场景与槽位覆盖不改变全局设置', () => {
+  const s = core.normalizeSettings({scene:'minimal', roles:{slots:['default','gemini','']},pet:{snap:true,size:85},slots:[{},{size:42,follow:false,sound:'off',frequency:0}]});
+  assert.deepEqual(core.visibleSlots(s),['default','','']);
+  assert.equal(core.forSlot(s,1).pet.size,42);
+  assert.equal(core.forSlot(s,1).pet.clickSound,false);
+  assert.equal(core.forSlot(s,1).workStatusEnabled,false);
+  assert.equal(core.forSlot(s,0).pet.size,85);
+  assert.equal(s.slots[1].frequency,0);
+  s.scene = 'daily';
+  assert.equal(core.visibleSlots(s)[1],'gemini');
+});
+
+test('随机池：按角色过滤、权重边界、禁用和避免重复', () => {
+  const s = core.normalizeSettings({randomPool:['a','b','x--c'],animationWeights:{b:4}});
+  const items = ['a','b','c'].map(name => ({name,cat:'random'}));
+  const pick = (ticket,last=null) => core.customRandom(items,s,()=>true,last,ticket).name;
+  assert.equal(pick(.19),'a');
+  assert.equal(pick(.21),'b');
+  assert.equal(pick(.8,'b'),'a');
+  assert.equal(core.customRandom(items,s,i=>i.name!=='b',null,.9).name,'a');
+  assert.equal(core.customRandom([{name:'y--a',cat:'random'}],s,()=>true,null),null);
+});
+
+test('陪伴：自然日去重、离线不扣分、等级台词和徽章可恢复', () => {
+  const b = core.restoreBond({mood:74});
+  const start = Date.UTC(2026,5,1,15,59);
+  for (const dt of [0, 5000, 60000, 864000000]) core.visit(b,start+dt,-480);
+  assert.equal(b.days,3);
+  assert.equal(b.mood,74);
+  const first = core.bondLine(b,'feed','小蓝');
+  for(let i=0;i<10;i++) core.care(b,8);
+  assert.equal(b.mood,100);
+  assert.equal(b.interactions,10);
+  assert.equal(core.milestones(b).level,2);
+  assert.notEqual(core.bondLine(b,'feed','小蓝'),first);
+  assert.ok(core.milestones(b).badges.includes('初次互动'));
+  assert.deepEqual(core.restoreBond(JSON.parse(JSON.stringify(b))),b);
+});
+
 test('settings: 角色槽位归一化与旧配置兼容', () => {
   const def = core.normalizeSettings({});
   assert.deepStrictEqual(def.roles.slots, ['default', '', ''], '默认只有主槽位');
@@ -1218,7 +1314,7 @@ test('regression: 同伴窗口不显示工作状态文字', () => {
   assert.ok(m, '缺 showWorkStatus');
   assert.ok(/isPrimaryWindow\.value/.test(m[0]), 'showWorkStatus 必须按主窗口过滤');
   const apply = src.match(/function applyWorkStatus\([\s\S]*?\n\}/);
-  assert.ok(apply && /if \(!isPrimaryWindow\.value\)/.test(apply[0]), '同伴窗口应直接忽略工作状态');
+  assert.ok(apply && /if \(!isPrimaryWindow\.value(?: \|\| [^)]*)?\) \{[^}]*return;/.test(apply[0]), '同伴窗口应直接忽略工作状态');
 });
 
 test('regression: 启动时先等角色数据再入 idle（不全先闪默认角色）', () => {
@@ -1336,11 +1432,13 @@ test('regression: 启动必须等所有槽位窗口都存活，不只看主窗�
   assert.ok(/WINDOW_HEAL_MS/.test(lifecycle), '应有缺失窗口的周期补建定时器');
   assert.ok(/startWindowHeal/.test(lifecycle), '缺失窗口补建应接入 restartTimers');
   assert.ok(/restartTimers\(\);[\s\S]*startWhisper/.test(lifecycle) || /startWhisper\(\);[\s\S]*startWindowHeal\(\)/.test(lifecycle), '重启定时器时应启动补建');
-  // 创建按槽位串行并带重试，避免并发 create 在宿主侧偶发失败。
+  // 同一批次的窗口并发创建；只有并发失败的槽位才串行补建。
   const overlay = fs.readFileSync(path.join(ROOT, 'src', 'host', 'overlay.ts'), 'utf8');
   const sync = overlay.match(/async function doSyncOverlayWindows[\s\S]*?\n\}/);
-  assert.ok(sync && /for \(const surface of PET_SURFACES\)/.test(sync[0]), '创建窗口应按槽位串行进行');
-  assert.ok(/result = await openPet\(surface\);[\s\S]{0,120}if \(!result\.ok\) result = await openPet\(surface\)/.test(sync[0]), '单个窗口创建失败应重试一次');
+  assert.ok(sync && sync[0].includes('Promise.all(toCreate.map(create))'), '创建窗口应并发进行');
+  assert.ok(sync && /for \(const surface of toCreate\)/.test(sync[0]), '失败槽位应有串行补建');
+  assert.ok(sync && sync[0].includes('aliveMap[surface] === false'), '只应补建失败槽位');
+  assert.ok(sync[0].includes('epoch !== windowEpoch'), '关闭窗口后应放弃当前批次');
   // 并发 alive 探活应共享同一轮 ping，避免覆盖 pongWaiters 回调。
   assert.ok(/aliveInFlight/.test(overlay), '并发探活应去重');
 });

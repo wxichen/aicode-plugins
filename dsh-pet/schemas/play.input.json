@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "slot": {"type":"integer","enum":[0,1,2],"description":"0 主宠（默认），1 或 2 同伴"},
     "animation": {
       "type": "string",
       "description": "要播放的动画素材名，例如「点击回应-开心跃动」「原地专心玩魔方」。可用值见桌宠插件描述，或用 listAnimations 查询。",

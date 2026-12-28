@@ -1,0 +1,119 @@
+<template>
+  <div class="panel" role="dialog" aria-modal="true" aria-label="帮助与反馈" @keydown.esc="close">
+    <header><div><strong>帮助与反馈</strong><small>{{ info.plugin }} · {{info.version}}</small></div><button @click="close">关闭</button></header>
+    <nav><button v-for="v in tabs" :aria-pressed="current===v" @click="current=v;message=''">{{v}}</button></nav>
+    <p v-if="message" class="notice" role="status">{{message}}</p>
+    <div v-if="!info.plugin"><button @click="load" :disabled="busy">重新读取</button></div>
+    <template v-else-if="current===tabs[0]">
+      <section><h2>本机自检</h2><p>只读取状态，不会触发模型、下载或语音合成。未运行的项目没有结果。</p>
+        <button :disabled="busy" @click="inspect">一键检测</button>
+        <template v-if="report"><p>AiCode {{report.app}} · Android API {{report.sdk||'未知'}}</p>
+          <div class="row" v-for="r in report.results"><span>{{info.checks[r.check]}}</span><b :class="{warn:!r.ok}">{{r.ok?'正常':'请检查'}}</b></div>
+        </template>
+      </section>
+      <section><h2>反馈问题</h2>
+        <p v-if="!info.endpoint">未连接服务。可先做本机自检，或在「隐私」填写开发者提供的服务地址。</p>
+        <div class="pair"><label>问题类型<select v-model="kind"><option v-for="(v,k) in kinds" :value="k">{{v}}</option></select></label>
+        <label>复现频率<select v-model="frequency"><option v-for="(v,k) in frequencies" :value="k">{{v}}</option></select></label></div>
+        <label>描述与复现步骤<textarea v-model="content" maxlength="4000" rows="5" placeholder="在哪个页面，做了什么，实际和预期有什么差别？"/></label>
+        <label>可选截图 · 请先遮挡隐私<input type="file" accept="image/png,image/jpeg,image/webp" @change="attach"></label>
+        <template v-if="photo"><img :src="photo" alt="待提交截图"><button @click="photo=null">移除图片</button></template>
+        <label class="row">附带本机自检结果<input type="checkbox" v-model="include" @change="include && !report && inspect()"></label>
+        <p>手动反馈独立于自动上报。描述、截图与所选诊断仅供后台处理，保留最多 90 天。请勿填写密钥、账号、代码或对话。</p>
+        <button class="primary" :disabled="busy || !info.endpoint || content.trim().length<4 || (include&&!report)" @click="preview">预览待发内容</button>
+      </section>
+    </template>
+    <template v-else-if="current==='确认发送'">
+      <section><h2>即将发给 {{info.endpoint}}</h2><p>{{info.plugin}} · {{info.version}} · {{kinds[kind]}} · {{frequencies[frequency]}}</p>
+        <pre>{{content.trim()}}</pre><img v-if="photo" :src="photo" alt="将要上传的截图"><pre v-if="include">{{JSON.stringify(report,null,2)}}</pre>
+        <p>确认图片和描述不含敏感信息后再发送。</p><button @click="current=tabs[0]">返回修改</button> <button class="primary" :disabled="busy" @click="submit">确认发送</button></section>
+    </template>
+    <template v-else-if="current===tabs[1]">
+      <section v-if="receipt"><h2>已提交 · {{receipt.ticket}}</h2><p>{{receipt.saved?'已在本机加密保存，最近 12 条可直接查询。':'本机保存失败，请妥善保管查询凭证。'}}</p>
+        <details><summary>查看一次性展示的查询凭证</summary><pre>{{receipt.secret}}</pre></details></section>
+      <section><h2>反馈进度</h2>
+        <label v-if="info.tickets.length">本机最近提交<select v-model="ticket" @change="secret='';result=null"><option value="">选择编号</option><option v-for="id in info.tickets">{{id}}</option></select></label>
+        <label>反馈编号<input v-model.trim="ticket" @input="result=null" maxlength="16"></label>
+        <label v-if="!info.tickets.includes(ticket)">查询凭证<input type="password" maxlength="32" autocomplete="off" v-model.trim="secret"></label>
+        <button :disabled="busy||!ticket" @click="lookup">查询进度</button>
+        <article v-if="result"><h3>{{status[result.status]}} · {{result.id}}</h3><p>{{new Date(result.updated).toLocaleString()}}</p><pre>{{result.reply||'还没有开发者回复'}}</pre></article>
+      </section>
+    </template>
+    <section v-else-if="current===tabs[2]"><h2>已知问题与修复通知</h2><p>只在点按刷新时向服务查询当前插件的公告。</p>
+      <button @click="news" :disabled="busy||!info.endpoint">刷新公告</button><p v-if="posts && !posts.length">暂无公告</p>
+      <article v-for="p of posts"><h3>{{postKinds[p.kind]}} · {{p.version}}</h3><pre>{{p.content}}</pre></article>
+    </section>
+    <template v-else>
+      <section><h2>反馈服务</h2><label>开发者提供的 HTTPS 服务地址<input v-model.trim="settings.endpoint" type="url" maxlength="240" placeholder="尚未配置" @input="settings.errors=settings.quality=false"></label>
+        <p>请确认站点可信。更换地址会清空本机旧回执和待发送数据，并需重新授权。</p>
+        <label class="row">自动发送错误报告<input type="checkbox" v-model="settings.errors"></label><p>仅发送失败检测项，不含原始异常、堆栈、文件名或任务内容。默认服务仅将插件、版本、检测项和汇总计数同步到公开的 GitHub Issue。</p>
+        <label class="row">参与质量统计<input type="checkbox" v-model="settings.quality"></label><p>报告功能检测成功和失败次数，用于计算各版本运行成功率。</p>
+        <p>两项默认关闭。上传字段仅限插件与版本、AiCode 版本、Android API、日期、检测项、结果、次数、通道、去重编号和每 30 天更换的分通道随机标识。服务保留 30 天，问题汇总保留至最后发生后 90 天。网络服务可见连接 IP。关闭并保存后清除此项待发数据。</p>
+        <button class="primary" :disabled="busy" @click="save">保存服务与授权</button>
+      </section>
+      <section><h2>自动发送状态</h2><p>{{info.errors||info.quality?(info.paused?'暂未送达，将重试':'已授权'):'未授权'}} · 待发送 {{info.pending}} 条</p><p>断网时加密暂存，最多 80 条、7 天。</p>
+        <button @click="load" :disabled="busy">刷新状态</button> <button :disabled="busy||!info.pending" @click="retry">重试发送</button></section>
+    </template>
+  </div>
+</template>
+<script setup>
+import {onMounted,reactive,ref,watch} from 'vue';
+const tabs=['反馈','进度','公告','隐私'];
+const status={new:'已收到',triaged:'处理中',resolved:'已解决',closed:'已关闭'};
+const kinds={bug:'功能异常',compatibility:'兼容问题',suggestion:'功能建议',other:'其他'};
+const frequencies={unknown:'未指定',always:'每次都会',sometimes:'偶尔发生',once:'一次'};
+const postKinds={known:'已知问题',fixed:'修复通知',update:'更新日志'};
+const info=ref({}),settings=reactive({endpoint:'',errors:false,quality:false}),current=ref(tabs[0]);
+watch(current,()=>{const host=document.querySelector('wx-feedback');if(host)host.scrollTop=0});
+const report=ref(null),message=ref(''),busy=ref(false),receipt=ref(null),result=ref(null),posts=ref(null);
+const kind=ref('bug'),frequency=ref('unknown'),include=ref(false),photo=ref(null),content=ref(''),ticket=ref(''),secret=ref('');
+const invoke=(name,args={})=>window.aicode.invoke('ui.feedback.'+name,args);
+async function run(fn){
+  if(busy.value)return;
+  busy.value=true;message.value='';
+  try{await fn()}catch(e){message.value=String(e?.message||'操作未完成，请重试').slice(0,140)}finally{busy.value=false}
+}
+function sync(v){info.value=v;Object.assign(settings,{endpoint:v.endpoint,quality:v.quality,errors:v.errors})}
+const load=()=>run(async()=>{sync(await invoke('status'))});
+const inspect=()=>run(async()=>{report.value=await invoke('inspect')});
+const retry=()=>run(async()=>{sync(await invoke('retry'));message.value=info.value.pending?'已发送一批，剩余将自动重试':'发送完成'});
+const save=()=>run(async()=>{
+  if(info.value.endpoint!==settings.endpoint){
+    if((info.value.tickets.length||info.value.pending)&&!confirm('更换服务将清空本机回执和待发记录，继续？'))return;
+    ticket.value=secret.value='';receipt.value=result.value=posts.value=null;
+  }
+  sync(await invoke('settings',{...settings}));message.value='已保存';
+});
+const news=()=>run(async()=>{posts.value=await invoke('posts')});
+const lookup=()=>run(async()=>{result.value=null;result.value=await invoke('lookup',{endpoint:info.value.endpoint,ticket:ticket.value,secret:info.value.tickets.includes(ticket.value)?'':secret.value});secret.value=''});
+function preview(){current.value='确认发送';message.value=''}
+const submit=()=>run(async()=>{
+  receipt.value=await invoke('submit',{endpoint:info.value.endpoint,confirmed:true,kind:kind.value,frequency:frequency.value,content:content.value.trim(),diagnostic:include.value?report.value:null,image:photo.value});
+  ticket.value=receipt.value.ticket;secret.value=receipt.value.saved?'':receipt.value.secret;result.value=photo.value=null;content.value='';include.value=false;current.value=tabs[1];
+  sync(await invoke('status'));
+});
+function attach(e){
+  const file=e.target.files[0];e.target.value='';if(!file)return;
+  void run(async()=>{
+    photo.value=null;
+    if(!['image/jpeg','image/webp','image/png'].includes(file.type)||file.size>10485760)throw Error('请选择 10 MB 以内的 JPG / PNG / WebP 图片');
+    const img=await createImageBitmap(file);
+    try{
+      const canvas=document.createElement('canvas');
+      for(const max of [1280,960,720,480]){
+        const ratio=Math.min(1,max/Math.max(img.width,img.height));
+        canvas.width=Math.max(1,Math.round(img.width*ratio));canvas.height=Math.max(1,Math.round(img.height*ratio));
+        canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+        const encoded=canvas.toDataURL('image/jpeg',0.78);
+        if(encoded.length<=420000){photo.value=encoded;return}
+      }
+      throw Error('图片太大，请先裁剪');
+    }finally{img.close()}
+  });
+}
+function close(){document.querySelector('wx-feedback')?.dispatchEvent(new Event('dismiss'))}
+onMounted(load);
+</script>
+<style>
+:host{all:initial;position:fixed;inset:0;z-index:2147483640;display:block;background:var(--aicode-page-bg,var(--aicode-bg,#f3f5fb));color:var(--aicode-on-surface,#202438);font:calc(14px * var(--aicode-font-scale,1))/1.55 system-ui,sans-serif;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}*{box-sizing:border-box}.panel{margin:auto;max-width:720px;padding:0 13px 48px}header,nav,.row{display:flex;align-items:center;gap:8px;justify-content:space-between}header{padding:14px 0}strong{font-size:1.32em}small{display:block;opacity:.75}nav{gap:5px;margin-bottom:12px}nav button{flex:1;padding:7px 2px}section{background:var(--aicode-surface,#fff);padding:14px;border:1px solid #8992ad36;border-radius:16px;margin:12px 0}h2,h3{margin:0 0 8px;font-size:1.1em}p{opacity:.8;margin:6px 0 14px}article{border-top:1px solid #8d96ab44;margin-top:12px;padding-top:10px}label{display:block;margin:10px 0}button,input,select,textarea{font:inherit;min-width:0;max-width:100%;border:1px solid #8992ad66;border-radius:10px;color:inherit;background:var(--aicode-surface,#fff);min-height:40px;padding:7px 11px}button{cursor:pointer;font-weight:600}input:not([type=checkbox]),select,textarea{display:block;width:100%;margin:4px 0}input[type=checkbox]{width:23px;min-height:23px;flex:none;accent-color:var(--aicode-primary,#485ac6)}button:disabled{opacity:.55}.primary,[aria-pressed=true]{background:var(--aicode-primary,#485ac6);color:var(--aicode-on-primary,white)}pre{font:inherit;white-space:pre-wrap;background:#818ac418;padding:10px;border-radius:10px;user-select:text}.notice{position:sticky;top:0;background:var(--aicode-surface,#fff);padding:10px;border-left:4px solid var(--aicode-primary,#485ac6);opacity:1}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:6px}.pair label{min-width:0}img{max-width:100%;display:block;max-height:420px;margin:10px auto}b{color:var(--aicode-success,#197453)}.warn{color:var(--aicode-error,#c6354a)}
+</style>

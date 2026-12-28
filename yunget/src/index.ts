@@ -5,11 +5,12 @@
  * - ui.*：设置页、文件浏览与任务页
  */
 
-import { definePlugin } from '@jieapi/plugin-sdk';
+import { definePlugin, hostCall } from '@jieapi/plugin-sdk';
+import { withFeedback } from '../../feedback-client/client';
 import { tools } from './handlers/tools';
 import { pages } from './handlers/pages';
 
-definePlugin({
+withFeedback(definePlugin, hostCall, require('../plugin.json'))({
   handlers: {
     ...tools,
     ...pages

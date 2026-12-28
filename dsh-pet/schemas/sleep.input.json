@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "slot": {"type":"integer","enum":[0,1,2],"description":"0 主宠，1 或 2 同伴；不传则全部"},
     "action": {
       "type": "string",
       "description": "sleep 睡觉、wake 叫醒、toggle 切换",

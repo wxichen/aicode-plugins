@@ -10,12 +10,19 @@
  */
 
 import { type AnimationCatalog, type AnimationEntry, normalizeCatalog } from '../core/catalog';
+import { CATALOG_JSON } from '../catalog-data';
 
 /**
  * 页面内缓存的素材对象地址；blob URL 用完必须回收。
  * 带 LRU 上限：素材包有 91 段，全留着会让 blob 一直占内存。
  */
-const OBJECT_URL_LIMIT = 32;
+let urlLimit = 32, byteLimit=32*1048576, bytes=0;
+const sizes=new Map<string,number>();
+export function limitUrls(limit:number, maxBytes=32*1048576):void {
+  urlLimit=limit;byteLimit=maxBytes;
+  while(objectUrls.size>limit || (objectUrls.size>1 && bytes>byteLimit)) releaseUrl(objectUrls.keys().next().value!);
+}
+export function urlCount(){return objectUrls.size;}
 const objectUrls = new Map<string, string>();
 const pending = new Map<string, Promise<string>>();
 
@@ -36,6 +43,7 @@ export function releaseUrl(name: string): void {
   const url = objectUrls.get(name);
   if (!url) return;
   objectUrls.delete(name);
+  bytes-=sizes.get(name)??0;sizes.delete(name);
   if (url.startsWith('blob:')) URL.revokeObjectURL(url);
 }
 
@@ -45,14 +53,16 @@ export function clearAssets(): void {
 }
 
 export function cachedUrl(name: string): string | undefined {
-  return objectUrls.get(name);
+  const url=objectUrls.get(name);
+  if(url){objectUrls.delete(name); objectUrls.set(name,url);}
+  return url;
 }
 
-export function rememberUrl(name: string, url: string): void {
+export function rememberUrl(name: string, url: string, size=0): void {
   releaseUrl(name);
   objectUrls.set(name, url);
-  // 超出上限就释放最早写入的（Map 保持插入顺序）。
-  while (objectUrls.size > OBJECT_URL_LIMIT) {
+  sizes.set(name,size);bytes+=size;
+  while (objectUrls.size > urlLimit || bytes>byteLimit) {
     const oldest = objectUrls.keys().next().value;
     if (!oldest || oldest === name) break;
     releaseUrl(oldest);
@@ -73,39 +83,8 @@ export function pendingUrl(name: string): Promise<string> | undefined {
 export interface CatalogSource {
   catalog: AnimationCatalog;
   items: AnimationEntry[];
-  coreNames: Set<string>;
 }
 
-/**
- * 读取并规整包内 catalog.json。
- * 某些受限环境（例如以 file:// 打开的调试页）不支持 fetch，退回到 XHR。
- */
-async function loadJson(url: string): Promise<unknown> {
-  try {
-    const response = await fetch(url, { cache: 'no-store' });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    return await response.json();
-  } catch (fetchError) {
-    const text = await new Promise<string>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('GET', url, true);
-      xhr.onload = () => (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300) ? resolve(xhr.responseText) : reject(new Error('HTTP ' + xhr.status)));
-      xhr.onerror = () => reject(new Error('网络请求失败'));
-      xhr.send();
-    }).catch(() => {
-      throw fetchError;
-    });
-    return JSON.parse(text);
-  }
-}
-
-export async function loadCatalog(): Promise<CatalogSource> {
-  const url = new URL('../assets/catalog.json', window.location.href).href;
-  const raw = await loadJson(url);
-  const items = normalizeCatalog(raw);
-  return {
-    catalog: (raw ?? {}) as AnimationCatalog,
-    items,
-    coreNames: new Set(items.filter((item) => item.core).map((item) => item.name))
-  };
+export function loadCatalog(): CatalogSource {
+  return { catalog: CATALOG_JSON, items: normalizeCatalog(CATALOG_JSON) };
 }

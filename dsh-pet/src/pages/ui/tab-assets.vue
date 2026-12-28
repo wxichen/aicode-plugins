@@ -54,7 +54,7 @@
       <h2>动画清单</h2>
       <div class="anim-entry-row">
         <button class="sp-btn" :disabled="busy" @click="emit('openAnimations')">
-          打开动画清单（搜索 / 折叠）
+          打开动画清单（预览 / 点播）
         </button>
         <span class="sp-hint">
           {{ totalCount }} 个默认角色动画（含扩充），已装 {{ availableCount }} 个；
@@ -66,7 +66,12 @@
     <div class="sp-block">
       <h2>维护</h2>
       <div class="sp-actions">
-        <button class="sp-btn danger" :disabled="busy" @click="emitReset">恢复默认设置</button>
+        <button v-if="!confirmReset" class="sp-btn danger" :disabled="busy" @click="confirmReset = true">恢复默认设置</button>
+        <template v-else>
+          <p class="sp-hint">将重置外观、角色槽位、行为和语音设置，已下载素材和陪伴记录会保留。</p>
+          <button class="sp-btn" @click="confirmReset = false">取消</button>
+          <button class="sp-btn danger" :disabled="busy" @click="emitReset">确认恢复默认</button>
+        </template>
         <button class="sp-btn ghost" :disabled="busy || !settings.pet.enabled" @click="emitHide">关闭浮层</button>
       </div>
       <div class="sp-row">
@@ -79,7 +84,7 @@
 
 <script setup lang="ts">
 /** 「动画」页签：素材下载、下载源与动画开关。 */
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { PetSettings } from '../../core/settings';
 import SwitchRow from './switch-row.vue';
 
@@ -157,7 +162,9 @@ function emitSave(): void {
   emit('save');
 }
 
+const confirmReset = ref(false);
 function emitReset(): void {
+  confirmReset.value = false;
   emit('reset');
 }
 

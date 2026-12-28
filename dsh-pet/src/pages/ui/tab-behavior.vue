@@ -1,7 +1,19 @@
 <template>
   <div>
     <div class="sp-block">
+      <h2>场景与手势</h2>
+      <select class="sp-input" aria-label="陪伴场景" v-model="settings.scene" @change="emitSave"><option v-for="(name,id) in SCENES" :key="id" :value="id">{{ name }}</option></select>
+      <p class="sp-hint">{{ sceneHint[settings.scene] }} 切换场景会保留你的详细设置。</p>
+      <SwitchRow v-model="settings.quietHours.enabled" title="定时免打扰" subtitle="按手机时间静音并暂停系统通知，起止相同表示全天" @update:model-value="saveHours" />
+      <div v-if="settings.quietHours.enabled" class="sp-actions"><label>开始<input class="sp-input" type="time" v-model="settings.quietHours.start" @change="saveHours"></label><label>结束<input class="sp-input" type="time" v-model="settings.quietHours.end" @change="saveHours"></label></div>
+      <details><summary>自定义手势</summary>
+        <label v-for="(label,id) in gestureLabels" :key="id" class="sp-field">{{ label }}<select class="sp-input" v-model="settings.gestures[id]" @change="emitSave"><option v-for="(name,key) in GESTURES" :key="key" :value="key">{{ name }}</option></select></label>
+      </details>
+      <p class="sp-hint">默认双击桌宠打开快捷菜单，拖动可移动桌宠。</p>
+    </div>
+    <div class="sp-block">
       <h2>AI 运行联动</h2>
+      <SwitchRow v-model="settings.workDetails" title="任务详情" subtitle="显示执行耗时、并行工具数和工作类型" @update:model-value="emitSave" />
       <SwitchRow v-model="workStatusEnabled" title="跟随运行状态" subtitle="思考、执行工具、完成或出错时切换动作" @update:model-value="emitSave" />
       <SwitchRow
         v-model="workStatusText"
@@ -10,6 +22,12 @@
         @update:model-value="emitSave"
       />
 
+      <div v-if="workStatusText" class="pet-pills">
+        <button v-for="(preset,name) in styles" :key="name" @click="Object.assign(settings.workStatus,preset); emitSave()">{{ name }}</button>
+        <button @click="workStatusPosition = 6; emitSave()">头顶</button>
+        <button @click="workStatusPosition = 88; emitSave()">脚底</button>
+      </div>
+      <details v-if="workStatusText"><summary>高级样式与文案</summary>
       <div v-if="workStatusText" class="sp-field">
         <label>文字位置（{{ workStatusPosition }}%）</label>
         <input
@@ -144,8 +162,9 @@
         </div>
       </div>
 
+      </details>
       <SwitchRow v-model="notifyOnRunFinished" title="完成时通知" subtitle="一轮对话成功结束后发送系统通知" @update:model-value="emitSave" />
-      <SwitchRow v-model="notifyOnToolError" title="异常时通知" subtitle="失败或取消时发送系统通知" @update:model-value="emitSave" />
+      <SwitchRow v-model="notifyOnToolError" title="异常时通知" subtitle="任务失败时发送系统通知，主动取消不打扰" @update:model-value="emitSave" />
     </div>
 
     <div class="sp-block">
@@ -222,6 +241,7 @@
 import { computed, ref, watch } from 'vue';
 import type { PetSettings, WorkTextKey } from '../../core/settings';
 import {
+  SCENES, GESTURES,
   DEFAULT_WORK_TEXTS,
   WORK_STATUS_OUTLINE_MAX,
   WORK_STATUS_OUTLINE_MIN,
@@ -235,6 +255,17 @@ import {
   voiceOutputReady
 } from '../../core/settings';
 import SwitchRow from './switch-row.vue';
+const gestureLabels = {single:'单击',double:'双击',triple:'三击',long:'长按',swipe:'快速滑动松手'};
+const sceneHint = {daily:'正常互动和提醒。',focus:'保留任务状态与系统通知，暂停随机动作和声音。',quiet:'保留动画，关闭语音和音效。',night:'降低活动频率，暂停声音和系统通知。',minimal:'仅保留主桌宠。'};
+function saveHours() {
+  props.settings.quietHours.offset = new Date().getTimezoneOffset();
+  emitSave();
+}
+const styles = {
+  简洁: { textSize: 10, outline: 0, shadow: 20 },
+  清晰: { textSize: 13, outline: 75, shadow: 45 },
+  柔和: { textSize: 11, outline: 25, shadow: 60 }
+};
 
 /** 工作状态文字的预览参数；不落盘，只给浮层渲染。 */
 export interface WorkStatusPreview {

@@ -41,6 +41,10 @@ export async function hostWrite(path: string, content: string): Promise<void> {
   await hostCall('host.fs.write', { path, content });
 }
 
+export async function hostMkdir(path: string): Promise<void> {
+  await hostCall('host.fs.mkdir', { path });
+}
+
 export async function hostStat(path: string): Promise<{ exists: boolean; isDir: boolean; size: number }> {
   try {
     const result = await hostCall<{ exists?: boolean; isDir?: boolean; size?: number }>('host.fs.stat', { path });
