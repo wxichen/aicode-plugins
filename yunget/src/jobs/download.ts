@@ -16,7 +16,15 @@ import { ARIA2_MAX_PER_SERVER, DEFAULT_THREADS, resolveThreads, safeCapOf, type 
 import { admit, canAddTask, groupBudget, type RunningTask } from './backpressure';
 import { parseAria2Received } from './aria2-progress';
 
-export type JobState = 'queued' | 'downloading' | 'done' | 'failed' | 'cancelled';
+export type JobState =
+  | 'preparing'
+  | 'queued'
+  | 'downloading'
+  | 'verifying'
+  | 'cancelling'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
 
 export interface DownloadJob {
   id: string;
@@ -48,6 +56,8 @@ export interface DownloadJob {
   group?: string;
   /** 排队原因，仅在 state=queued 时有意义。 */
   queuedReason?: string;
+  /** 取消已发给终端，等待终端确认后才进入 cancelled。 */
+  cancelRequested?: boolean;
 }
 
 const jobs = new Map<string, DownloadJob>();
@@ -68,6 +78,31 @@ interface PendingStart {
   engineChoice: EngineChoice;
 }
 const pending = new Map<string, PendingStart>();
+
+/** 目标文件同名时最多尝试的候选名数量，避免外部竞争造成无限重试。 */
+const MAX_NAME_ATTEMPTS = 100;
+
+function splitName(name: string): { stem: string; extension: string } {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return { stem: name, extension: '' };
+  return { stem: name.slice(0, dot), extension: name.slice(dot) };
+}
+
+function candidateName(name: string, attempt: number): string {
+  if (attempt === 0) return name;
+  const { stem, extension } = splitName(name);
+  return `${stem} (${attempt + 1})${extension}`;
+}
+
+async function reserveTarget(dir: string, name: string): Promise<{ name: string; path: string }> {
+  for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt += 1) {
+    const candidate = candidateName(name, attempt);
+    const path = `${dir.replace(/\/+$/, '')}/${candidate}`;
+    const stat = await hostCall<{ exists: boolean; isDir: boolean }>('host.fs.stat', { path });
+    if (!stat.exists) return { name: candidate, path };
+  }
+  throw new PluginError('TARGET_EXISTS', `下载目录中已有太多同名文件：${name}`);
+}
 
 /**
  * 没设置下载目录时的兜底。
@@ -179,12 +214,17 @@ export async function startDownload(
 ): Promise<DownloadJob> {
   const targetDir = await resolveDownloadDir(dir);
   const id = reuseJobId ?? jobId();
-  const safeName = name.replace(/[/\\]/g, '_') || `download_${Date.now()}`;
-  const targetPath = `${targetDir.replace(/\/+$/, '')}/${safeName}`;
-  const tempPath = `${targetPath}.part`;
+  const requestedName = name.replace(/[/\\]/g, '_') || `download_${Date.now()}`;
 
-  // 复用时沿用原任务的时间与名字，不要让它看起来像一个新任务。
+  // 复用时沿用原任务的时间与目标名；新任务先为最终路径选一个不冲突的名字。
   const existing = reuseJobId ? jobs.get(reuseJobId) : undefined;
+  const reserved = existing
+    ? { name: existing.name, path: existing.targetPath }
+    : await reserveTarget(targetDir, requestedName);
+  const safeName = reserved.name;
+  const targetPath = reserved.path;
+  // 临时文件按任务独占，不能和旧下载或另一个同名任务共用。
+  const tempPath = `${targetDir.replace(/\/+$/, '')}/.yunget-${id}.part`;
 
   const job: DownloadJob = {
     id,
@@ -193,7 +233,7 @@ export async function startDownload(
     url: target.url,
     targetPath,
     tempPath,
-    state: 'queued',
+    state: 'preparing',
     total: size,
     received: 0,
     speed: 0,
@@ -248,6 +288,8 @@ export async function startDownload(
   const connections = admission.granted;
 
   await ensureDir(targetPath);
+  job.state = 'preparing';
+  emit('jobs.changed', { id: job.id, state: job.state });
 
   // 请求头（含账号 Cookie）写进配置文件交给 curl -K：
   // 百度等平台的 Cookie 很长，直接拼进命令行会顶到 4000 字符上限。
@@ -262,7 +304,6 @@ export async function startDownload(
   // 33/36 表示断点位置超出文件长度（服务端文件变了），删掉残留整份重下。
   // 每一处 curl 的退出码都必须检查，否则失败会被后面的 mv 掩盖成成功。
   const tempArg = shellPath(tempPath);
-  const targetArg = shellPath(targetPath);
   const configArg = shellPath(configPath);
   const urlArg = shellQuote(target.url);
 
@@ -286,7 +327,6 @@ export async function startDownload(
     const script =
       `set -e\n` +
       `T=${tempArg}\n` +
-      `Y=${targetArg}\n` +
       `C=${configArg}\n` +
       `U=${urlArg}\n` +
       `# 单任务 X 连接、分片 X 路；--continue=true 复用已有 .part。\n` +
@@ -299,22 +339,21 @@ export async function startDownload(
       `--file-allocation=none --summary-interval=1 ` +
       `--max-connection-per-server=${connections} --split=${connections} --min-split-size=1M ` +
       `${ariaHeaders} ` +
-      `--dir=${shellPath(targetDir)} --out=${shellQuote(`${safeName}.part`)} "$U" || {\n` +
+      `--dir=${shellPath(targetDir)} --out=${shellQuote(`.yunget-${id}.part`)} "$U" || {\n` +
       `  # aria2 失败时退回 curl；它写到 .part，回退分支要自己 mv 到目标名，\n` +
       `  # 否则后面的检查会找不到目标文件、把成功的下载判成失败。\n` +
       `  rm -f "$T" "$T.aria2"\n` +
       `  curl -L --fail --retry 2 --retry-delay 1 -K "$C" -o "$T" "$U"\n` +
       `  [ -s "$T" ] || { rm -f "$T" "$C"; exit 1; }\n` +
-      `  mv -f "$T" "$Y"\n` +
       `}\n` +
-      `# aria2 成功时 .part 已完整，只是还没换成目标名；失败分支已经 mv 过。\n` +
+      `# 最终路径由插件通过 host.fs.rename 原子提交，避免覆盖外部已有文件。\n` +
       `rm -f "$T.aria2"\n` +
-      `[ -s "$Y" ] || mv -f "$T" "$Y"\n` +
-      `[ -s "$Y" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
+      `[ -s "$T" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
       `rm -f "$C" "$0"\n`;
 
     await runScript(job, scriptPath, script);
-    void monitor(job);
+    const stateAfterStart = currentJobState(job);
+    if (stateAfterStart !== 'cancelled') void monitor(job);
     prune();
     return publicJob(job);
   }
@@ -330,7 +369,7 @@ export async function startDownload(
     const script =
       `set -e\n` +
       `T=${tempArg}\n` +
-      `Y=${targetArg}\n` +
+      `C=${configArg}\n` +
       `S=${shellPath(stageDir)}\n` +
       `U=${urlArg}\n` +
       `mkdir -p "$S"\n` +
@@ -339,20 +378,20 @@ export async function startDownload(
       `gopeed -C ${connections} -D "$S" "$U" >/dev/null 2>&1 || true\n` +
       `F=$(find "$S" -type f -size +0c | head -n 1)\n` +
       `if [ -n "$F" ]; then\n` +
-      `  mv -f "$F" "$Y"\n` +
+      `  mv -f "$F" "$T"\n` +
       `else\n` +
       `  # 没拿到任何字节：换 curl 再试一次（仅当这单不需要请求头）。\n` +
       `  rm -rf "$S"\n` +
       `  curl -L --fail --retry 2 --retry-delay 1 -o "$T" "$U"\n` +
       `  [ -s "$T" ] || { rm -rf "$T" "$C"; echo "下载结果为空"; exit 1; }\n` +
-      `  mv -f "$T" "$Y"\n` +
       `fi\n` +
       `rm -rf "$S"\n` +
-      `[ -s "$Y" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
+      `[ -s "$T" ] || { rm -f "$C"; echo "下载结果为空"; exit 1; }\n` +
       `rm -f "$C" "$0"\n`;
 
     await runScript(job, scriptPath, script);
-    void monitor(job);
+    const stateAfterStart = currentJobState(job);
+    if (stateAfterStart !== 'cancelled') void monitor(job);
     prune();
     return publicJob(job);
   }
@@ -364,7 +403,6 @@ export async function startDownload(
   const script =
     `set -e\n` +
     `T=${tempArg}\n` +
-    `Y=${targetArg}\n` +
     `C=${configArg}\n` +
     `U=${urlArg}\n` +
     `curl -L --fail --retry 2 --retry-delay 1 -C - -K "$C" -o "$T" "$U" || {\n` +
@@ -377,7 +415,6 @@ export async function startDownload(
     `  fi\n` +
     `}\n` +
     `[ -s "$T" ] || { rm -f "$T" "$C"; echo "下载结果为空"; exit 1; }\n` +
-    `mv -f "$T" "$Y"\n` +
     `rm -f "$C" "$0"\n`;
 
   await runScript(job, scriptPath, script);
@@ -393,7 +430,11 @@ export async function startDownload(
  * 脚本自己负责清理（末尾 `rm -f "$0"`）。
  */
 async function runScript(job: DownloadJob, scriptPath: string, script: string): Promise<void> {
+  const initialState = currentJobState(job);
+  if (initialState === 'cancelled') return;
   await hostCall('host.fs.write', { path: scriptPath, content: script });
+  const stateAfterWrite = currentJobState(job);
+  if (stateAfterWrite === 'cancelled') return;
   const started = await hostCall<{ tabId: string }>('host.terminal.run', {
     command: `sh ${shellPath(scriptPath)}`,
     title: `下载 ${job.name}`
@@ -439,7 +480,38 @@ async function pumpQueue(group: string | undefined): Promise<void> {
   }
 }
 
-/** 按 `.part` 体积推进度，按终端状态判定结束。 */
+function currentJobState(job: DownloadJob): JobState {
+  return job.state;
+}
+
+function isFileExistsError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /FILE_EXISTS|already exists|目标已存在/i.test(message);
+}
+
+async function commitDownload(job: DownloadJob, size: number): Promise<void> {
+  if (job.total > 0 && size !== job.total) {
+    throw new Error(`下载完成但文件长度不符：收到 ${size} 字节，应为 ${job.total} 字节`);
+  }
+
+  let target = { name: job.name, path: job.targetPath };
+  for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt += 1) {
+    try {
+      await hostCall('host.fs.rename', { from: job.tempPath, to: target.path });
+      job.name = target.name;
+      job.targetPath = target.path;
+      job.received = size;
+      job.total = size;
+      return;
+    } catch (error) {
+      if (!isFileExistsError(error)) throw error;
+      target = await reserveTarget(job.targetPath.slice(0, job.targetPath.lastIndexOf('/')), job.name);
+    }
+  }
+  throw new Error(`下载目录中已有太多同名文件：${job.name}`);
+}
+
+/** 按临时文件体积推进度，按终端状态判定结束。 */
 async function monitor(job: DownloadJob): Promise<void> {
   let offset = 0;
   let lastSize = 0;
@@ -474,7 +546,6 @@ async function monitor(job: DownloadJob): Promise<void> {
           lastSize = job.received;
           lastAt = now;
         }
-        if (job.total <= 0) job.total = stat.size;
       }
     } catch {
       // stat 失败通常意味着文件还没创建，继续等。
@@ -495,7 +566,7 @@ async function monitor(job: DownloadJob): Promise<void> {
     }
     pendingOutput = poll.output;
 
-    if (poll.state === 'cancelled') {
+    if (poll.state === 'cancelled' || job.cancelRequested) {
       job.state = 'cancelled';
       job.finishedAt = Date.now();
       job.speed = 0;
@@ -505,20 +576,26 @@ async function monitor(job: DownloadJob): Promise<void> {
     }
 
     if (poll.exitCode === 0) {
+      job.state = 'verifying';
+      emit('jobs.changed', { id: job.id, state: job.state });
       const stat = await hostCall<{ exists: boolean; size: number }>('host.fs.stat', {
-        path: job.targetPath
+        path: job.tempPath
       }).catch(() => ({ exists: false, size: 0 }));
-      // 退出码为 0 不代表文件到位：脚本被中断或 mv 未执行时也会是 0，
-      // 必须以「目标文件存在且非空」为准，否则会把失败显示成已完成。
-      if (stat.exists && stat.size > 0) {
-        job.state = 'done';
-        job.received = stat.size;
-        job.total = stat.size;
+      // 退出码为 0 只是命令结束；先核对临时产物，再通过不覆盖的原子重命名提交。
+      if (!stat.exists || stat.size <= 0) {
+        job.state = 'failed';
+        job.error = '下载命令已结束，但本次产物不存在或为空';
         job.speed = 0;
       } else {
-        job.state = 'failed';
-        job.error = '下载命令已结束，但目标文件不存在或为空';
-        job.speed = 0;
+        try {
+          await commitDownload(job, stat.size);
+          job.state = 'done';
+          job.speed = 0;
+        } catch (error) {
+          job.state = 'failed';
+          job.error = error instanceof Error ? error.message : String(error);
+          job.speed = 0;
+        }
       }
       job.finishedAt = Date.now();
     } else {
@@ -537,16 +614,31 @@ async function monitor(job: DownloadJob): Promise<void> {
 export async function cancelJob(id: string): Promise<DownloadJob> {
   const job = jobs.get(id);
   if (!job) throw new PluginError('JOB_NOT_FOUND', `没有这个下载任务：${id}`);
-  if (job.state !== 'downloading' && job.state !== 'queued') return publicJob(job);
-  job.state = 'cancelled';
-  job.finishedAt = Date.now();
-  try {
-    if (job.tabId) await hostCall('host.terminal.stop', { tabId: job.tabId });
-  } catch {
-    // 进程可能已经自行结束。
+  if (job.state === 'queued') {
+    pending.delete(id);
+    job.state = 'cancelled';
+    job.finishedAt = Date.now();
+    emit('jobs.changed', { id, state: job.state });
+    void pumpQueue(job.group);
+    return publicJob(job);
   }
+  if (job.state !== 'preparing' && job.state !== 'downloading' && job.state !== 'cancelling') {
+    return publicJob(job);
+  }
+  if (!job.tabId) {
+    job.state = 'cancelled';
+    job.finishedAt = Date.now();
+    emit('jobs.changed', { id, state: job.state });
+    return publicJob(job);
+  }
+  job.cancelRequested = true;
+  job.state = 'cancelling';
   emit('jobs.changed', { id, state: job.state });
-  void pumpQueue(job.group);
+  try {
+    await hostCall('host.terminal.stop', { tabId: job.tabId });
+  } catch {
+    // 进程可能已经自行结束，monitor 会以最终 poll 结果收口。
+  }
   return publicJob(job);
 }
 

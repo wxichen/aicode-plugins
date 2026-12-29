@@ -5,7 +5,7 @@
     "default": "Design Studio",
     "zh-CN": "设计工坊"
   },
-  "version": "1.2.0",
+  "version": "1.2.1",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {

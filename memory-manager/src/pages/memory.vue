@@ -20,7 +20,7 @@
           <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
         </svg>
       </aicode-icon-button>
-      <button v-if="view === 'edit'" class="top-action" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
+      <button v-if="view === 'edit'" class="top-action" :disabled="saving || !!conflict" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
     </header>
 
     <div class="page-content">
@@ -29,26 +29,15 @@
 
       <section v-show="view === 'list'" class="view list" :aria-busy="busy">
         <aicode-segmented v-model="activeScope" :options="tabOptions" />
-        <div v-if="!errorLine" class="summary">
+        <p v-if="listErrors[activeScope]" class="aicode-error" role="alert">{{ listErrors[activeScope] }}</p>
+        <button v-if="listErrors[activeScope] || errorLine" class="top-action" @click="refresh()">重新读取</button>
+        <div v-if="!listErrors[activeScope]" class="summary">
           <span role="status">{{ busy ? '正在读取记忆…' : `共 ${itemCount} 条记忆` }}</span>
           <span v-if="itemCount && !busy">左滑删除</span>
         </div>
 
-        <aicode-group v-if="activeScope === 'global'" :collapsible="false">
-          <template v-if="globalItems.length">
-            <template v-for="(item, index) in globalItems" :key="item.fileName">
-              <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
-                <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  icon="book" @click="openDetail(item)"></aicode-row>
-              </aicode-swipe-row>
-            </template>
-          </template>
-          <aicode-empty v-else-if="!busy && !errorLine" text="暂无全局记忆，点右上角「新建」添加" />
-        </aicode-group>
-
-        <aicode-group v-else :collapsible="false">
-          <button v-if="projectCandidates.length > 1" type="button" class="dir-picker" :disabled="busy"
+        <aicode-group :collapsible="false">
+          <button v-if="activeScope === 'project' && projectCandidates.length > 1" type="button" class="dir-picker" :disabled="busy"
             @click="dirSheetOpen = true">
             <span class="dir-picker-main">
               <span class="dir-picker-label">记忆目录</span>
@@ -59,18 +48,19 @@
               <polyline points="6 9 12 15 18 9"></polyline>
             </svg>
           </button>
-          <p v-if="projectNote" class="aicode-text">{{ projectNote }}</p>
-          <template v-if="projectItems.length">
-            <template v-for="(item, index) in projectItems" :key="item.fileName">
+          <p v-if="activeScope === 'project' && projectNote" class="aicode-text">{{ projectNote }}</p>
+          <template v-if="items[activeScope].length">
+            <template v-for="(item, index) in items[activeScope]" :key="item.scope + item.fileName">
               <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-swipe-row :disabled="busy" @delete="removeItem(item)">
+              <aicode-swipe-row :disabled="busy" @delete="deleting = item; dialog = 'delete'">
                 <aicode-row :title="item.name" :subtitle="item.description || '（无描述）'"
-                  icon="file" @click="openDetail(item)"></aicode-row>
+                  :icon="activeScope === 'global' ? 'book' : 'file'" @click="openDetail(item)"></aicode-row>
               </aicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else-if="!busy && !errorLine && !projectNote" text="当前项目暂无记忆，点右上角「新建」添加" />
+          <aicode-empty v-else-if="!busy && !listErrors[activeScope] && (activeScope === 'global' || !projectNote)" text="暂无记忆，点右上角「新建」添加" />
         </aicode-group>
+        <button v-if="next[activeScope] != null" class="top-action" :disabled="busy" @click="load(activeScope, true)">加载更多</button>
       </section>
 
       <section v-show="view === 'detail'" class="view detail">
@@ -87,11 +77,12 @@
         </aicode-group>
       </section>
 
-      <section v-show="view === 'edit'" class="view">
+      <section v-show="view === 'edit'" class="view editor">
         <aicode-group title="基本信息" :collapsible="false">
           <aicode-field label="名称">
-            <aicode-input v-model="form.name" :disabled="saving || !!editingItem"
+            <aicode-input v-model="form.name" :disabled="saving" @update:model-value="conflict?.conflict === 'exists' && (conflict = null)"
               placeholder="例如 project-conventions" />
+            <span class="aicode-text">文件名：{{ targetName }}</span>
           </aicode-field>
           <aicode-field label="描述">
             <aicode-input v-model="form.description" :disabled="saving"
@@ -107,10 +98,28 @@
             <aicode-textarea aria-label="正文" v-model="form.content" :disabled="saving" placeholder="记忆的具体内容" />
           </aicode-field>
         </aicode-group>
-        <p v-if="editNote" class="aicode-text edit-note">{{ editNote }}</p>
+        <div v-if="conflict" class="conflict" role="alert">
+          <template v-if="conflict.conflict === 'exists'">
+            <p>{{ conflict.fileName }} 已存在。</p>
+            <button class="top-action" @click="dialog = 'open'">打开已有条目</button>
+            <button class="top-action" @click="changeName">换个名字</button>
+          </template>
+          <template v-else>
+            磁盘内容<pre>{{ conflict.disk ?? '原文件已不存在' }}</pre>
+            我的修改<pre>{{ form.name }} · {{ form.description }}{{ '\n' + form.content }}</pre>
+            <button v-if="conflict.disk != null" class="top-action" @click="dialog = 'open'">重新读取</button>
+            <button class="top-action" @click="saveAs">另存</button>
+          </template>
+        </div>
+        <button v-if="errorLine && editingItem" class="top-action" @click="saveAs">另存</button>
+        <p class="aicode-text edit-note">保存后需新开会话生效。保存前会核对原文，但无法阻止其他进程同时写入。</p>
       </section>
     </div>
 
+    <aicode-bottom-sheet :model-value="!!dialog" @update:model-value="dialog = ''" :title="dialog === 'delete' ? `删除${deleting && scopeLabel(deleting.scope)}记忆「${deleting?.name}」？` : '放弃未保存的修改？'">
+      <button class="top-action" @click="dialog = ''">{{ dialog === 'delete' ? '取消' : '继续编辑' }}</button>
+      <button class="top-action" @click="confirmAction">{{ dialog === 'delete' ? '确认删除' : '放弃修改' }}</button>
+    </aicode-bottom-sheet>
     <aicode-bottom-sheet v-model="dirSheetOpen" title="选择项目目录">
       <aicode-group :collapsible="false">
         <template v-for="(name, index) in projectCandidates" :key="name">
@@ -126,6 +135,11 @@
 
 <script lang="ts">
 import { defineComponent } from 'vue';
+import { memoryFileName } from '../filename';
+
+type Scope = 'global' | 'project';
+type Summary = Omit<MemoryItem, 'content' | 'root'>;
+type Result = { conflict?: 'changed' | 'exists'; disk?: string | null; fileName?: string; warning?: string };
 
 interface MemoryItem {
   scope: 'global' | 'project';
@@ -133,10 +147,14 @@ interface MemoryItem {
   name: string;
   description: string;
   content: string;
+  version: string;
+  root: string;
 }
 
 interface ListResult {
-  items: MemoryItem[];
+  items: Summary[];
+  next: number | null;
+  total: number;
   root: string;
   note: string;
 }
@@ -156,8 +174,16 @@ export default defineComponent({
     return {
       view: 'list' as 'list' | 'detail' | 'edit',
       activeScope: 'global' as 'global' | 'project',
-      globalItems: [] as MemoryItem[],
-      projectItems: [] as MemoryItem[],
+      items: { global: [], project: [] } as Record<Scope, Summary[]>,
+      loading: { global: true, project: true },
+      listErrors: { global: '', project: '' },
+      roots: { global: '', project: '' },
+      totals: { global: 0, project: 0 },
+      next: { global: null, project: null } as Record<Scope, number | null>,
+      dialog: '' as '' | 'discard' | 'delete' | 'open',
+      deleting: null as Summary | null,
+      conflict: null as Result | null,
+      original: '',
       currentItem: null as MemoryItem | null,
       editingItem: null as MemoryItem | null,
       form: { name: '', description: '', content: '', scope: 'global' as 'global' | 'project' },
@@ -168,13 +194,12 @@ export default defineComponent({
       projectCandidates: [] as string[],
       candidateCounts: {} as Record<string, number>,
       dirSheetOpen: false,
-      busy: false,
+      working: false,
       saving: false,
       errorLine: '',
       notice: '',
-      editNote: '',
       disposed: false,
-      refreshVersion: 0,
+      refreshVersion: { global: 0, project: 0 },
       backStop: null as (() => void) | null
     };
   },
@@ -186,7 +211,14 @@ export default defineComponent({
       return '记忆管理';
     },
     itemCount(): number {
-      return this.activeScope === 'global' ? this.globalItems.length : this.projectItems.length;
+      return this.totals[this.activeScope];
+    },
+    busy(): boolean {
+      return this.working || this.loading[this.activeScope];
+    },
+    targetName(): string {
+      const name = this.form.name.trim();
+      return name === this.editingItem?.name ? this.editingItem.fileName : memoryFileName(name);
     },
     scopeOptions(): { value: string; label: string }[] {
       return [
@@ -207,8 +239,7 @@ export default defineComponent({
     if (this.disposed) return;
     this.workspace = 'workspace' in context ? context.workspace : '';
     this.home = 'home' in context ? context.home : '';
-    await this.refresh();
-    if (this.disposed) return;
+    this.refresh();
     const stop = await aicode.ui.onBack(() => this.handleBack());
     if (this.disposed) stop();
     else this.backStop = stop;
@@ -216,7 +247,8 @@ export default defineComponent({
 
   beforeUnmount() {
     this.disposed = true;
-    this.refreshVersion++;
+    this.refreshVersion.global++;
+    this.refreshVersion.project++;
     this.backStop?.();
   },
 
@@ -225,51 +257,77 @@ export default defineComponent({
       return scope === 'project' ? '项目' : '全局';
     },
     handleBack(): boolean {
+      if (this.working || this.saving) return true;
+      if (this.dialog) { this.dialog = ''; return true; }
+      if (this.dirSheetOpen) { this.dirSheetOpen = false; return true; }
       if (this.view === 'list') {
         aicode.ui.close().catch(() => {});
         return true;
       }
       if (this.view === 'edit') {
-        if (this.saving) return true;
-        this.errorLine = '';
-        this.view = this.editingItem ? 'detail' : 'list';
-        this.editingItem = null;
-        this.editNote = '';
+        if (this.original !== JSON.stringify(this.form)) this.dialog = 'discard';
+        else this.discard();
         return true;
       }
       this.view = 'list';
       return true;
     },
-    async refresh() {
-      if (this.disposed) return;
-      const request = ++this.refreshVersion;
-      this.busy = true;
+    discard() {
       this.errorLine = '';
+      this.view = this.editingItem ? 'detail' : 'list';
+      this.editingItem = null;
+      this.conflict = null;
+    },
+    confirmAction() {
+      const action = this.dialog;
+      this.dialog = '';
+      if (action === 'delete' && this.deleting) return this.removeItem(this.deleting);
+      if (action === 'open') {
+        const fileName = this.conflict?.fileName || this.editingItem?.fileName;
+        if (fileName) return this.openDetail({ fileName, scope: this.form.scope });
+      } else this.discard();
+    },
+    changeName() {
+      this.form.name = '';
+      this.conflict = null;
+      this.$nextTick(() => this.$el.querySelector('.editor input')?.focus());
+    },
+    saveAs() {
+      this.editingItem = null;
+      this.errorLine = '';
+      this.changeName();
+    },
+    refresh() {
+      this.errorLine = '';
+      void this.load(this.activeScope);
+      void this.load(this.activeScope === 'global' ? 'project' : 'global');
+    },
+    async load(scope: Scope, append = false) {
+      const request = ++this.refreshVersion[scope];
+      this.loading[scope] = true;
+      this.listErrors[scope] = '';
       try {
-        const context = await aicode.invoke<ContextResult>('pages.memory.context', {
-          workspace: this.workspace,
-          home: this.home,
-          projectDir: this.projectDir
-        });
-        if (request !== this.refreshVersion) return;
-        this.projectNote = context.projectNote;
-        this.projectCandidates = context.projectCandidates;
-        this.candidateCounts = context.candidateCounts;
-        if (!this.projectDir && context.currentProjectDir) this.projectDir = context.currentProjectDir;
-
         const paths = { workspace: this.workspace, home: this.home, projectDir: this.projectDir };
-        const [global, project] = await Promise.all([
-          aicode.invoke<ListResult>('pages.memory.list', { ...paths, scope: 'global' }),
-          aicode.invoke<ListResult>('pages.memory.list', { ...paths, scope: 'project' })
-        ]);
-        if (request !== this.refreshVersion) return;
-        this.globalItems = global.items;
-        this.projectItems = project.items;
-        if (project.note) this.projectNote = project.note;
+        if (scope === 'project' && !append) {
+          const ctx = await aicode.invoke<ContextResult>('pages.memory.context', paths);
+          if (request !== this.refreshVersion[scope]) return;
+          this.projectCandidates = ctx.projectCandidates;
+          this.candidateCounts = ctx.candidateCounts;
+          if (!this.projectDir && ctx.currentProjectDir) paths.projectDir = this.projectDir = ctx.currentProjectDir;
+        }
+        const result = await aicode.invoke<ListResult>('pages.memory.list', {
+          ...paths, scope, ...(append ? { root: this.roots[scope], offset: this.next[scope] } : {})
+        });
+        if (request !== this.refreshVersion[scope]) return;
+        if (scope === 'project') this.projectNote = result.note;
+        this.roots[scope] = result.root;
+        this.next[scope] = result.next;
+        this.totals[scope] = result.total ?? 0;
+        this.items[scope] = append ? [...new Map([...this.items[scope], ...result.items].map(i => [i.fileName, i])).values()] : result.items;
       } catch (error) {
-        if (request === this.refreshVersion) this.errorLine = (error as Error).message || String(error);
+        if (request === this.refreshVersion[scope]) this.listErrors[scope] = (error as Error).message;
       } finally {
-        if (request === this.refreshVersion) this.busy = false;
+        if (request === this.refreshVersion[scope]) this.loading[scope] = false;
       }
     },
     openCreate() {
@@ -282,15 +340,26 @@ export default defineComponent({
         content: '',
         scope: this.activeScope
       };
-      this.editNote = '保存后需新开会话，记忆才会进入系统提示词。';
+      this.original = JSON.stringify(this.form);
+      this.conflict = null;
       this.view = 'edit';
     },
-    openDetail(item: MemoryItem) {
-      if (this.busy) return;
+    async openDetail(item: Pick<Summary, 'fileName' | 'scope'>) {
+      if (this.working) return;
+      this.working = true;
       this.notice = '';
       this.errorLine = '';
-      this.currentItem = item;
-      this.view = 'detail';
+      try {
+        this.currentItem = await aicode.invoke<MemoryItem>('pages.memory.read', {
+          scope: item.scope, fileName: item.fileName, root: this.roots[item.scope],
+          workspace: this.workspace, home: this.home, projectDir: this.projectDir
+        });
+        this.activeScope = item.scope;
+        this.conflict = null;
+        this.view = 'detail';
+      } catch (error) {
+        this.errorLine = (error as Error).message;
+      } finally { this.working = false; }
     },
     openEdit(item: MemoryItem | null) {
       if (!item) return;
@@ -301,7 +370,7 @@ export default defineComponent({
         content: item.content,
         scope: item.scope
       };
-      this.editNote = '保存后需新开会话，修改才会进入系统提示词。';
+      this.original = JSON.stringify(this.form);
       this.view = 'edit';
     },
     async save() {
@@ -315,7 +384,8 @@ export default defineComponent({
       this.saving = true;
       try {
         const scope = this.editingItem ? this.editingItem.scope : this.form.scope;
-        await aicode.invoke('pages.memory.save', {
+        const result = await aicode.invoke<Result>('pages.memory.save', {
+          root: this.editingItem?.root || this.roots[scope], version: this.editingItem?.version,
           scope,
           workspace: this.workspace,
           home: this.home,
@@ -325,13 +395,17 @@ export default defineComponent({
           content: this.form.content,
           fileName: this.editingItem?.fileName ?? ''
         });
-        this.notice = '已保存。新开会话后 AI 才会读到这条记忆。';
+        if (result.conflict) {
+          this.conflict = result;
+          this.$nextTick(() => this.$el.querySelector('.conflict')?.scrollIntoView());
+          return;
+        }
+        this.notice = result.warning || '已保存。新开会话后 AI 才会读到这条记忆。';
         this.editingItem = null;
         this.currentItem = null;
         this.view = 'list';
         this.activeScope = scope;
-        await this.refresh();
-        aicode.toast('已保存').catch(() => {});
+        this.refresh();
       } catch (error) {
         this.errorLine = (error as Error).message || String(error);
       } finally {
@@ -347,34 +421,36 @@ export default defineComponent({
       if (this.busy || (name === this.projectDir && !this.errorLine)) return;
       if (name !== this.projectDir) {
         this.projectDir = name;
-        this.projectItems = [];
+        this.items.project = [];
+        this.next.project = null;
+        this.roots.project = '';
         this.projectNote = '';
       }
-      await this.refresh();
+      await this.load('project');
     },
-    async removeItem(item: MemoryItem) {
+    async removeItem(item: Summary) {
       if (this.busy) return;
-      this.busy = true;
+      this.working = true;
       this.errorLine = '';
       try {
-        await aicode.invoke('pages.memory.remove', {
+        const { removed } = await aicode.invoke<{ removed: boolean }>('pages.memory.remove', {
+          root: this.roots[item.scope], version: item.version,
           scope: item.scope,
           workspace: this.workspace,
           home: this.home,
           projectDir: this.projectDir,
           fileName: item.fileName
         });
-        this.notice = `已删除「${item.name}」。`;
+        this.notice = removed ? `已删除「${item.name}」。` : '记忆已不存在。';
         if (this.currentItem?.fileName === item.fileName) {
           this.currentItem = null;
           this.view = 'list';
         }
-        await this.refresh();
-        aicode.toast('已删除').catch(() => {});
+        this.refresh();
       } catch (error) {
         this.errorLine = (error as Error).message || String(error);
       } finally {
-        this.busy = false;
+        this.working = false;
       }
     }
   }
@@ -414,6 +490,8 @@ export default defineComponent({
 .view :deep(.aicode-segmented) { height: auto; min-height: 48px; align-items: stretch; }
 .view :deep(.aicode-segment) { height: auto; padding: 8px 4px; }
 .view :deep(.aicode-segment[aria-pressed='true']) { color: var(--aicode-primary); }
+.conflict pre { white-space: pre-wrap; padding: 12px; background: var(--aicode-card-surface); }
+.top-action + .top-action { margin: 6px; }
 .summary {
   display: flex; justify-content: space-between; gap: 8px; padding: 0 4px; margin: 2px 0 -6px;
   font-size: calc(13px * var(--aicode-font-scale)); color: var(--aicode-on-surface-variant);

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, unlinkSync, copyFileSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -33,7 +33,14 @@ function toHostPath(containerPath) {
 }
 
 /** 模拟宿主 PluginHostPaths 的 host.fs.* 行为。 */
+let fault = '';
 function serveHost(method, params) {
+  if (method === 'host.fs.copy') {
+    assert.equal(params.overwrite, false);
+    copyFileSync(toHostPath(params.from), toHostPath(params.to), constants.COPYFILE_EXCL);
+    return { ok: true };
+  }
+  if (fault === method && params.path.endsWith('.md')) throw new Error('模拟宿主故障');
   const path_ = String(params.path ?? '');
   const target = toHostPath(path_);
   if (method === 'host.fs.read') {
@@ -141,15 +148,39 @@ try {
   assert.equal(global.items.length, 1);
   assert.equal(global.items[0].name, 'my pref');
   assert.equal(global.items[0].description, '一句话: 摘要');
-  assert.equal(global.items[0].content, '正文一\n正文二');
+  assert.ok(!('content' in global.items[0]));
 
   // 读原文
   const raw = await invoke('pages.memory.read', { scope: 'global', ...localArgs, fileName: 'my-pref.md' });
-  assert.match(raw.raw, /^---\nname: "my pref"\n/);
+  assert.equal(raw.content, '正文一\n正文二');
+  const base = { scope: 'global', ...localArgs, root: raw.root, version: raw.version, fileName: raw.fileName };
+  const original = readFileSync(file, 'utf8');
+  const rev = () => invoke('pages.memory.revision', base).then(result => result.signature);
+  const before = await rev();
+  for (const name of ['my pref', 'my-pref']) {
+    assert.equal((await invoke('pages.memory.save', { ...base, name, fileName: '' })).conflict, 'exists');
+    assert.equal(readFileSync(file, 'utf8'), original);
+  }
+  for (const edited of [original.replace('一', '二'), original + '!']) {
+    writeFileSync(file, edited);
+    assert.notEqual(before, await rev());
+    const changes = await invoke('pages.memory.save', { ...base, name: 'my pref', content: 'mine' });
+    assert.equal(changes.conflict, 'changed');
+    assert.equal(changes.disk, edited);
+    assert.equal(readFileSync(file, 'utf8'), edited);
+  }
+  writeFileSync(file, original);
+  await assert.rejects(invoke('pages.memory.save', { ...base, root: 'wrong', name: 'other' }), /目录已变化/);
+  const occupied = path.join(raw.root, 'occupied.md');
+  writeFileSync(occupied, 'old');
+  assert.equal((await invoke('pages.memory.save', { ...base, name: 'occupied' })).conflict, 'exists');
+  assert.equal(readFileSync(occupied, 'utf8'), 'old');
+  unlinkSync(occupied);
 
   // 编辑：改名会连带改文件名，旧文件应消失
   await invoke('pages.memory.save', {
     scope: 'global', ...localArgs,
+    version: raw.version, root: raw.root,
     name: 'renamed', description: '改了', content: '新正文', fileName: 'my-pref.md'
   });
   assert.ok(!existsSync(file), '旧文件名应被清理');
@@ -179,10 +210,21 @@ try {
   assert.equal(projectAfterCtx.items.length, 1);
   // 读与删除同样走 host.fs.*
   const projectRaw = await invoke('pages.memory.read', { scope: 'project', ...localArgs, fileName: 'proj-note.md' });
-  assert.match(projectRaw.raw, /name: "proj-note"/);
-  const removedProject = await invoke('pages.memory.remove', {
-    scope: 'project', ...localArgs, fileName: 'proj-note.md'
-  });
+  assert.equal(projectRaw.name, 'proj-note');
+  const projectArgs = { ...localArgs, ...projectRaw };
+  const edits = await Promise.all(['a', 'b'].map(content => invoke('pages.memory.save', { ...projectArgs, content })));
+  assert.equal(edits.filter(v => v.conflict === 'changed').length, 1);
+  const latest = await invoke('pages.memory.read', projectArgs);
+  const updated = { ...localArgs, ...latest };
+  fault = 'host.fs.stat';
+  await assert.rejects(invoke('pages.memory.remove', updated), /模拟宿主故障/);
+  fault = 'host.fs.delete';
+  const partial = await invoke('pages.memory.save', { ...updated, name: 'other' });
+  assert.match(partial.warning, /新文件已保存/);
+  assert.ok(existsSync(path.join(projectMemoryDir, 'other.md')));
+  fault = '';
+  const removedProject = await invoke('pages.memory.remove', updated);
+  assert.equal((await invoke('pages.memory.remove', updated)).removed, false);
   assert.equal(removedProject.removed, true);
   assert.ok(!existsSync(path.join(workspaceDir, '.aicode', 'memory', 'proj-note.md')));
 
@@ -193,7 +235,8 @@ try {
   );
 
   // 删除
-  await invoke('pages.memory.remove', { scope: 'global', ...localArgs, fileName: 'renamed.md' });
+  const renamed = await invoke('pages.memory.read', { ...base, fileName: 'renamed.md' });
+  await invoke('pages.memory.remove', { ...localArgs, ...renamed });
   global = await invoke('pages.memory.list', { scope: 'global', ...localArgs });
   assert.deepEqual(global.items, []);
 
@@ -230,6 +273,15 @@ try {
   });
   assert.equal(remoteAfterCtx.items.length, 1);
 
+  const big = 'x'.repeat(8192);
+  for (let i = 0; i < 300; i++) writeFileSync(path.join(raw.root, `${i}.md`), big);
+  const start = performance.now();
+  const first = await invoke('pages.memory.list', { scope: 'global', ...localArgs });
+  const bytes = Buffer.byteLength(JSON.stringify(first));
+  assert.equal(first.total, 300);
+  assert.equal(first.next, 24);
+  assert.ok(bytes < 8192 && first.items.every(i => !('content' in i)));
+  console.log(`300 × 8KiB 首批 ${first.items.length} 条，${bytes} 字节，${(performance.now() - start).toFixed(2)}ms`);
   console.log('端到端测试通过');
 } finally {
   child.stdin.end();

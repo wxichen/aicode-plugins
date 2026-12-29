@@ -7,7 +7,8 @@
  * - 正文取 frontmatter 之后、去掉首尾空白的内容。
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, renameSync, lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 export interface Memory {
@@ -22,18 +23,7 @@ export interface Memory {
 
 const MAX_DESCRIPTION_CHARS = 500;
 
-/** 与宿主 MemorySource.sanitizeName 一致：非字母数字且非 `-`/`_` 的字符替换为 `-`，去掉首尾 `-`。 */
-export function sanitizeName(raw: string): string {
-  const cleaned = Array.from(raw)
-    .map((ch) => (/[\p{L}\p{N}_-]/u.test(ch) ? ch : '-'))
-    .join('')
-    .replace(/^-+|-+$/g, '');
-  return cleaned.length > 0 ? cleaned : 'memory';
-}
-
-export function memoryFileName(name: string): string {
-  return `${sanitizeName(name)}.md`;
-}
+export { sanitizeName, memoryFileName } from '../filename';
 
 /** 与宿主 MemoryParser.format 一致；两个字段一律加引号并转义，避免冒号/引号破坏 frontmatter。 */
 export function formatMemory(name: string, description: string, content: string): string {
@@ -80,27 +70,11 @@ export function parseMemory(text: string, fileName: string, scope: 'global' | 'p
   };
 }
 
-export function listMemories(root: string, scope: 'global' | 'project'): Memory[] {
+export function memoryNames(root: string): string[] {
   if (!existsSync(root)) return [];
-  let names: string[];
-  try {
-    names = readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
-      .map((entry) => entry.name);
-  } catch {
-    return [];
-  }
-
-  return names
-    .map((fileName) => {
-      try {
-        return parseMemory(readFileSync(path.join(root, fileName), 'utf8'), fileName, scope);
-      } catch {
-        return null;
-      }
-    })
-    .filter((item): item is Memory => item !== null)
-    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+    .map((entry) => entry.name);
 }
 
 /** 只接受目录内已存在的 .md 文件名，杜绝页面传来的路径穿越。 */
@@ -114,13 +88,23 @@ export function safeFileName(fileName: string): string {
 
 export function readMemoryFile(root: string, fileName: string): string | null {
   const target = path.join(root, safeFileName(fileName));
-  if (!existsSync(target)) return null;
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('只能操作普通记忆文件');
   return readFileSync(target, 'utf8');
 }
 
-export function writeMemoryFile(root: string, fileName: string, text: string): void {
+export function writeMemoryFile(root: string, fileName: string, text: string, create: boolean): void {
   mkdirSync(root, { recursive: true });
-  writeFileSync(path.join(root, safeFileName(fileName)), text, { encoding: 'utf8', mode: 0o600 });
+  const target = path.join(root, safeFileName(fileName));
+  if (create) return writeFileSync(target, text, { flag: 'wx', mode: 0o600 });
+  const tmp = path.join(root, `.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 export function deleteMemoryFile(root: string, fileName: string): boolean {

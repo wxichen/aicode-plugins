@@ -224,8 +224,9 @@
             <div class="file-main">
               <span class="file-name">{{ job.name }}</span>
               <span class="file-meta">
-                {{ stateText(job.state) }} · {{ formatSize(job.received) }}
+                {{ stateText(job.state) }} · 已接收 {{ formatSize(job.received) }}
                 <template v-if="job.total > 0"> / {{ formatSize(job.total) }}</template>
+                <template v-else-if="job.state === 'downloading' || job.state === 'verifying'"> · 等待总量</template>
                 <template v-if="job.speed > 0"> · {{ formatSize(job.speed) }}/s</template>
                 <template v-if="job.engine"> · {{ job.engine }}</template>
                 <template v-if="job.connections"> · {{ job.connections }} 连接</template>
@@ -235,7 +236,7 @@
               </span>
             </div>
             <button
-              v-if="job.state === 'downloading' || job.state === 'queued'"
+              v-if="job.state === 'downloading' || job.state === 'queued' || job.state === 'preparing' || job.state === 'cancelling'"
               class="mini"
               :disabled="busy"
               @click="cancel(job.id)"
@@ -243,7 +244,7 @@
               取消
             </button>
           </div>
-          <div v-if="job.state === 'downloading'" class="progress" style="margin-top: 8px">
+          <div v-if="job.state === 'downloading' && job.total > 0" class="progress" style="margin-top: 8px">
             <div class="bar"><i :style="{ width: progressOf(job) + '%' }"></i></div>
           </div>
           <p v-if="job.error" class="hint err">{{ job.error }}</p>
@@ -305,7 +306,7 @@ interface Job {
   id: string;
   name: string;
   platform: string;
-  state: 'queued' | 'downloading' | 'done' | 'failed' | 'cancelled';
+  state: 'preparing' | 'queued' | 'downloading' | 'verifying' | 'cancelling' | 'done' | 'failed' | 'cancelled';
   total: number;
   received: number;
   speed: number;
@@ -428,7 +429,16 @@ function progressOf(job: Job): number {
 }
 
 function stateText(state: Job['state']): string {
-  return { queued: '排队中', downloading: '下载中', done: '已完成', failed: '失败', cancelled: '已取消' }[state];
+  return {
+    preparing: '准备中',
+    queued: '排队中',
+    downloading: '下载中',
+    verifying: '正在校验',
+    cancelling: '正在取消',
+    done: '已完成',
+    failed: '失败',
+    cancelled: '已取消'
+  }[state];
 }
 
 async function refreshStatus(): Promise<void> {

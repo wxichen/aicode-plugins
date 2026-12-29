@@ -143,7 +143,7 @@ export function resolveProject(workspace: string, home: string, projectDirName?:
 
   if (projectDirName) {
     const chosen = path.join(projectsRoot(), projectDirName);
-    return existsSync(chosen)
+    return workspacePath && !isLocalWorkspace(workspacePath, home) && projectCandidates(workspacePath).includes(projectDirName) && existsSync(chosen)
       ? { root: chosen, store: 'node', candidates: [], note: '' }
       : { root: null, store: 'node', candidates: [], note: `记忆目录不存在：${projectDirName}` };
   }

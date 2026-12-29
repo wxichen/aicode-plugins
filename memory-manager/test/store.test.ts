@@ -7,7 +7,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { formatMemory, listMemories, memoryFileName, safeFileName, sanitizeName } from '../src/handlers/store';
+import { formatMemory, memoryNames, parseMemory, readMemoryFile, writeMemoryFile, memoryFileName, safeFileName, sanitizeName } from '../src/handlers/store';
+
+function listMemories(root: string, scope: 'global' | 'project') {
+  return memoryNames(root).map(file => parseMemory(readMemoryFile(root, file)!, file, scope));
+}
 
 function freshRoot(): string {
   return mkdtempSync(path.join(tmpdir(), 'memory-test-'));
@@ -73,6 +77,11 @@ try {
   assert.throws(() => safeFileName('/abs/path.md'));
   assert.throws(() => safeFileName('no-extension'));
   assert.equal(safeFileName('ok.md'), 'ok.md');
+  writeMemoryFile(root, 'ok.md', 'first', true);
+  assert.throws(() => writeMemoryFile(root, 'ok.md', 'second', true), /EEXIST/);
+  assert.equal(readMemoryFile(root, 'ok.md'), 'first');
+  writeMemoryFile(root, 'ok.md', 'edited', false);
+  assert.equal(readMemoryFile(root, 'ok.md'), 'edited');
 
   // CRLF 文件按 LF 解析，不应把 \r 留在正文里
   writeFileSync(path.join(root, 'crlf.md'), '---\r\nname: crlf\r\n---\r\nbody\r\n');
