@@ -1,5 +1,5 @@
 const plugins = {
-  'wxichen.dsh-pet':'桌宠', 'wxichen.bohrium-gateway':'Bohrium Gateway',
+  'wxichen.dsh-pet':'桌宠',
   'wxichen.guizang-design':'归藏设计', 'wxichen.imbridge':'IM 桥接', 'wxichen.memory':'记忆管理',
   'wxichen.perks':'福利中心', 'wxichen.remote-exec':'远程执行',
   'wxichen.tokens':'密钥管理', 'wxichen.yunget':'云盘'

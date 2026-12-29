@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
-import { FEEDBACK_ENDPOINT } from './config';
+import { address, FEEDBACK_ENDPOINT, LEGACY_FEEDBACK_ENDPOINT, sameFeedbackService } from './config';
+import { createPicker } from './picker';
 
 const contract: {
   checks: Record<string,string>;
@@ -16,21 +17,21 @@ type Result={check:string;ok:boolean};
 type Event=Result & {plugin:string;version:string;app:string;sdk:number;id:string;channel:'quality'|'error';instance:string;day:number;count:number};
 type Receipt={ticket:string;secret:string};
 interface State {
-  endpoint:string; errors:boolean; quality:boolean;
+  endpoint:string; endpointVersion:number; errors:boolean; quality:boolean;
   rotated:number; errorId:string; qualityId:string; events:Event[]; tickets:Receipt[];
 }
 const key='wxichen.quality.v1';
 const day=()=>Math.floor(Date.now()/86400000);
 const uuid=()=>randomBytes(16).toString('hex');
-function address(raw:unknown):string{
-  if(!raw)return '';
-  try{
-    const u=new URL(String(raw));
-    const base=u.origin+u.pathname.replace(/\/$/,'');
-    if((u.protocol==='https:' || (u.protocol==='http:' && ['127.0.0.1','localhost'].includes(u.hostname)))
-      && !u.username && !u.password && !u.search && !u.hash && /^\/(?:feedback\/?)?$/.test(u.pathname) && base.length<=240)return base;
-  }catch{}
-  throw Error('请填写 HTTPS 站点根地址或 /feedback 地址，不要带账号、参数或密钥');
+function networkError(error:unknown){
+  const e=error as {code?:string;message?:string};
+  const reason=`${e?.code||''} ${e?.message||error}`;
+  if(/ECONNRESET|connection[_ ]reset|连接重置|连接被重置/i.test(reason))return Error('反馈连接被重置，请切换网络或检查代理');
+  if(/timeout|timed?[_ ]?out|超时/i.test(reason))return Error('反馈请求超时，请检查网络后重试');
+  if(/certificate|certpath|trust anchor|peer not authenticated|证书/i.test(reason))return Error('反馈服务证书验证失败，请检查设备时间和服务地址');
+  if(/SSL|TLS|handshake/i.test(reason))return Error('无法与反馈服务建立安全连接，请检查网络和服务地址');
+  if(/unknownhost|unable to resolve host|ENOTFOUND|EAI_AGAIN|域名解析/i.test(reason))return Error('反馈服务域名解析失败，请检查网络和服务地址');
+  return Error('无法连接反馈服务，请检查网络和服务地址');
 }
 let record:(check:string,ok:boolean)=>void=()=>{};
 export function measure(check:string,ok:boolean){record(check,ok);}
@@ -39,7 +40,7 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
   const call=host as Call;
   const base={plugin:meta.id,version:meta.version};
   const latest=new Map<string,boolean>();
-  const initial:State={endpoint:address(FEEDBACK_ENDPOINT),errors:false,quality:false,rotated:0,errorId:'',qualityId:'',events:[],tickets:[]};
+  const initial:State={endpoint:address(FEEDBACK_ENDPOINT),endpointVersion:2,errors:false,quality:false,rotated:0,errorId:'',qualityId:'',events:[],tickets:[]};
   let state:State|undefined,reading:Promise<State>|undefined;
   let pending=Promise.resolve(),sending:Promise<void>|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined,backoff=0;
@@ -54,10 +55,12 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
       }) as {value?:string};
       if(!stored?.value)return state={...initial};
       const v=JSON.parse(stored.value) as State;
-      const endpoint=address(v.endpoint);
+      const saved=address(v.endpoint);
+      // 旧版默认地址只迁移一次，之后明确选回 443 的设置应保留。
+      const endpoint=!v.endpointVersion && saved===LEGACY_FEEDBACK_ENDPOINT?initial.endpoint:saved;
       const errors=!!endpoint && v.errors===true,quality=!!endpoint && v.quality===true;
       const events=v.events.filter(e=>contract.validEvent(e)&&e.plugin===meta.id&&e.day>=day()-6&&e.day<=day()&&(e.channel==='quality'?quality:errors)).slice(-80);
-      return state={endpoint,errors,quality,rotated:v.rotated,errorId:v.errorId,qualityId:v.qualityId,events,tickets:v.tickets.slice(-12)};
+      return state={endpoint,endpointVersion:initial.endpointVersion,errors,quality,rotated:v.rotated,errorId:v.errorId,qualityId:v.qualityId,events,tickets:v.tickets.slice(-12)};
     })().finally(()=>{reading=undefined});
     return reading;
   }
@@ -80,10 +83,15 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
   async function request(endpoint:string,route:string,body?:unknown){
     if(!endpoint)throw Error('请先保存反馈服务地址');
     const response=await call('host.http.request',{url:endpoint+'/v1/'+route,method:body?'POST':'GET',headers:{'Content-Type':'application/json'},
-      ...(body?{body:JSON.stringify(body)}:{}),timeout:8}).catch(()=>null) as {status:number;body:string;truncated?:boolean}|null;
-    if(response?.status===429)throw Error('操作频繁，请一分钟后再试');
-    if(response?.status===404 && route==='lookup')throw Error('没有匹配的反馈，或凭证不正确');
-    if(!response || response.status!==200 || response.truncated)throw Error('反馈服务未响应，请检查地址和网络');
+      ...(body?{body:JSON.stringify(body)}:{}),timeout:8}).catch(e=>{throw networkError(e)}) as {status:number;body:string;truncated?:boolean}|null;
+    if(!response?.status)throw Error('未收到反馈服务的响应，请检查网络和服务地址');
+    const {status}=response;
+    if(status===429)throw Error('操作频繁，请一分钟后再试');
+    if(status===404 && route==='lookup')throw Error('没有匹配的反馈，或凭证不正确');
+    if(status===413)throw Error('反馈内容过大（HTTP 413），请缩小截图或精简描述');
+    if(status>=500)throw Error(`反馈服务暂时不可用（HTTP ${status}），请稍后再试`);
+    if(status!==200)throw Error(`反馈请求失败（HTTP ${status}），请检查服务地址和提交内容`);
+    if(response.truncated)throw Error('反馈服务返回的内容过大，响应已被截断');
     let result;
     try{result=JSON.parse(response.body)}catch{}
     if(result?.ok!==true)throw Error('反馈服务未确认接收');
@@ -156,14 +164,19 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
     return {...base,checks:contract.checks,errors:s.errors,quality:s.quality,endpoint:s.endpoint,pending:s.events.length,
       tickets:s.tickets.map(t=>t.ticket).reverse(),paused:backoff>0};
   };
+  const picker=createPicker();
   const handlers:Record<string,(args:Args)=>Promise<unknown>>={
+    'ui.feedback.pick':picker.start,
+    'ui.feedback.pickResult':picker.result,
     'ui.feedback.status':status,
     'ui.feedback.settings':async a=>{
       const endpoint=address(a.endpoint),quality=a.quality===true,errors=a.errors===true;
       if((quality||errors)&&!endpoint)throw Error('请先填写反馈服务地址');
-      epoch++;counts.clear();backoff=0;
+      backoff=0;
       await mutate(v=>{
-        if(v.endpoint!==endpoint){Object.assign(v,{...initial,events:[],tickets:[]})}
+        const same=sameFeedbackService(v.endpoint,endpoint);
+        if(!same || quality!==v.quality || errors!==v.errors){epoch++;counts.clear()}
+        if(!same){Object.assign(v,{...initial,events:[],tickets:[]})}
         v.endpoint=endpoint;v.errors=errors;v.quality=quality;
         if(!quality)v.qualityId='';if(!errors)v.errorId='';
         v.events=v.events.filter(e=>e.channel==='quality'?quality:errors);
@@ -197,7 +210,7 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
       const {ticket,secret}=await request(endpoint,'feedback',{...base,kind:String(a.kind),frequency:String(a.frequency),content,diagnostic:a.diagnostic,image:a.image});
       if(!/^[A-F0-9]{16}$/.test(ticket)||!/^[A-Za-z0-9_-]{32}$/.test(secret))throw Error('服务未返回有效编号');
       let saved=false;
-      await mutate(v=>{if(v.endpoint===endpoint){v.tickets=[...v.tickets,{ticket,secret}].slice(-12);saved=true}}).catch(()=>{saved=false});
+      await mutate(v=>{if(sameFeedbackService(v.endpoint,endpoint)){v.tickets=[...v.tickets,{ticket,secret}].slice(-12);saved=true}}).catch(()=>{saved=false});
       return {ticket,secret,saved};
     },
     'ui.feedback.lookup':async a=>{

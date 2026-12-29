@@ -497,19 +497,20 @@ export default defineComponent({
   font-size: calc(13px * var(--aicode-font-scale)); color: var(--aicode-on-surface-variant);
   font-variant-numeric: tabular-nums;
 }
-.list :deep(.aicode-row) { padding: 14px; }
-.list :deep(.aicode-row-main) { gap: 4px; }
+.list :deep(.aicode-row) { min-height: 60px; padding: 11px 13px; }
+.list :deep(.aicode-row-main) { gap: 3px; }
 .list :deep(.aicode-row-icon) {
-  width: 36px; height: 36px; border-radius: 11px; margin-right: 10px;
+  width: 34px; height: 34px; border-radius: 10px; margin-right: 10px;
   color: var(--aicode-primary); background: var(--aicode-primary-soft);
 }
-.list :deep(.aicode-row-icon svg) { width: 19px; height: 19px; }
 .list :deep(.aicode-row-title) { font-weight: 600; }
-.list :deep(.aicode-row-subtitle) {
-  font-size: calc(13px * var(--aicode-font-scale)); white-space: normal; line-height: 1.55;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+.list .aicode-divider { margin-left: 57px; }
+.list :deep(.aicode-swipe-action) {
+  width: 88px; height: 50px; right: 12px; margin-block: auto;
+  border: none; background: #cf343e; gap: 5px; white-space: nowrap;
 }
-.list .aicode-divider { margin-left: 60px; }
+.list :deep(.aicode-swipe-icon) { display: flex; }
+.list :deep(.aicode-row-icon svg), .list :deep(.aicode-swipe-action svg) { width: 18px; height: 18px; }
 .list :deep(.aicode-empty) { padding: 36px 20px; text-align: center; }
 .detail :deep(.aicode-info-row > span:first-child) { flex: none; }
 .detail :deep(pre) { overflow-x: auto; }
