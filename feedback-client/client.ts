@@ -189,8 +189,9 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
     },
     'ui.feedback.inspect':async()=>{
       const results=new Map(latest);
-      if(!results.has('handler'))results.set('handler',true);
-      for(const r of await inspect?.()||[])if(contract.known(contract.checks,r.check))results.set(r.check,r.ok);
+      // 启动钩子返回时连接可能尚未完成，这两个插件以实时状态为准。
+      if(meta.id==='wxichen.imbridge'||meta.id==='wxichen.perks')results.delete('startup');
+      for(const r of await inspect?.()||[])if(contract.known(contract.checks,r.check)&&typeof r.ok==='boolean')results.set(r.check,r.ok);
       return {...await platform(),results:Array.from(results,([check,ok])=>({check,ok}))};
     },
     'ui.feedback.retry':async()=>{await drain();await flush();return status()},
@@ -204,6 +205,7 @@ export function createClient(meta:Meta,host:unknown,inspect?:()=>Promise<Result[
       if(!endpoint||a.endpoint!==endpoint||a.confirmed!==true)throw Error('请核对目标地址并确认发送');
       const content=typeof a.content==='string'?a.content.trim():'';
       if(content.length<4||content.length>4000)throw Error('请填写 4–4000 字的问题描述');
+      if(a.diagnostic!==null && a.includeDiagnostic!==true)throw Error('请先勾选附带本机自检结果');
       if(a.diagnostic!==null&&!contract.validReport(a.diagnostic))throw Error('请重新生成脱敏诊断');
       if(!['bug','suggestion','compatibility','other'].includes(String(a.kind))||!['always','sometimes','once','unknown'].includes(String(a.frequency)))throw Error('请检查问题分类');
       if(a.image!==null && (typeof a.image!=='string'||a.image.length>420000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(a.image)))throw Error('请重新选择图片');

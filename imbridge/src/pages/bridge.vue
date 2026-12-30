@@ -103,11 +103,11 @@
             variant="primary"
             compact
             :disabled="busy"
-            @click="accountAction(account.id, account.connected ? 'connect' : 'connect')"
+            @click="accountAction(account.id, 'connect')"
           >
-            {{ account.connected ? '重新连接' : '连接' }}
+            {{ account.running ? '重新连接' : '连接' }}
           </aicode-button>
-          <aicode-button v-if="account.connected" compact :disabled="busy" @click="accountAction(account.id, 'disconnect')">
+          <aicode-button v-if="account.running" compact :disabled="busy" @click="accountAction(account.id, 'disconnect')">
             断开
           </aicode-button>
           <aicode-button compact :aria-expanded="!!expanded[account.id]" @click="toggleDetail(account.id)">
@@ -620,10 +620,11 @@ function accountFlowImage(account: AccountView): string {
 
 /** 账号卡右上角的状态：一句短语 + 一个颜色点，不再堆徽标。 */
 function stateText(account: AccountView): string {
-  if (account.status === 'error') return account.kind === 'weixin' ? '需重新扫码' : '出错';
   if (account.connected) return '已连接';
   if (account.status === 'connecting') return '连接中';
-  if (accountFlow(account).phase === 'confirmed') return '登录成功';
+  if (account.status === 'disconnected' || account.status === 'error') return account.running ? '等待重连' : '出错';
+  if (account.status === 'stopped') return '已断开';
+  if (account.kind === 'weixin' && !account.hasCredential && account.error.includes('失效')) return '需重新扫码';
   if (!hasCredential(account)) return '未配置';
   return account.enabled ? '未连接' : '未启用';
 }
@@ -631,7 +632,7 @@ function stateText(account: AccountView): string {
 function stateClass(account: AccountView): Record<string, boolean> {
   return {
     ok: account.connected,
-    err: account.status === 'error',
+    err: account.status === 'error' || account.status === 'disconnected',
     busy: account.status === 'connecting'
   };
 }

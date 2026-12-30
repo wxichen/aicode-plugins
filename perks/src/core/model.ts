@@ -128,7 +128,7 @@ export function normalizeManifest(raw: unknown): NormalizeResult {
   return {
     manifest: {
       schema: 1,
-      updatedAt: str(input.updatedAt, 64) || new Date().toISOString(),
+      updatedAt: str(input.updatedAt, 64),
       items
     },
     error: ''

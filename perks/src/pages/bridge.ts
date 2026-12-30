@@ -3,10 +3,8 @@
  * 远程地址由插件内置常量提供，用户无需配置；失败时静默回退到缓存或内置清单。
  */
 import { builtinManifest } from '../core/builtin';
-import { loadMirrorBases, manifestCandidates, MIRROR_TIMEOUT_SECONDS } from '../core/mirrors';
 import {
   loadSettings,
-  pullManifest,
   readCache,
   readSynced,
   saveSettings,
@@ -14,7 +12,6 @@ import {
   writeSynced
 } from '../core/store';
 import { planProviderSync, sanitizeModelName, syncTargetOf } from '../core/sync';
-import { diffNewPerks, readNotifiedIds, writeNotifiedIds } from '../core/notify';
 import type { PerkCache, PerkItem, PerksManifest, PerksSettings } from '../core/types';
 import {
   CACHE_PATH,
@@ -32,13 +29,8 @@ export interface LoadedState {
   /** 是否刚从远程成功同步过（用于「已同步」标记）。 */
   justSynced: boolean;
   settings: PerksSettings;
-  /** 本次自动刷新新增的福利标题。 */
-  added?: string[];
+  needsRefresh?: boolean;
 }
-
-const httpLike = {
-  request: (options: Parameters<typeof aicode.http.request>[0]) => aicode.http.request(options)
-};
 
 const fsLike = {
   read: (path: string) => aicode.fs.read(path),
@@ -80,30 +72,21 @@ export function addedPerkToast(titles: string[]): string {
  */
 export async function refreshRemote(cache: PerkCache | null, settings: PerksSettings): Promise<RefreshOutcome> {
   try {
-    // 先从 git.hiwiki.org 的镜像测速列表选最快镜像，失败自动回退静态候选。
-    const mirrorBases = await loadMirrorBases(httpLike);
-    const result = await pullManifest(
-      { http: httpLike, fs: fsLike, cachePath: CACHE_PATH, timeoutSeconds: MIRROR_TIMEOUT_SECONDS },
-      manifestCandidates(mirrorBases)
-    );
-    const beforeIds = cache ? cache.manifest.items.map((item) => item.id) : [];
-    const notifiedIds = await readNotifiedIds(fsLike);
-    const diff = diffNewPerks(result.cache.manifest, beforeIds, notifiedIds);
-    const added = diff.titles;
-    if (added.length > 0 || beforeIds.length === 0) {
-      await writeNotifiedIds(fsLike, diff.ids).catch(() => {});
-    }
+    const result = await aicode.invoke<{ ok: boolean; added?: string[] }>('sync.page', {});
+    const fresh = result.ok && await loadCache();
+    if (!fresh) throw new Error('清单同步失败');
+    const added = result.added ?? [];
     const nextSettings: PerksSettings = {
       lastSyncOk: true,
-      lastSyncAt: result.cache.fetchedAt
+      lastSyncAt: fresh.fetchedAt
     };
     await persistSettings(nextSettings).catch(() => {});
     return {
       ok: true,
       added,
       state: {
-        manifest: result.cache.manifest,
-        fetchedAt: result.cache.fetchedAt,
+        manifest: fresh.manifest,
+        fetchedAt: fresh.fetchedAt,
         source: 'remote',
         justSynced: true,
         settings: nextSettings
@@ -129,23 +112,16 @@ export async function refreshRemote(cache: PerkCache | null, settings: PerksSett
   }
 }
 
-/**
- * 页面打开时调用：先看缓存，超过刷新间隔或没有缓存时尝试拉远程；
- * 拉取失败不影响展示，用缓存或内置清单。
- */
 export async function loadInitialState(): Promise<LoadedState> {
   const [settings, cache] = await Promise.all([loadPluginSettings(), loadCache()]);
-  if (!shouldRefresh(cache, Date.now())) {
-    return {
-      manifest: cache?.manifest ?? builtinManifest,
-      fetchedAt: cache?.fetchedAt ?? 0,
-      source: cache ? 'cache' : 'builtin',
-      justSynced: false,
-      settings
-    };
-  }
-  const outcome = await refreshRemote(cache, settings);
-  return { ...outcome.state, added: outcome.added };
+  return {
+    manifest: cache?.manifest ?? builtinManifest,
+    fetchedAt: cache?.fetchedAt ?? 0,
+    source: cache ? 'cache' : 'builtin',
+    justSynced: false,
+    needsRefresh: shouldRefresh(cache, Date.now()),
+    settings
+  };
 }
 
 export interface ImportOutcome {
@@ -189,19 +165,23 @@ export async function importToProvider(item: PerkItem, providerId: string): Prom
     const synced = await readSynced(aicode.secrets, SYNCED_SECRET_KEY);
     const previous = synced[target.providerId] ?? [];
     const plan = planProviderSync({ ...target, providerId, previous });
-    let models: string[] = [];
+    if (plan.key) {
+      const confirmed = await aicode.providers.setApiKey(providerId, plan.key);
+      if (confirmed?.hasKey !== true) throw new Error('AiCode 未确认 Key 写入，请检查提供商后重试');
+    }
+    let { models } = await aicode.providers.listModels(providerId);
+    const managed = plan.add.filter(id => previous.includes(id) || !models.includes(id));
     for (const model of plan.add) {
-      const result = await aicode.providers.addModel(providerId, model);
-      models = result.models;
+      if (models.includes(model)) continue;
+      ({ models } = await aicode.providers.addModel(providerId, model));
+      if (!models.includes(model)) throw new Error('AiCode 未确认模型写入');
     }
     for (const model of plan.remove) {
-      const result = await aicode.providers.deleteModel(providerId, model);
-      models = result.models;
+      if (!models.includes(model)) continue;
+      ({ models } = await aicode.providers.deleteModel(providerId, model));
+      if (models.includes(model)) throw new Error('旧模型清理未完成');
     }
-    if (plan.key) {
-      await aicode.providers.setApiKey(providerId, plan.key);
-    }
-    synced[target.providerId] = plan.add;
+    synced[target.providerId] = managed;
     // 同步记录只是用于清理旧模型，加密存储写入失败不应把已经成功的导入报成失败。
     await writeSynced(aicode.secrets, synced, SYNCED_SECRET_KEY).catch(() => {});
     const parts = [plan.add.length > 0 ? `已同步 ${plan.add.length} 个模型` : '模型已是最新'];

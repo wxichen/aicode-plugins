@@ -399,6 +399,7 @@ export class WeixinChannel {
   private credential: WeixinCredential;
   private deps: WeixinChannelDeps;
   private running = false;
+  private connected = false;
   private abort: AbortController | null = null;
   private statusListener: StatusListener | null = null;
   private messageListeners: MessageListener[] = [];
@@ -440,6 +441,7 @@ export class WeixinChannel {
   }
 
   private setStatus(state: string, detail?: string): void {
+    this.connected = state === 'connected';
     this.statusListener?.(state, detail);
   }
 
@@ -448,7 +450,7 @@ export class WeixinChannel {
   }
 
   isConnected(): boolean {
-    return this.running;
+    return this.running && this.connected;
   }
 
   private get baseUrl(): string {
@@ -518,7 +520,7 @@ export class WeixinChannel {
 
   // -- 收发 ----------------------------------------------------------------
 
-  private async getUpdates(signal: AbortSignal): Promise<GetUpdatesResp> {
+  private async getUpdates(signal: AbortSignal): Promise<GetUpdatesResp | null> {
     try {
       const text = await this.request({
         endpoint: 'ilink/bot/getupdates',
@@ -526,11 +528,16 @@ export class WeixinChannel {
         timeoutMs: this.nextPollTimeoutMs,
         signal
       });
-      return this.parse<GetUpdatesResp>(text, 'getUpdates');
+      const resp = this.parse<GetUpdatesResp>(text, 'getUpdates');
+      if (!resp || (resp.msgs != null && !Array.isArray(resp.msgs)) ||
+          (resp.ret == null && resp.errcode == null && !resp.msgs && resp.get_updates_buf == null)) {
+        throw new WeixinApiError(-1, '微信轮询响应异常');
+      }
+      return resp;
     } catch (error) {
-      // 长轮询到点没有新消息属正常情况，返回空结果让循环继续
+      // 本机长轮询到期并不代表服务端已确认登录。
       if (error instanceof Error && error.name === 'AbortError' && !signal.aborted) {
-        return { ret: 0, msgs: [] };
+        return null;
       }
       throw error;
     }
@@ -677,15 +684,20 @@ export class WeixinChannel {
     this.abort = controller;
     let failures = 0;
 
-    while (this.running) {
-      let resp: GetUpdatesResp;
+    while (!controller.signal.aborted) {
+      let resp: GetUpdatesResp | null;
       try {
         resp = await this.getUpdates(controller.signal);
+        if (controller.signal.aborted) break;
+        if (!resp) {
+          this.setStatus('connecting');
+          continue;
+        }
       } catch (error) {
-        if (!this.running) break;
+        if (controller.signal.aborted) break;
         failures += 1;
-        const detail = error instanceof Error ? error.message : String(error);
-        this.setStatus('error', detail.slice(0, 200));
+        const detail = error instanceof WeixinApiError && error.code > 0 ? `HTTP ${error.code}` : '请检查网络或服务响应';
+        this.setStatus('error', `微信轮询失败，${detail}`);
         await sleep(failures >= MAX_CONSECUTIVE_FAILURES ? BACKOFF_DELAY_MS : RETRY_DELAY_MS, controller.signal);
         if (failures >= MAX_CONSECUTIVE_FAILURES) failures = 0;
         continue;
@@ -705,7 +717,7 @@ export class WeixinChannel {
           break;
         }
         failures += 1;
-        this.setStatus('error', failure.message.slice(0, 200));
+        this.setStatus('error', `微信轮询失败，错误码 ${failure.code}`);
         await sleep(failures >= MAX_CONSECUTIVE_FAILURES ? BACKOFF_DELAY_MS : RETRY_DELAY_MS, controller.signal);
         if (failures >= MAX_CONSECUTIVE_FAILURES) failures = 0;
         continue;
@@ -719,6 +731,8 @@ export class WeixinChannel {
       }
 
       for (const raw of resp.msgs ?? []) {
+        if (controller.signal.aborted) return;
+        if (!raw) continue;
         const key = raw.message_id ?? (raw.seq != null ? String(raw.seq) : '');
         if (!this.firstTime(key)) continue;
 
@@ -729,6 +743,7 @@ export class WeixinChannel {
           this.log(`解析消息失败: ${error instanceof Error ? error.message : String(error)}`, 'warn');
           continue;
         }
+        if (controller.signal.aborted) return;
         if (!inbound) continue;
 
         // 派发后立刻回去收下一条：处理一条消息要等整轮 AI 执行，不能卡住长轮询

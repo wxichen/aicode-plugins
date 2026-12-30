@@ -18,7 +18,7 @@
           <span v-if="fetchedText" class="list-updated">{{ fetchedText }}</span>
         </div>
       </div>
-      <aicode-icon-button class="refresh" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh">
+      <aicode-icon-button class="refresh" :label="refreshing ? '刷新中' : '刷新'" :disabled="refreshing" @click="refresh()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" :class="{ 'spin': refreshing }">
           <polyline points="23 4 23 10 17 10"></polyline>
@@ -195,6 +195,7 @@
               </div>
             </template>
             <p v-if="quworkState?.providerError" class="detail-note" role="alert">{{ quworkState.providerError }}</p>
+            <p v-if="quworkState?.modelError" class="detail-note" role="alert">{{ quworkState.modelError }}</p>
             <p v-if="quworkMessage" class="detail-note" role="status">{{ quworkMessage }}</p>
             <div v-if="quworkAccounts.length" class="action-grid detail-actions">
               <aicode-button compact @click="quworkAddAccount">
@@ -315,6 +316,7 @@ interface QuworkState {
   error: string;
   providerReady: boolean;
   providerError: string;
+  modelError: string;
   account: QuworkPublicAccount;
   accounts: QuworkPublicAccount[];
   models: Array<{ id: string; name: string }>;
@@ -503,7 +505,7 @@ async function loadProviderModels(providerId: string): Promise<void> {
   if (request === modelsRequest && current.value?.providerId === providerId) importedModels.value = models;
 }
 
-async function refresh(): Promise<void> {
+async function refresh(automatic = false): Promise<void> {
   if (refreshing.value || !state.value) return;
   refreshing.value = true;
   try {
@@ -512,7 +514,9 @@ async function refresh(): Promise<void> {
       ? { manifest: state.value.manifest, fetchedAt: state.value.fetchedAt, source: state.value.source }
       : null;
     const outcome = await refreshRemote(cache, state.value.settings);
+    if (disposed) return;
     state.value = outcome.state;
+    if (automatic && !outcome.added.length) return;
     if (!outcome.ok) {
       aicode.toast('刷新失败，已保留当前清单').catch(() => {});
     } else if (outcome.added.length > 0) {
@@ -606,10 +610,19 @@ async function quworkSetAutoCheckin(enabled: boolean): Promise<void> {
   }
 }
 
-async function loadQuworkState(): Promise<void> {
+function ensureQuwork(): void {
+  if (quworkBusy.value) return;
+  if (view.value === 'detail' && current.value?.kind === 'gateway') {
+    void loadQuworkState(false);
+  } else {
+    void aicode.invoke('quwork.ensure', {}).catch(() => {});
+  }
+}
+
+async function loadQuworkState(resyncProvider = true): Promise<void> {
   const request = ++quworkRequest;
   try {
-    const state = await aicode.invoke<QuworkState>('quwork.state', {});
+    const state = await aicode.invoke<QuworkState>('quwork.state', { resyncProvider });
     if (request === quworkRequest) quworkState.value = state;
   } catch {
     if (request === quworkRequest) {
@@ -806,12 +819,10 @@ function tick(): void {
 }
 
 onMounted(async () => {
+  ensureQuwork();
   state.value = await loadInitialState();
   if (disposed) return;
-  if (state.value.justSynced && state.value.source === 'remote' && state.value.added && state.value.added.length > 0) {
-    // 打开页面时那次自动拉取发现新增福利，也用页面内 toast 提醒
-    aicode.toast(addedPerkToast(state.value.added)).catch(() => {});
-  }
+  if (state.value.needsRefresh) void refresh(true);
   timer = setInterval(tick, 60000);
   backStop = await aicode.ui.onBack(() => handleBack());
   if (disposed) {
@@ -822,6 +833,7 @@ onMounted(async () => {
     if (event.name === 'ui.lifecycle' && event.payload && typeof event.payload === 'object'
       && (event.payload as { reason?: string }).reason === 'resumed') {
       tick();
+      ensureQuwork();
     }
   });
 });

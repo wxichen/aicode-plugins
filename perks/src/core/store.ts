@@ -110,7 +110,8 @@ export async function pullManifest(deps: FetchDeps, urls: string | string[]): Pr
       const parsed = parseManifestText(response.body);
       if (!parsed.manifest) throw new Error(parsed.error || '清单格式不正确');
       const remoteUpdatedAt = manifestUpdatedAtMs(parsed.manifest);
-      if (existingUpdatedAt > 0 && remoteUpdatedAt > 0 && remoteUpdatedAt < existingUpdatedAt) {
+      if (!remoteUpdatedAt || !parsed.manifest.items.length) throw new Error('清单缺少有效日期或福利条目');
+      if (remoteUpdatedAt < existingUpdatedAt) {
         throw new Error(`stale manifest (updatedAt ${parsed.manifest.updatedAt})`);
       }
       if (!best || remoteUpdatedAt > best.updatedAt) {
@@ -126,12 +127,14 @@ export async function pullManifest(deps: FetchDeps, urls: string | string[]): Pr
     }
   }
   if (!best) throw new Error(errors.join('；'));
-  const now = (deps.now ?? Date.now)();
-  const cache: PerkCache = { manifest: best.manifest, fetchedAt: now, source: best.url };
-  await deps.fs.write(deps.cachePath ?? 'data://cache.json', JSON.stringify(cache));
-  const warnings: string[] = [];
-  if (best.manifest.items.length === 0) warnings.push('远程清单没有福利条目');
-  return { cache, usedUrl: best.url, warnings };
+  const path = deps.cachePath ?? 'data://cache.json';
+  const latest = await readCache(deps.fs, path);
+  if (latest && manifestUpdatedAtMs(latest.manifest) > best.updatedAt) {
+    return { cache: latest, usedUrl: latest.source, warnings: [] };
+  }
+  const cache: PerkCache = { manifest: best.manifest, fetchedAt: (deps.now ?? Date.now)(), source: best.url };
+  await deps.fs.write(path, JSON.stringify(cache));
+  return { cache, usedUrl: best.url, warnings: [] };
 }
 
 export async function readCache(fs: FsLike, path = 'data://cache.json'): Promise<PerkCache | null> {
@@ -146,7 +149,7 @@ export async function readCache(fs: FsLike, path = 'data://cache.json'): Promise
     if (!parsed || typeof parsed !== 'object') return null;
     const input = parsed as Record<string, unknown>;
     const manifest = normalizeManifest(input.manifest).manifest;
-    if (!manifest) return null;
+    if (!manifest || !manifestUpdatedAtMs(manifest) || !manifest.items.length) return null;
     const fetchedAt = typeof input.fetchedAt === 'number' && Number.isFinite(input.fetchedAt)
       ? input.fetchedAt
       : 0;

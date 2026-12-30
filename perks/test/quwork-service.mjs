@@ -56,6 +56,7 @@ const upstream = http.createServer((req, res) => {
       return;
     }
     if (req.url.startsWith('/api/user/self')) {
+      if (pointsDown) return reply(503, { success: false });
       reply(200, {
         success: true,
         data: {
@@ -97,6 +98,7 @@ const upstream = http.createServer((req, res) => {
       return;
     }
     if (req.url.endsWith('/v1/models')) {
+      if (liveModels) return liveModels(reply);
       reply(200, { data: [{ id: 'deepseek-flash' }, { id: 'qwen3.8-max' }, { id: 'not-in-static-list' }] });
       return;
     }
@@ -172,9 +174,15 @@ const secrets = new Map();
 const providerCalls = [];
 let providerKey = '';
 let failGatewayRead = false;
+let failAccountRead = false;
+let pointsDown = false;
+let failAdd = false;
+let liveModels;
+let configured = [];
 let manifestProvider = false;
 globalThis.__hostCall = async (method, params) => {
   if (method === 'host.secrets.get') {
+    if (failAccountRead && params.key === 'quwork.account.A') throw new Error('offline');
     if (failGatewayRead && params.key === 'quwork.gateway') throw new Error('storage unavailable');
     return { value: secrets.get(params.key) || '' };
   }
@@ -192,13 +200,27 @@ globalThis.__hostCall = async (method, params) => {
     providerKey = params.apiKey;
     return { hasKey: Boolean(providerKey) };
   }
-  if (method === 'host.providers.listModels') return { providerId: params.providerId, models: [], selectedModel: '' };
-  if (method === 'host.providers.addModel') { providerCalls.push(['addModel', params.providerId, params.model]); return { models: [params.model], selectedModel: params.model }; }
-  if (method === 'host.providers.deleteModel') { providerCalls.push(['deleteModel', params.providerId, params.model]); return { removed: true }; }
+  if (method === 'host.providers.listModels') return { providerId: params.providerId, models: [...configured], selectedModel: '' };
+  if (method === 'host.providers.addModel' && failAdd) throw new Error('offline');
+  if (method === 'host.providers.addModel') {
+    if (!configured.includes(params.model)) configured.push(params.model);
+    providerCalls.push(['addModel', params.providerId, params.model]);
+    return { ...params, models: [...configured], selectedModel: params.model };
+  }
+  if (method === 'host.providers.deleteModel') {
+    const removed = configured.includes(params.model);
+    configured = configured.filter(id => id !== params.model);
+    providerCalls.push(['deleteModel', params.providerId, params.model]);
+    return { ...params, models: [...configured], selectedModel: configured[0] ?? '', removed };
+  }
   throw new Error('unknown host method: ' + method);
 };
 
 const store = {
+  autoCheckin: true,
+  async setAutoCheckin(value) { this.autoCheckin = value; },
+  async managedModels() { return []; },
+  async saveManagedModels() {},
   accounts: [],
   activeId: '',
   gatewayToken: 'gw-token',
@@ -359,7 +381,8 @@ try {
   const auto1 = await service.autoCheckinAll();
   eq('当天已签不再重复签', auto1.attempted, 0);
   // 把日期清掉可再触发自动签到
-  await store.updateAccount({ lastCheckinDate: '' }, '18560');
+  await store.updateAccount({ lastCheckinDate: '', dailyAt: Date.now() - 86400000, daily: { claimed: true } }, '18560');
+  check('昨日快照不阻止今日签到', !(await service.state()).account.checkedInToday);
   const auto2 = await service.autoCheckinAll();
   eq('自动签到会检查需要签的账号', auto2.attempted >= 1, true);
   await service.setAutoCheckin(false);
@@ -380,18 +403,103 @@ try {
   eq('expire 已更新', store.getAccount('18560').expire, 1799999999);
   eq('apiKey 不动', store.getAccount('18560').apiKey, 'MODEL_API_KEY');
 
+  const a = { ...store.getAccount(), id: 'A', wechatBound: false };
+  secrets.set('quwork.account', JSON.stringify(a));
+  const migrate = new QuworkService();
+  await migrate.store.init();
+  check('先保存迁移明细', !!secrets.get('quwork.account.A') && !secrets.has('quwork.account'));
+  await migrate.store.saveAccount({ ...a, id: 'B' });
+  await migrate.setAutoCheckin(false);
+  const cold = new QuworkService();
+  failAccountRead = true;
+  check('读取失败须重试', await cold.store.init().then(() => false, () => true));
+  eq('读取失败保留完整索引', JSON.parse(secrets.get('quwork.accounts')), { ids: ['A','B'], activeId: 'A' });
+  failAccountRead = false;
+  await cold.store.init();
+  check('重启保留签到选择和账号', !cold.getAutoCheckin() && cold.store.getActiveId() === 'A');
+  pointsDown = true;
+  eq('积分接口失败不报告成功', await cold.refreshPoints(), null);
+  pointsDown = false;
+  configured = ['custom','old'];
+  await cold.store.saveManagedModels(['old']);
+  liveModels = reply => reply(503, {});
+  await cold.refreshModels();
+  eq('离线保留原模型', configured, ['custom','old']);
+  failAdd = true;
+  liveModels = reply => reply(200, { data: [{ id: 'qwen4-max' }] });
+  await cold.refreshModels();
+  eq('添加失败保留原模型', configured, ['custom','old']);
+  failAdd = false;
+  let release;
+  let markPending;
+  const ready = new Promise(resolve => { markPending = resolve; });
+  liveModels = reply => { release = () => reply(200, { data: [{ id: 'deepseek-flash' }] }); markPending(); };
+  const older = cold.refreshModels();
+  await ready;
+  liveModels = reply => reply(200, { data: [{ id: 'qwen4-max' }] });
+  await cold.setActive('B');
+  release();
+  await older;
+  eq('旧响应不覆盖新账号，只移除托管模型', configured, ['custom','qwen4-max']);
+  liveModels = reply => reply(200, { data: [{ id: 'unknown' }] });
+  const reopened = new QuworkService();
+  await reopened.store.init();
+  eq('重启后保留新账号的模型目录', reopened.store.getAccount('B').cachedModels, ['qwen4-max']);
+  eq('无交集时复用上次目录', await reopened.refreshModels(), { count: 1, live: false });
+  await new QuworkService().logout();
+  eq('冷启动直接退出全部账号', JSON.parse(secrets.get('quwork.accounts')).ids, []);
+  liveModels = undefined;
   const blocked = new QuworkService();
   secrets.set('quwork.gateway', 'existing-test-key');
   failGatewayRead = true;
   const readFailed = await blocked.store.init().then(() => false, () => true);
   check('口令读取失败时保留原值', readFailed && secrets.get('quwork.gateway') === 'existing-test-key');
   failGatewayRead = false;
-  blocked.gateway.start = async () => { throw new Error('EADDRINUSE'); };
-  const writesBefore = providerCalls.filter(([method]) => method === 'setApiKey').length;
+  const start = blocked.gateway.start.bind(blocked.gateway);
+  let starts = 0;
+  blocked.gateway.start = async () => {
+    if (++starts === 1) throw new Error('EADDRINUSE');
+    return start();
+  };
+  const writes = () => providerCalls.filter(([method]) => method === 'setApiKey').length;
+  const writesBefore = writes();
   const blockedState = await blocked.state();
   check('读取恢复后复用原口令', blocked.store.getGatewayToken() === 'existing-test-key');
   check('网关未监听时提供商不就绪', !blockedState.running && !blockedState.providerReady);
-  eq('端口被占用时不覆盖提供商口令', providerCalls.filter(([method]) => method === 'setApiKey').length, writesBefore);
+  eq('端口被占用时不覆盖提供商口令', writes(), writesBefore);
+  try {
+    for (let i = 0; i < 100 && writes() === writesBefore; i++) await new Promise((resolve) => setTimeout(resolve, 30));
+    check('端口释放后无需打开详情自动恢复', blocked.gateway.running && starts === 2 && writes() === writesBefore + 1);
+    const states = await Promise.all([blocked.state(true), blocked.state(true), blocked.state()]);
+    check('并发恢复状态一致', states.every((s) => s.running && !s.error && s.providerReady));
+    eq('并发强制同步合并为一次', writes(), writesBefore + 2);
+
+    await new Promise((resolve) => blocked.gateway.server.close(resolve));
+    check('底层监听意外关闭后状态失效', !blocked.gateway.running);
+    const restored = await Promise.all([blocked.ensureReady(2000), blocked.ensureReady(2000, true)]);
+    check('并发请求前重新监听并同步一次', restored.every(Boolean) && starts === 3 && writes() === writesBefore + 3);
+    const health = await fetch(blocked.gateway.baseUrl + '/health');
+    check('恢复的网关可用', health.ok && (await health.json()).service === 'quwork-gateway');
+
+    const host = globalThis.__hostCall;
+    let finish;
+    const pause = new Promise((resolve) => { finish = resolve; });
+    globalThis.__hostCall = async (method, params) => {
+      if (method === 'host.providers.setApiKey') await pause;
+      return host(method, params);
+    };
+    try {
+      const slow = blocked.ensureReady(2000, true);
+      check('口令写入未确认时短等待应超时', !await blocked.ensureReady(30));
+      finish();
+      check('等待超时不打断并发同步', await slow && writes() === writesBefore + 4);
+    } finally {
+      finish();
+      globalThis.__hostCall = host;
+    }
+  } finally {
+    await blocked.gateway.stop();
+  }
 
   // 5) 退出登录
   await service.logout();

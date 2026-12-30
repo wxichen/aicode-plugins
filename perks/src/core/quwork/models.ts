@@ -76,5 +76,5 @@ export async function loadModels(apiKey: string): Promise<CatalogResult> {
     supportsImage: m.supportsImage || live.vision.has(m.id)
   }));
   // 静态表里一个都不在实时目录时（上游改名），退回静态表避免给出空目录
-  return { models: curated.length > 0 ? curated : [...QUWORK_DEFAULT_MODELS], live: true };
+  return curated.length ? { models: curated, live: true } : { models: [...QUWORK_DEFAULT_MODELS], live: false };
 }

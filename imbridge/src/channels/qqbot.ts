@@ -132,6 +132,9 @@ export class QQBotChannel {
   private token: AccessToken | null = null;
   private socket: WebSocket | null = null;
   private running = false;
+  private attempt = 0;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private awaitingAck = false;
   private reconnectMs = RECONNECT_MIN_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -174,6 +177,7 @@ export class QQBotChannel {
     }
 
     const response = await fetch(`${API_BASE}/app/getAppAccessToken`, {
+      signal: AbortSignal.timeout(15000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ appId: this.config.appId.trim(), clientSecret: this.config.appSecret.trim() })
@@ -194,6 +198,7 @@ export class QQBotChannel {
   /** 取网关地址。 */
   private async fetchGateway(token: string): Promise<string> {
     const response = await fetch(`${API_BASE}/gateway`, {
+      signal: AbortSignal.timeout(15000),
       headers: { Authorization: `QQBot ${token}` }
     });
     const text = await response.text();
@@ -386,35 +391,42 @@ export class QQBotChannel {
 
   private async connect(): Promise<void> {
     if (!this.running) return;
+    const attempt = ++this.attempt;
     this.setStatus('connecting');
 
     let token: string;
     let url: string;
     try {
       token = await this.ensureToken();
+      if (attempt !== this.attempt) return;
       url = await this.fetchGateway(token);
     } catch (error) {
-      const detail = error instanceof Error ? error.message.slice(0, 200) : '连接失败';
-      this.setStatus('error', detail);
+      if (attempt !== this.attempt) return;
+      const code = error instanceof QQBotApiError ? error.code : 0;
+      if (code === 401) this.token = null;
+      this.setStatus('error', code ? `QQ 连接失败，错误码 ${code}` : 'QQ 连接失败，请检查网络');
       this.scheduleReconnect();
       return;
     }
 
-    if (!this.running) return;
+    if (attempt !== this.attempt) return;
 
     let socket: WebSocket;
     try {
-      socket = new WebSocket(url);
-    } catch (error) {
-      this.setStatus('error', error instanceof Error ? error.message.slice(0, 200) : '创建连接失败');
+      const Socket: typeof WebSocket = globalThis.WebSocket ?? require('ws');
+      socket = new Socket(url);
+    } catch {
+      this.setStatus('error', '创建 QQ 网关连接失败');
       this.scheduleReconnect();
       return;
     }
 
     this.socket = socket;
     let identified = false;
+    this.handshakeTimer = setTimeout(() => this.disconnect(socket, 'error', 'QQ 网关握手超时'), 30000);
 
     socket.addEventListener('message', (event) => {
+      if (socket !== this.socket) return;
       const raw = typeof event.data === 'string' ? event.data : '';
       if (!raw) return;
       let payload: { op?: number; d?: unknown; s?: number; t?: string };
@@ -423,6 +435,7 @@ export class QQBotChannel {
       } catch {
         return;
       }
+      if (!payload) return;
       const op = payload.op;
 
       if (typeof payload.s === 'number') this.seq = payload.s;
@@ -430,7 +443,7 @@ export class QQBotChannel {
       if (op === 10) {
         // Hello：开始心跳并鉴权
         const interval = Number((payload.d as { heartbeat_interval?: number })?.heartbeat_interval ?? 30000);
-        this.startHeartbeat(interval);
+        this.startHeartbeat(socket, interval);
         this.send({
           op: 2,
           d: {
@@ -444,55 +457,47 @@ export class QQBotChannel {
         return;
       }
 
-      if (op === 11) return; // 心跳 ACK
+      if (op === 11) {
+        this.awaitingAck = false;
+        return;
+      }
 
       if (op === 7 || op === 9) {
-        // 要求重连 / 鉴权失败：重置会话后重连
-        this.sessionId = null;
-        this.seq = null;
-        this.setStatus('disconnected', op === 9 ? '鉴权失败，请检查 AppID/AppSecret' : '服务端要求重连');
-        try {
-          socket.close();
-        } catch {
-          // 忽略
-        }
+        if (op === 9) this.token = null;
+        this.disconnect(socket, 'disconnected', op === 9 ? '鉴权失败，请检查 AppID/AppSecret' : '服务端要求重连');
         return;
       }
 
-      if (op !== 0) return;
+      if (op !== 0 || !identified) return;
 
       const type = String(payload.t ?? '');
-      if (type === 'READY') {
-        const d = payload.d as { session_id?: string; user?: { id?: string; username?: string } };
-        this.sessionId = d.session_id ?? 'ready';
-        this.selfId = d.user?.id ?? '';
-        this.botName = d.user?.username ?? '';
-        this.setStatus('connected');
-        return;
-      }
-      if (type === 'RESUMED') {
-        this.sessionId = this.sessionId ?? 'resumed';
+      if (type === 'READY' || type === 'RESUMED') {
+        if (type === 'READY') {
+          const d = payload.d as { session_id?: string; user?: { id?: string; username?: string } };
+          if (!d?.session_id) return;
+          this.sessionId = d.session_id;
+          this.selfId = d.user?.id ?? '';
+          this.botName = d.user?.username ?? '';
+        } else {
+          this.sessionId = 'resumed';
+        }
+        if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
+        this.reconnectMs = RECONNECT_MIN_MS;
         this.setStatus('connected');
         return;
       }
 
-      this.handleEvent(type, payload.d);
+      if (this.isConnected()) this.handleEvent(type, payload.d);
     });
 
     socket.addEventListener('close', (event) => {
-      this.stopHeartbeat();
-      this.socket = null;
-      if (!this.running) return;
-      if (!identified) {
-        this.setStatus('error', `网关拒绝连接 code=${event.code}`);
-      } else {
-        this.setStatus('disconnected', `连接关闭 code=${event.code}`);
-      }
-      this.scheduleReconnect();
+      this.disconnect(socket, identified ? 'disconnected' : 'error',
+        `${identified ? '连接关闭' : '网关拒绝连接'} code=${event.code}`);
     });
 
     socket.addEventListener('error', () => {
-      // 具体原因由 close 处理
+      this.disconnect(socket, 'error', 'QQ 网关连接异常');
     });
   }
 
@@ -549,15 +554,19 @@ export class QQBotChannel {
     }
   }
 
-  private startHeartbeat(interval: number): void {
+  private startHeartbeat(socket: WebSocket, interval: number): void {
     this.stopHeartbeat();
-    const period = Math.max(5000, interval);
+    const period = Number.isFinite(interval) ? Math.max(5000, interval) : 30000;
     this.heartbeatTimer = setInterval(() => {
+      if (socket !== this.socket) return;
+      if (this.awaitingAck) return this.disconnect(socket, 'disconnected', 'QQ 网关心跳超时');
+      this.awaitingAck = true;
       this.send({ op: 1, d: this.seq });
     }, period);
   }
 
   private stopHeartbeat(): void {
+    this.awaitingAck = false;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -570,6 +579,30 @@ export class QQBotChannel {
       this.socket.send(JSON.stringify(payload));
     } catch {
       // 失败交给 close
+    }
+  }
+
+  private disconnect(socket: WebSocket, state: string, detail: string): void {
+    if (socket !== this.socket) return;
+    this.closeSocket();
+    this.setStatus(state, detail);
+    this.scheduleReconnect();
+  }
+
+  private closeSocket(): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.sessionId = null;
+    this.seq = null;
+    if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
+    this.stopHeartbeat();
+    if (socket && socket.readyState < 2) {
+      try {
+        socket.close();
+      } catch {
+        // 连接可能正在关闭。
+      }
     }
   }
 
@@ -586,20 +619,13 @@ export class QQBotChannel {
 
   stop(): void {
     this.running = false;
-    this.stopHeartbeat();
+    this.attempt++;
+    this.reconnectMs = RECONNECT_MIN_MS;
+    this.closeSocket();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.socket) {
-      try {
-        this.socket.close();
-      } catch {
-        // 忽略
-      }
-      this.socket = null;
-    }
-    this.sessionId = null;
     this.setStatus('stopped');
   }
 }

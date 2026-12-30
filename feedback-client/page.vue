@@ -8,14 +8,16 @@
       <section><h2>本机自检</h2><p>只读取状态，不会触发模型、下载或语音合成。未运行的项目没有结果。</p>
         <button :disabled="busy" @click="inspect">一键检测</button>
         <template v-if="report"><p>AiCode {{report.app}} · Android API {{report.sdk||'未知'}}</p>
-          <div class="row" v-for="r in report.results"><span>{{info.checks[r.check]}}</span><b :class="{warn:!r.ok}">{{r.ok?'正常':'请检查'}}</b></div>
+          <p v-if="!report.results.length">暂无检测记录，请先复现问题再检测。</p>
+          <div class="row" v-for="r in report.results"><span>{{r.check==='startup' ? startupLabel : info.checks[r.check]}}</span><b :class="{warn:!r.ok}">{{r.ok?'正常':'请检查'}}</b></div>
         </template>
       </section>
       <section><h2>反馈问题</h2>
         <p v-if="!info.endpoint">未连接服务。可先做本机自检，或在「隐私」填写开发者提供的服务地址。</p>
         <div class="pair"><label>问题类型<select v-model="kind"><option v-for="(v,k) in kinds" :value="k">{{v}}</option></select></label>
         <label>复现频率<select v-model="frequency"><option v-for="(v,k) in frequencies" :value="k">{{v}}</option></select></label></div>
-        <label>描述与复现步骤<textarea v-model="content" maxlength="4000" rows="5" placeholder="在哪个页面，做了什么，实际和预期有什么差别？"/></label>
+        <label>描述与复现步骤<textarea v-model="content" maxlength="4000" rows="5" :placeholder="hint"/></label>
+        <p v-if="warning" class="warn" role="status">{{warning}}</p>
         <div>可选截图 · 请先遮挡隐私</div>
         <p v-if="picking" role="status">请在浏览器中选择图片，完成后返回这里预览。</p>
         <p v-else>通过系统浏览器在本机选图，支持 10 MB 以内的 JPG、PNG 或 WebP。</p>
@@ -23,7 +25,8 @@
         <button v-else :disabled="busy" @click="pick">{{photo?'更换图片':'选择文件'}}</button>
         <p v-if="pickError" class="warn" role="alert">{{pickError}}</p>
         <template v-if="photo"><img :src="photo" alt="待提交截图"><button :disabled="!!picking" @click="photo=null;pickError=''">移除图片</button></template>
-        <label class="row">附带本机自检结果<input type="checkbox" v-model="include" @change="include && !report && inspect()"></label>
+        <label class="row">附带本机自检结果<input type="checkbox" v-model="include" :disabled="busy" @change="include && inspect()"></label>
+        <p v-if="include">仅附带 AiCode 版本、Android API 和检测项是否正常。可在下一步核对，取消勾选则不发送。</p>
         <p>手动反馈独立于自动上报。描述、截图与所选诊断仅供后台处理，保留最多 90 天。请勿填写密钥、账号、代码或对话。</p>
         <button class="primary" :disabled="busy || !!picking || !info.endpoint || content.trim().length<4 || (include&&!report)" @click="preview">预览待发内容</button>
       </section>
@@ -31,6 +34,7 @@
     <template v-else-if="current==='确认发送'">
       <section><h2>即将发给 {{info.endpoint}}</h2><p>{{info.plugin}} · {{info.version}} · {{kinds[kind]}} · {{frequencies[frequency]}}</p>
         <pre>{{content.trim()}}</pre><img v-if="photo" :src="photo" alt="将要上传的截图"><pre v-if="include">{{JSON.stringify(report,null,2)}}</pre>
+        <p v-if="warning" class="warn">{{warning}}</p>
         <p>确认图片和描述不含敏感信息后再发送。</p><button @click="current=tabs[0]">返回修改</button> <button class="primary" :disabled="busy" @click="submit">确认发送</button></section>
     </template>
     <template v-else-if="current===tabs[1]">
@@ -78,6 +82,24 @@ const consent=computed(()=>sameService.value?existing:fresh);
 watch(current,()=>{const host=document.querySelector('wx-feedback');if(host)host.scrollTop=0});
 const report=ref(null),message=ref(''),busy=ref(false),receipt=ref(null),result=ref(null),posts=ref(null);
 const kind=ref('bug'),frequency=ref('unknown'),include=ref(false),photo=ref(null),content=ref(''),ticket=ref(''),secret=ref('');
+const startupLabel=computed(()=>info.value.plugin==='wxichen.imbridge'?'桥接连接':info.value.plugin==='wxichen.perks'?'QuWork 网关与提供商':info.value.checks.startup);
+const hint=computed(()=>{
+  if(kind.value==='suggestion')return '希望改进什么？请说明使用场景和期望效果。';
+  if(info.value.plugin==='wxichen.imbridge')return 'QQ 还是微信？在扫码、连接、收消息还是回复时出错？请补充脱敏报错。';
+  if(info.value.plugin==='wxichen.perks')return '在哪项福利、哪一步出错？请说明预期结果、实际结果和脱敏报错。';
+  return '在哪个页面，做了什么，实际和预期有什么差别？';
+});
+const warning=computed(()=>{
+  const text=content.value.trim();
+  if(!text)return '';
+  const plain=text.replace(/[\s，。！？、,.!?~～…]/g,'');
+  if(!plain || /^(?:测试|test|123|看看|试试)+$/i.test(plain) || /^(.)\1{3,}$/u.test(plain))return '这看起来是测试内容。如有实际问题，请补充复现步骤，避免提交无效反馈。';
+  if(text.length<4)return '请至少填写 4 个字。'+hint.value;
+  if(kind.value==='bug'||kind.value==='compatibility'){
+    if(plain.length<8 || (info.value.plugin==='wxichen.imbridge'&&!/qq|微信|weixin|wechat/i.test(plain)))return '信息可能不足。'+hint.value;
+  }
+  return '';
+});
 let draftRevision=0,queryRevision=0;
 watch([kind,frequency,include,photo,content],()=>{draftRevision++},{flush:'sync'});
 watch([ticket,secret],()=>{queryRevision++;result.value=null},{flush:'sync'});
@@ -95,7 +117,7 @@ function sync(v){
   info.value=v;endpoint.value=v.endpoint;Object.assign(existing,{quality:v.quality,errors:v.errors});
 }
 const load=()=>run(async()=>{sync(await invoke('status'))});
-const inspect=()=>run(async()=>{report.value=await invoke('inspect')});
+const inspect=()=>run(async()=>{report.value=null;report.value=await invoke('inspect')});
 const retry=()=>run(async()=>{sync(await invoke('retry'));message.value=info.value.pending?'已发送一批，剩余将自动重试':'发送完成'});
 const save=()=>run(async()=>{
   const target=address(endpoint.value),changed=!sameService.value;
@@ -117,7 +139,7 @@ const lookup=()=>run(async()=>{
 function preview(){current.value='确认发送';message.value=''}
 const submit=()=>run(async()=>{
   const draft=draftRevision,query=queryRevision;
-  receipt.value=await invoke('submit',{endpoint:info.value.endpoint,confirmed:true,kind:kind.value,frequency:frequency.value,content:content.value.trim(),diagnostic:include.value?report.value:null,image:photo.value});
+  receipt.value=await invoke('submit',{endpoint:info.value.endpoint,confirmed:true,includeDiagnostic:include.value,kind:kind.value,frequency:frequency.value,content:content.value.trim(),diagnostic:include.value?report.value:null,image:photo.value});
   if(query===queryRevision){
     ticket.value=receipt.value.ticket;secret.value=receipt.value.saved?'':receipt.value.secret;result.value=null;
   }

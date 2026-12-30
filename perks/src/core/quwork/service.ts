@@ -55,6 +55,7 @@ export interface QuworkState {
   error: string;
   providerReady: boolean;
   providerError: string;
+  modelError: string;
   /** 当前网关使用的账号。 */
   account: PublicAccount;
   /** 已保存的全部账号。 */
@@ -73,6 +74,8 @@ export interface QuworkServiceOptions {
   log?: LogFn;
   inviteCode?: string;
 }
+
+const GATEWAY_RETRY_DELAYS = [1000, 3000, 10000];
 
 const EMPTY_ACCOUNT: PublicAccount = {
   loggedIn: false,
@@ -130,13 +133,19 @@ export class QuworkService {
   private models: QuworkModel[] = [...QUWORK_DEFAULT_MODELS];
   private modelsAt = 0;
   private gatewayError = '';
-  private gatewayStart: Promise<void> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryCount = 0;
   private providerReady = false;
   private providerError = '';
-  private loadPromise: Promise<void> | null = null;
+  private initPromise: Promise<void> | null = null;
+  private readonly readyWaiters = new Set<() => void>();
   private refreshTried = new Set<string>();
   private wechatStates = new Map<string, { accountId: string; at: number }>();
-  private autoCheckin = true;
+  private modelRequest = 0;
+  private modelWrite = Promise.resolve();
+  private modelError = '';
+  private modelOwner = '';
+  private readonly checking = new Map<string, Promise<{ ok: boolean; message: string; granted: number }>>();
   private checkinTimer: ReturnType<typeof setInterval> | null = null;
   private checkinBusy = false;
 
@@ -152,6 +161,9 @@ export class QuworkService {
       models: () => this.models,
       authToken: () => this.store.getGatewayToken(),
       log: (message, level) => this.log(message, level),
+      onLocalUnauthorized: () => {
+        this.providerReady = false;
+      },
       onUnauthorized: () => {
         void this.refreshAfterUnauthorized().catch(() => {});
       }
@@ -163,26 +175,62 @@ export class QuworkService {
     return this.inviteTarget;
   }
 
-  async init(resyncProvider = false): Promise<void> {
-    if (!this.loadPromise) {
-      this.loadPromise = this.initInternal().catch((error) => {
-        this.loadPromise = null;
-        throw error;
-      });
-      return this.loadPromise;
+  private get ready(): boolean {
+    return this.gateway.running && this.providerReady;
+  }
+
+  get startupResult(): boolean | undefined {
+    if (this.initPromise || (!this.checkinTimer && !this.gatewayError && !this.providerError)) return undefined;
+    return this.ready;
+  }
+
+  // 请求只等待同一轮恢复，超时不取消其他调用共用的初始化或后台重试。
+  ensureReady(timeoutMs: number, resyncProvider = false): Promise<boolean> {
+    if (!resyncProvider && !this.initPromise && this.ready) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.readyWaiters.delete(finish);
+        resolve(!this.initPromise && this.ready);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.readyWaiters.add(finish);
+      if (this.readyWaiters.size === 1) {
+        void this.init(resyncProvider).catch(() => this.log('QuWork 初始化失败', 'warn'));
+      }
+    });
+  }
+
+  init(resyncProvider = false): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    if (!resyncProvider && this.ready) return Promise.resolve();
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
-    await this.loadPromise;
-    // 宿主可能独立重建提供商，不能用插件内的口令缓存判断宿主仍持有同一口令。
-    if (resyncProvider || !this.providerReady || !this.gateway.running) {
-      await this.ensureGateway();
-      await this.syncProvider();
-    }
+    this.initPromise = this.initInternal().finally(() => {
+      this.initPromise = null;
+      const delay = GATEWAY_RETRY_DELAYS[this.retryCount];
+      if (this.ready || delay === undefined) {
+        this.retryCount = 0;
+        for (const finish of this.readyWaiters) finish();
+        return;
+      }
+      this.retryCount++;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        void this.init().catch(() => this.log('QuWork 本地网关重试初始化失败', 'warn'));
+      }, delay);
+      this.retryTimer.unref?.();
+    });
+    return this.initPromise;
   }
 
   private async initInternal(): Promise<void> {
     await this.store.init();
     await this.ensureGateway();
     await this.syncProvider();
+    if (this.checkinTimer) return;
     const account = this.store.getAccount();
     if (account?.apiKey && Date.now() - this.modelsAt > 6 * 60 * 60 * 1000) {
       void this.refreshModels().catch(() => {});
@@ -202,13 +250,13 @@ export class QuworkService {
 
   /** 开关每日自动签到。 */
   async setAutoCheckin(enabled: boolean): Promise<boolean> {
-    this.autoCheckin = enabled;
+    await this.store.setAutoCheckin(enabled);
     if (enabled) await this.autoCheckinAll();
-    return this.autoCheckin;
+    return this.store.autoCheckin;
   }
 
   getAutoCheckin(): boolean {
-    return this.autoCheckin;
+    return this.store.autoCheckin;
   }
 
   /**
@@ -216,7 +264,7 @@ export class QuworkService {
    * 当天已签的跳过。失败只记日志与账号消息，不抛错。
    */
   async autoCheckinAll(): Promise<{ attempted: number; checked: number }> {
-    if (!this.autoCheckin || this.checkinBusy) return { attempted: 0, checked: 0 };
+    if (!this.store.autoCheckin || this.checkinBusy) return { attempted: 0, checked: 0 };
     this.checkinBusy = true;
     try {
       const today = beijingDate();
@@ -225,10 +273,15 @@ export class QuworkService {
       for (const account of this.store.getAccounts()) {
         if (!account.token) continue;
         if (!account.wechatBound) continue;
-        if (account.lastCheckinDate === today) continue;
+        if (!this.store.autoCheckin) break;
+        if (account.lastCheckinDate === today || (account.daily?.claimed && beijingDate(account.dailyAt) === today)) continue;
         attempted += 1;
-        const result = await this.checkin(account.id);
-        if (result.ok) checked += 1;
+        try {
+          const result = await this.checkin(account.id);
+          if (result.ok) checked += 1;
+        } catch {
+          this.log('自动签到失败，请稍后重试', 'warn');
+        }
       }
       return { attempted, checked };
     } finally {
@@ -249,52 +302,58 @@ export class QuworkService {
   async checkin(accountId?: string): Promise<{ ok: boolean; message: string; granted: number }> {
     const account = this.store.getAccount(accountId);
     if (!account) return { ok: false, message: '没有登录账号', granted: 0 };
-    const result = await claimDailyReward(account.token);
+    const pending = this.checking.get(account.id);
+    if (pending) return pending;
+    const request = this.claim(account).finally(() => this.checking.delete(account.id));
+    this.checking.set(account.id, request);
+    return request;
+  }
+
+  private async claim(account: QuworkAccount): Promise<{ ok: boolean; message: string; granted: number }> {
+    const result = await claimDailyReward(account.token).catch(() => null);
+    if (!result) {
+      const message = '签到请求失败，请稍后重试';
+      await this.store.updateAccount({ checkinMessage: message }, account.id);
+      return { ok: false, message, granted: 0 };
+    }
     if (!result.ok || !result.data) {
       const message = /微信/.test(result.message) ? '请先绑定微信后再签到' : result.message;
       await this.store.updateAccount({ checkinMessage: message }, account.id);
       return { ok: false, message, granted: 0 };
     }
     const today = beijingDate();
-    const points = await this.refreshPoints(account.id);
     await this.store.updateAccount(
       { lastCheckinDate: today, checkinMessage: `签到成功，+${result.data.granted} 积分` },
       account.id
     );
-    await this.refreshDaily(account.id);
+    const [points] = await Promise.all([
+      this.refreshPoints(account.id).catch(() => null),
+      this.refreshDaily(account.id).catch(() => null)
+    ]);
     const total = points?.points?.total ?? '';
     const message = result.data.granted > 0
       ? `签到成功，+${result.data.granted} 积分${total ? `（余额 ${total}）` : ''}`
-      : `已签到，当前余额 ${total || '0'}`;
+      : total ? `已签到，当前余额 ${total}` : '已签到，余额暂时无法刷新';
     this.log(`QuWork 签到成功${phoneSuffix(account.phone)}：${message}`);
     return { ok: true, message, granted: result.data.granted };
   }
 
   private async ensureGateway(): Promise<void> {
     if (this.gateway.running) return;
-    if (this.gatewayStart) return this.gatewayStart;
-    this.gatewayStart = this.gateway
-      .start()
-      .then(() => {
-        this.gatewayError = '';
-        this.log(`QuWork 本地网关已监听 ${QUWORK_GATEWAY_BASE_URL}`);
-      })
-      .catch((error: unknown) => {
-        this.gatewayError = error instanceof Error ? error.message : String(error);
-        this.log(`QuWork 本地网关启动失败：${this.gatewayError}`, 'warn');
-      })
-      .finally(() => {
-        this.gatewayStart = null;
-      });
-    return this.gatewayStart;
+    try {
+      await this.gateway.start();
+      this.gatewayError = '';
+      this.log(`QuWork 本地网关已监听 ${QUWORK_GATEWAY_BASE_URL}`);
+    } catch (error) {
+      this.gatewayError = error instanceof Error ? error.message : String(error);
+      this.log(`QuWork 本地网关启动失败：${this.gatewayError}`, 'warn');
+    }
   }
 
   private async syncProvider(): Promise<void> {
     this.providerReady = false;
-    if (!this.gateway.running) {
-      this.providerError = '本地网关未启动，未写入提供商口令';
-      return;
-    }
+    this.providerError = '本地网关未启动，未写入提供商口令';
+    if (!this.gateway.running) return;
     try {
       await hostCall('host.providers.register', {
         providerId: QUWORK_PROVIDER_ID,
@@ -311,6 +370,7 @@ export class QuworkService {
         return;
       }
     }
+    if (!this.gateway.running) return;
     try {
       const result = await hostCall('host.providers.setApiKey', {
         providerId: QUWORK_PROVIDER_ID,
@@ -333,16 +393,12 @@ export class QuworkService {
     this.log(this.providerError, 'warn');
   }
 
-  private async syncModelsToProvider(): Promise<void> {
-    const models = this.models;
-    let existing: string[] = [];
-    try {
-      const result = await hostCall<{ models?: string[] }>('host.providers.listModels', { providerId: QUWORK_PROVIDER_ID });
-      existing = result.models ?? [];
-    } catch {
-      existing = [];
-    }
+  private async syncModelsToProvider(models: QuworkModel[], current: () => boolean): Promise<void> {
+    const { models: existing } = await hostCall<{ models: string[] }>('host.providers.listModels', { providerId: QUWORK_PROVIDER_ID });
+    const managed = new Set((await this.store.managedModels()).filter(id => existing.includes(id)));
     for (const model of models) {
+      if (!current()) return;
+      if (existing.includes(model.id) && !managed.has(model.id)) continue;
       const params: Record<string, unknown> = {
         providerId: QUWORK_PROVIDER_ID,
         model: model.id,
@@ -354,20 +410,21 @@ export class QuworkService {
         supportsCustomTemperature: true
       };
       if (model.maxTokens > 0) params.outputTokens = Math.min(model.maxTokens, 100_000_000);
-      try {
-        await hostCall('host.providers.addModel', params);
-      } catch (error) {
-        this.log(`同步模型 ${model.id} 失败：${error instanceof Error ? error.message : String(error)}`, 'warn');
+      const added = await hostCall<{ models: string[] }>('host.providers.addModel', params);
+      if (!added.models.includes(model.id)) throw new Error('宿主未确认模型写入');
+      if (!managed.has(model.id)) {
+        managed.add(model.id);
+        await this.store.saveManagedModels([...managed]);
       }
     }
-    const wanted = new Set(models.map((m) => m.id));
-    for (const id of existing) {
+    const wanted = new Set(models.map(m => m.id));
+    for (const id of managed) {
+      if (!current()) return;
       if (wanted.has(id)) continue;
-      try {
-        await hostCall('host.providers.deleteModel', { providerId: QUWORK_PROVIDER_ID, model: id });
-      } catch {
-        // 清理失败不影响本次同步
-      }
+      const removed = await hostCall<{ models: string[] }>('host.providers.deleteModel', { providerId: QUWORK_PROVIDER_ID, model: id });
+      if (removed.models.includes(id)) throw new Error('宿主未确认模型移除');
+      managed.delete(id);
+      await this.store.saveManagedModels([...managed]);
     }
   }
 
@@ -399,13 +456,16 @@ export class QuworkService {
       fresh.points = previous.points;
       fresh.pointsAt = previous.pointsAt;
       fresh.createdAt = previous.createdAt;
+      fresh.lastCheckinDate = previous.lastCheckinDate;
+      fresh.daily = previous.daily;
+      fresh.dailyAt = previous.dailyAt;
+      fresh.cachedModels = previous.cachedModels;
+      fresh.visionModels = previous.visionModels;
     }
     await this.store.saveAccount(fresh);
     await this.store.setActive(fresh.id);
     // 拉一次账号信息拿微信绑定状态
-    const points = await this.refreshPoints(fresh.id);
-    const wechatBound = points?.wechatBound === true;
-    if (wechatBound !== fresh.wechatBound) await this.store.updateAccount({ wechatBound }, fresh.id);
+    await this.refreshPoints(fresh.id);
     if (!fresh.inviteBound) {
       const binding = await this.bindInvite(login.token, fresh.deviceIdentifier);
       fresh.inviteCode = binding.code;
@@ -416,7 +476,7 @@ export class QuworkService {
         fresh.id
       );
     }
-    await this.syncProvider();
+    await this.init(true);
     await this.refreshModels();
     this.log(`QuWork 登录成功${phoneSuffix(fresh.phone)}`);
     let message = fresh.inviteBound ? '登录成功，已绑定邀请码' : `登录成功（${fresh.inviteMessage || '邀请码未绑定'}）`;
@@ -496,8 +556,8 @@ export class QuworkService {
   async refreshPoints(accountId?: string): Promise<QuworkAccount | null> {
     const account = this.store.getAccount(accountId);
     if (!account) return null;
-    const result = await fetchAccountPoints(account.token);
-    if (!result.ok || !result.data) return account;
+    const result = await fetchAccountPoints(account.token).catch(() => null);
+    if (!result?.ok || !result.data) return null;
     const updated = await this.store.updateAccount(
       { points: result.data, pointsAt: Date.now(), wechatBound: result.data.wechatBound },
       account.id
@@ -522,15 +582,44 @@ export class QuworkService {
       this.models = [...QUWORK_DEFAULT_MODELS];
       return { count: this.models.length, live: false };
     }
+    if (!account) return { count: this.models.length, live: false };
+    const revision = ++this.modelRequest;
+    const current = () => revision === this.modelRequest && this.store.getActiveId() === account.id;
+    if (this.modelOwner !== account.id) {
+      this.modelOwner = account.id;
+      const cached = QUWORK_DEFAULT_MODELS.filter(m => account.cachedModels?.includes(m.id));
+      this.models = cached.length ? cached.map(m => ({ ...m, supportsImage: m.supportsImage || !!account.visionModels?.includes(m.id) })) : [...QUWORK_DEFAULT_MODELS];
+      this.modelError = '';
+    }
     const result = await loadModels(apiKey);
-    this.models = result.models;
-    this.modelsAt = Date.now();
-    await this.syncModelsToProvider();
-    return { count: result.models.length, live: result.live };
+    if (!current()) return { count: this.models.length, live: false };
+    if (!result.live) {
+      this.modelError = '实时目录不可用，已保留原有模型设置';
+      return { count: this.models.length, live: false };
+    }
+    this.modelWrite = this.modelWrite.then(async () => {
+      if (!current()) return;
+      await this.syncModelsToProvider(result.models, current);
+      if (!current()) return;
+      await this.store.updateAccount({
+        cachedModels: result.models.map(m => m.id),
+        visionModels: result.models.filter(m => m.supportsImage).map(m => m.id)
+      }, account.id);
+      if (!current()) return;
+      this.models = result.models;
+      this.modelsAt = Date.now();
+      this.modelError = '';
+    }).catch(() => {
+      if (current()) this.modelError = '模型同步未完成，请重试';
+    });
+    await this.modelWrite;
+    return { count: this.models.length, live: current() && !this.modelError };
   }
 
   /** 退出指定账号（默认退出全部）。 */
   async logout(accountId?: string): Promise<void> {
+    await this.store.init();
+    this.modelRequest++;
     if (accountId) {
       await this.store.removeAccount(accountId);
     } else {
@@ -541,6 +630,9 @@ export class QuworkService {
     if (!this.store.getAccount()) {
       this.models = [...QUWORK_DEFAULT_MODELS];
       this.refreshTried.clear();
+      this.modelOwner = '';
+      this.modelError = '';
+      this.modelsAt = 0;
     } else {
       await this.refreshModels();
     }
@@ -561,7 +653,7 @@ export class QuworkService {
 
   private toPublic(account: QuworkAccount): PublicAccount {
     const today = beijingDate();
-    const daily = account.daily;
+    const daily = beijingDate(account.dailyAt) === today ? account.daily : null;
     return {
       loggedIn: true,
       id: account.id,
@@ -579,7 +671,7 @@ export class QuworkService {
       expireAt: account.expire,
       checkedInToday: account.lastCheckinDate === today || daily?.claimed === true,
       consecutiveDays: daily?.consecutiveDays ?? 0,
-      checkinMessage: account.checkinMessage
+      checkinMessage: account.lastCheckinDate !== today && account.checkinMessage.startsWith('签到成功') ? '' : account.checkinMessage
     };
   }
 
@@ -591,14 +683,15 @@ export class QuworkService {
       running: this.gateway.running,
       baseUrl: QUWORK_GATEWAY_BASE_URL,
       error: this.gatewayError,
-      providerReady: this.providerReady,
+      providerReady: this.ready,
       providerError: this.providerError,
+      modelError: this.modelError,
       account: active ? this.toPublic(active) : { ...EMPTY_ACCOUNT },
       accounts,
       models: this.models,
       inviteTarget: this.inviteTarget,
       defaults: { model: this.models[0]?.id ?? '', models: this.models },
-      autoCheckin: this.autoCheckin
+      autoCheckin: this.store.autoCheckin
     };
   }
 }

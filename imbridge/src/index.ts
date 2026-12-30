@@ -59,6 +59,7 @@ type AnyChannel = QQBotChannel | WeixinChannel;
 
 interface AccountRuntime {
   channel: AnyChannel | null;
+  revision: number;
   status: string;
   error: string;
   lastMessageAt: number;
@@ -72,6 +73,7 @@ interface AccountRuntime {
 function emptyRuntime(): AccountRuntime {
   return {
     channel: null,
+    revision: 0,
     status: 'idle',
     error: '',
     lastMessageAt: 0,
@@ -123,16 +125,17 @@ function setStatus(accountId: string, next: string, error = ''): void {
   const runtime = runtimeOf(accountId);
   runtime.status = next;
   runtime.error = error;
+  if (next !== 'connected') runtime.connectedAt = 0;
 }
 
 /** 所有账号的状态合并成一个徽标：全部连上才算 connected，部分连上算 partial。 */
 function overallStatus(): string {
   const active = [...runtimes.entries()].filter(([, runtime]) => runtime.channel !== null);
   if (active.length === 0) return 'idle';
-  const connected = active.filter(([, runtime]) => runtime.status === 'connected');
+  const connected = active.filter(([, runtime]) => runtime.channel?.isConnected());
   if (connected.length === active.length) return 'connected';
   if (connected.length > 0) return 'partial';
-  return active[0][1].status;
+  return active[0][1].status === 'connected' ? 'disconnected' : active[0][1].status;
 }
 
 function overallError(): string {
@@ -304,15 +307,17 @@ async function replyTo(
 /** 停掉指定账号的连接；不影响其他账号。 */
 function stopAccount(accountId: string): void {
   const runtime = runtimeOf(accountId);
-  if (runtime.channel) {
-    runtime.channel.stop();
-    runtime.channel = null;
-  }
+  runtime.revision++;
+  runtime.channel?.stop();
+  runtime.channel = null;
 }
 
 /** 用当前配置启动一个 QQ 账号。 */
 async function startQqAccount(account: ChannelAccount): Promise<{ ok: boolean; message: string }> {
+  const runtime = runtimeOf(account.id);
+  const revision = runtime.revision;
   const secret = await loadAccountSecret(account.id);
+  if (runtime.revision !== revision) return { ok: false, message: '连接已取消' };
   if (!account.externalId.trim()) {
     setStatus(account.id, 'idle', '尚未填写 AppID');
     return { ok: false, message: `「${account.label}」还没有填 AppID` };
@@ -322,12 +327,10 @@ async function startQqAccount(account: ChannelAccount): Promise<{ ok: boolean; m
     return { ok: false, message: `「${account.label}」还没有填 AppSecret` };
   }
 
-  stopAccount(account.id);
-
   const ch = new QQBotChannel({ appId: account.externalId, appSecret: secret });
 
   ch.onStatus((state, detail) => {
-    const runtime = runtimeOf(account.id);
+    if (runtime.channel !== ch) return;
     if (state === 'connected') {
       if (!runtime.connectedAt) runtime.connectedAt = Date.now();
       setStatus(account.id, 'connected');
@@ -341,35 +344,37 @@ async function startQqAccount(account: ChannelAccount): Promise<{ ok: boolean; m
   });
 
   ch.onMessage((message) => {
+    if (runtime.channel !== ch) return;
     void handleInboundMessage(account, message).catch(async (error) => {
+      if (runtime.channel !== ch) return;
       const detail = error instanceof Error ? error.message : String(error);
-      runtimeOf(account.id).error = detail.slice(0, 300);
+      runtime.error = detail.slice(0, 300);
       await log(`[${account.label}] 处理消息失败: ${detail.slice(0, 300)}`, 'warn');
     });
   });
 
-  runtimeOf(account.id).channel = ch;
+  runtime.channel = ch;
   ch.start();
-  setStatus(account.id, 'connecting');
   return { ok: true, message: `正在连接「${account.label}」` };
 }
 
 /** 用已保存的凭证启动微信账号。凭证缺失或失效时把状态置成需要扫码。 */
 async function startWeixinAccount(account: ChannelAccount): Promise<{ ok: boolean; message: string }> {
+  const runtime = runtimeOf(account.id);
+  const revision = runtime.revision;
   const credential = await loadAccountCredential(account.id);
+  if (runtime.revision !== revision) return { ok: false, message: '连接已取消' };
   if (!credential) {
     setStatus(account.id, 'idle', '尚未扫码登录微信');
     return { ok: false, message: `「${account.label}」还没有扫码登录` };
   }
-
-  stopAccount(account.id);
 
   const ch = new WeixinChannel(credential, {
     log: (message, level) => void log(`[${account.label}] ${message}`, level)
   });
 
   ch.onStatus((state, detail) => {
-    const runtime = runtimeOf(account.id);
+    if (runtime.channel !== ch) return;
     if (state === 'connected') {
       if (!runtime.connectedAt) runtime.connectedAt = Date.now();
       setStatus(account.id, 'connected');
@@ -381,31 +386,34 @@ async function startWeixinAccount(account: ChannelAccount): Promise<{ ok: boolea
     }
   });
   ch.onMessage((message) => {
+    if (runtime.channel !== ch) return;
     void handleInboundMessage(account, message).catch(async (error) => {
+      if (runtime.channel !== ch) return;
       const detail = error instanceof Error ? error.message : String(error);
-      runtimeOf(account.id).error = detail.slice(0, 300);
+      runtime.error = detail.slice(0, 300);
       await log(`[${account.label}] 处理消息失败: ${detail.slice(0, 300)}`, 'warn');
     });
   });
   ch.onCredentialExpired(() => {
-    // 凭证被服务端判失效：清掉登录态，界面回到扫码引导
+    if (runtime.channel !== ch) return;
+    runtime.channel = null;
     void (async () => {
       await clearAccountCredential(account.id);
+      if (runtime.revision !== revision) return;
       await persistAccountPatch(account.id, { enabled: false, externalId: '', ownerId: '' });
-      const runtime = runtimeOf(account.id);
-      runtime.connectedAt = 0;
-      runtime.channel = null;
-      setStatus(account.id, 'idle', '登录已失效，请重新扫码');
-    })();
+    })().catch(() => {
+      if (runtime.revision === revision) setStatus(account.id, 'error', '登录已失效，清理登录状态失败');
+    });
   });
 
-  runtimeOf(account.id).channel = ch;
+  runtime.channel = ch;
   ch.start();
-  setStatus(account.id, 'connecting');
   return { ok: true, message: `正在连接「${account.label}」` };
 }
 
 function startAccount(account: ChannelAccount): Promise<{ ok: boolean; message: string }> {
+  stopAccount(account.id);
+  setStatus(account.id, 'connecting');
   return account.kind === 'weixin' ? startWeixinAccount(account) : startQqAccount(account);
 }
 
@@ -414,7 +422,7 @@ async function startEnabledAccounts(): Promise<string[]> {
   const config = await loadConfig();
   const started: string[] = [];
   for (const account of config.accounts) {
-    if (!account.enabled) continue;
+    if (!account.enabled || runtimeOf(account.id).channel) continue;
     const result = await startAccount(account);
     if (result.ok) started.push(account.label);
   }
@@ -641,7 +649,11 @@ async function resolveActiveAccount(): Promise<{ account: ChannelAccount; userId
 // handlers
 // ---------------------------------------------------------------------------
 
-withFeedback(definePlugin, hostCall, require('../plugin.json'))({
+withFeedback(definePlugin, hostCall, require('../plugin.json'), async () => {
+  const active = [...runtimes.values()].filter(r => r.status !== 'connecting' && (r.channel || r.error));
+  if (!active.length) return [];
+  return [{ check: 'startup', ok: active.every(r => r.channel?.isConnected()) }];
+})({
   handlers: {
     'hooks.boot': async () => {
       const started = await startEnabledAccounts();
@@ -666,7 +678,7 @@ withFeedback(definePlugin, hostCall, require('../plugin.json'))({
       // 按会话反查发起人：同一通道里两个人同时用，只按「最近活跃」会把审批推错人
       const peer = await resolvePeerBySession(payload.sessionId ?? '');
       if (!peer) return { decision: 'pass' };
-      if (!runtimeOf(peer.account.id).channel) return { decision: 'pass' };
+      if (!runtimeOf(peer.account.id).channel?.isConnected()) return { decision: 'pass' };
 
       return reviewPermission(payload, {
         autoAllowTools: config.autoAllowTools,
@@ -769,7 +781,11 @@ withFeedback(definePlugin, hostCall, require('../plugin.json'))({
 
       if (enabled) {
         // 先确认能连上再落盘：没凭证时直接把开关打开，下次启动还会重复失败
-        const result = await startAccount({ ...account, enabled });
+        const runtime = runtimeOf(accountId);
+        const starting = startAccount({ ...account, enabled });
+        const revision = runtime.revision;
+        const result = await starting;
+        if (revision !== runtime.revision) return { ok: false, message: '操作已取消' };
         if (!result.ok) {
           stopAccount(accountId);
           setStatus(accountId, 'idle', result.message);

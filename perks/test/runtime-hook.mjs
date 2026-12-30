@@ -4,10 +4,13 @@
  * 刚同步过的缓存不重复拉；镜像失败自动回退到下一个候选。
  */
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const entry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const plugin = JSON.parse(readFileSync(path.join(root, 'plugin.json'), 'utf8'));
+const entry = path.join(root, plugin.runtime.entry);
 const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 let seq = 0;
@@ -162,9 +165,54 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function fire(event, args) {
+  const hook = plugin.contributes.hooks.find((h) => h.event === event);
+  const mode = event === 'agent.http.before' ? 'transform' : 'observe';
+  if (!hook || (hook.mode ?? 'observe') !== mode) throw new Error(`钩子声明错误：${event}`);
+  return invokeHandler(hook.handler, args);
+}
+
+const localUrl = 'http://127.0.0.1:18981/v1/chat/completions';
+async function beforeHttp(url = localUrl, method = 'POST') {
+  const result = await fire('agent.http.before', { method, url, headers: {}, body: '{}' });
+  if (JSON.stringify(result) !== '{}') throw new Error('网关检查不得改写模型请求');
+}
+
 try {
+  if (plugin.contributes.hooks.some((hook) => hook.event === 'app.foreground.changed')) {
+    throw new Error('AiCode 1.14.x 导入时不支持 app.foreground.changed');
+  }
+  await beforeHttp(localUrl, 'GET');
+  await beforeHttp(localUrl.replace('18981', '18982'));
+  await beforeHttp(localUrl + '/other');
+  if (secrets.size || providerRegistrations.length || requestedUrls.length) throw new Error('其他请求不应初始化');
+
   // 1) app.started → 拉镜像列表、拉清单、写缓存
-  await invokeHandler('hooks.boot', { launchId: 'test' });
+  const registerProvider = hostHandlers.get('host.providers.register');
+  const httpRequest = hostHandlers.get('host.http.request');
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  hostHandlers.set('host.providers.register', async (params) => {
+    const result = await registerProvider(params);
+    if (params.providerId === 'freehub') await blocked;
+    return result;
+  });
+  hostHandlers.set('host.http.request', async (params) => {
+    await blocked;
+    return httpRequest(params);
+  });
+  const boot = await Promise.race([
+    invokeHandler('hooks.boot', { launchId: 'test' }),
+    sleep(5000).then(() => { throw new Error('慢宿主阻塞启动钩子'); })
+  ]);
+  if (!boot.pending || !quworkKey) throw new Error('其他提供商和清单延迟时 QuWork 未独立启动');
+  const health = await fetch('http://127.0.0.1:18981/v1/health');
+  if (!health.ok || (await health.json()).service !== 'quwork-gateway') throw new Error('网关健康检查失败');
+  hostHandlers.set('host.providers.register', registerProvider);
+  hostHandlers.set('host.http.request', httpRequest);
+  release();
+  for (let i = 0; i < 100 && !files.has('data://cache.json'); i++) await sleep(20);
+  console.log('QuWork independent boot and slow manifest ok');
   const cache = files.get('data://cache.json');
   if (!cache) throw new Error('缓存未写入');
   const parsed = JSON.parse(cache);
@@ -194,6 +242,11 @@ try {
   await invokeHandler('hooks.boot', { launchId: 'test-2' });
   if (requestedUrls.length !== before) throw new Error('刚同步过不应重复拉取');
   console.log('skip within 5 minutes ok');
+  requestedUrls.length = 0;
+  const refreshed = await Promise.all([invokeHandler('sync.page', {}), invokeHandler('sync.page', {})]);
+  if (!refreshed.every(r => r.ok) || requestedUrls.filter(url => url.includes('mirror-speeds.json')).length !== 1) {
+    throw new Error('多页面刷新未合并或手动刷新被跳过');
+  }
 
   // 3) 镜像列表拉不到时回退静态候选
   files.delete('data://cache.json');
@@ -268,6 +321,13 @@ try {
   if (!initial.running || !initial.providerReady || !quworkKey || quworkKey !== secrets.get('quwork.gateway')) {
     throw new Error('QuWork 本地网关与提供商口令未同步');
   }
+  const writes = () => providerRegistrations.filter((p) => p.kind === 'apiKey').length;
+  const writesBefore = writes();
+  const ready = await invokeHandler('quwork.ensure');
+  const resumed = await invokeHandler('quwork.state', { resyncProvider: false });
+  if (!ready.running || Object.keys(ready).length !== 1 || !resumed.providerReady || writes() !== writesBefore) {
+    throw new Error('健康网关恢复前台时不应重复写入口令或返回多余数据');
+  }
   const originalKey = quworkKey;
   const models = () => fetch(`${initial.baseUrl}/models`, {
     headers: { Authorization: `Bearer ${quworkKey}` }, redirect: 'error'
@@ -317,12 +377,42 @@ try {
   acceptKey = false;
   const pending = await invokeHandler('quwork.state');
   if (pending.providerReady || !pending.providerError.includes('无可用口令')) throw new Error('宿主未保存口令时不应显示同步成功');
+  const inspect = async () => (await invokeHandler('ui.feedback.inspect')).results.find(r => r.check === 'startup')?.ok;
+  const beforeInspect = writes();
+  if (await inspect() !== false || writes() !== beforeInspect) throw new Error('自检应只读反映提供商同步失败');
   acceptKey = true;
   const recovered = await invokeHandler('quwork.state');
+  if (await inspect() !== true) throw new Error('自检应反映网关与提供商恢复');
   if (!recovered.providerReady || recovered.providerError || JSON.stringify(recovered).includes(originalKey)) {
     throw new Error('同步恢复后状态异常');
   }
   console.log('QuWork local auth: 401, resync, 200; failed write and recovery ok');
+
+  const beforeRecovery = writes();
+  const urlsBefore = requestedUrls.length;
+  await fire('agent.request.started', { requestId: 'ready' });
+  await beforeHttp();
+  if (writes() !== beforeRecovery) throw new Error('正常请求不应重复同步口令');
+
+  quworkKey = 'stale-test-key';
+  if ((await models()).status !== 401) throw new Error('本地网关必须拒绝失配口令');
+  let attempts = 0;
+  hostHandlers.set('host.providers.setApiKey', async (params) => {
+    if (++attempts === 1) return { hasKey: false };
+    await sleep(40);
+    return writeKey(params);
+  });
+  const warmup = fire('agent.request.started', { requestId: 'recover' });
+  for (let i = 0; i < 50 && attempts === 0; i++) await sleep(10);
+  if (attempts !== 1) throw new Error('模型请求开始未预热');
+  await Promise.all([beforeHttp(localUrl + '?stream=true'), beforeHttp()].map(async (request) => {
+    await request;
+    if (quworkKey !== originalKey) throw new Error('HTTP 钩子未等待提供商同步确认');
+  }));
+  await warmup;
+  if (attempts !== 2 || (await models()).status !== 200) throw new Error('并发请求恢复失败或重复写入');
+  if (requestedUrls.length !== urlsBefore) throw new Error('QuWork 恢复不应刷新清单');
+  console.log('QuWork request warmup, HTTP guard and provider retry ok');
   console.log('runtime hook test ok');
   child.kill();
   process.exit(0);

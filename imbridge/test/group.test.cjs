@@ -28,6 +28,8 @@ const sent = [];
 const chatMessages = [];
 const createdSessions = [];
 const wsInstances = [];
+const polls = [];
+let holdGateway;
 let sessionSeq = 0;
 
 const qqAccount = {
@@ -51,12 +53,14 @@ kv.set(
     maxChunkChars: 1800,
     streamIntervalMs: 1000,
     typingHint: false,
-    accounts: [qqAccount],
+    accounts: [qqAccount, { ...qqAccount, id: 'wx-test', kind: 'weixin', label: '微信测试', enabled: false }],
     allowList: { allowAll: false, qqUsers: ['owner-openid'] },
     qqGroups: { enabled: false, groupIds: [] }
   })
 );
 kv.set('secret:qqbot-app-secret:qq-test', 'test-secret');
+
+kv.set('secret:weixin-credential:wx-test', JSON.stringify({ botToken: 'fixture', botId: 'wx' }));
 
 // ── 拦截网络：token、网关与发送都走固定响应 ──────────────────
 globalThis.fetch = async (url, options = {}) => {
@@ -64,7 +68,13 @@ globalThis.fetch = async (url, options = {}) => {
   if (target.includes('/app/getAppAccessToken')) {
     return new Response(JSON.stringify({ access_token: 'token', expires_in: 7200 }), { status: 200 });
   }
+  if (target.endsWith('/ilink/bot/getupdates')) {
+    return new Promise((resolve, reject) => polls.push({
+      reply: data => resolve(Response.json(data)), reject, signal: options.signal
+    }));
+  }
   if (target.endsWith('/gateway')) {
+    if (holdGateway) return holdGateway();
     return new Response(JSON.stringify({ url: 'wss://gateway.invalid' }), { status: 200 });
   }
   const message = target.match(/\/v2\/(users|groups)\/([^/]+)\/messages/);
@@ -85,6 +95,7 @@ globalThis.fetch = async (url, options = {}) => {
 class FakeWebSocket {
   constructor(url) {
     this.url = url;
+    this.readyState = 1;
     this.listeners = new Map();
     wsInstances.push(this);
   }
@@ -93,7 +104,10 @@ class FakeWebSocket {
     list.push(listener);
     this.listeners.set(type, list);
   }
-  close() {}
+  close() { this.readyState = 3; }
+  hello() {
+    this.emit('message', { data: JSON.stringify({ op: 10, d: { heartbeat_interval: 30000 } }) });
+  }
   send(raw) {
     let payload = null;
     try {
@@ -333,6 +347,17 @@ async function main() {
   check('通道已建立 WebSocket', Boolean(ws), `实例数 ${wsInstances.length}`);
   if (!ws) throw new Error('通道未建立，后续断言无意义');
 
+  const status = async (id = qqAccount.id) => (await invoke('ui.status')).accounts.find(a => a.id === id);
+  const account = (id, action) => invoke('ui.account', { accountId: id, action });
+  const inspect = async () => (await invoke('ui.feedback.inspect')).results.find(r => r.check === 'startup')?.ok;
+  check('QQ 握手前离线', !(await status()).connected && await inspect() === undefined);
+  await invoke('hooks.boot');
+  await sleep(20);
+  check('重复启动不重建活跃连接', wsInstances.length === 1);
+  ws.hello();
+  await sleep(30);
+  check('QQ READY 后在线', (await status()).connected);
+
   // 1. 默认关闭：未放行的群不回复
   sent.length = 0;
   ws.dispatch(groupEvent('GROUP-A', 'member-1', '<@!bot> 你好'));
@@ -425,6 +450,71 @@ async function main() {
     sent.filter((item) => item.kind === 'groups').length === 0,
     `群回复 ${sent.filter((item) => item.kind === 'groups').length} 条`
   );
+
+  ws.emit('close', { code: 1006 });
+  check('自检识别 QQ 断线', await inspect() === false);
+  check('QQ 断线后离线，等待自动重连', !(await status()).connected && (await status()).status === 'disconnected');
+  await sleep(2200);
+  const next = wsInstances.at(-1);
+  check('QQ 新连接不能沿用旧会话', next !== ws && !(await status()).connected);
+  next.hello();
+  await sleep(30);
+  ws.emit('close', { code: 1001 });
+  ws.dispatch(c2cEvent('obsolete', '旧连接的消息'));
+  await sleep(30);
+  const restored = await status();
+  check('自检反映 QQ 恢复', await inspect() === true);
+  check('旧 QQ 回调不影响重连', restored.connected && restored.lastSenderId !== 'obsolete');
+  next.emit('message', { data: JSON.stringify({ op: 9 }) });
+  next.emit('close', { code: 1000 });
+  check('拒绝鉴权后保留原因并离线', !(await status()).connected && (await status()).error.includes('鉴权失败'));
+  await account(qqAccount.id, 'disconnect');
+  let rejectOld;
+  holdGateway = () => new Promise((_, reject) => { rejectOld = reject; });
+  await account(qqAccount.id, 'connect');
+  await sleep(20);
+  holdGateway = null;
+  await account(qqAccount.id, 'connect');
+  await sleep(30);
+  const current = wsInstances.at(-1);
+  current.hello();
+  await sleep(30);
+  rejectOld(new Error('过期请求'));
+  await sleep(30);
+  check('旧网关请求失败不覆盖新连接', (await status()).connected && (await status()).status === 'connected');
+  current.emit('error', {});
+  check('QQ 仅收到 error 也能退出在线状态', !(await status()).connected);
+  await account(qqAccount.id, 'disconnect');
+  const total = wsInstances.length;
+
+  const wx = 'wx-test';
+  await account(wx, 'connect');
+  check('微信首轮请求未返回不算在线', (await status(wx)).running && !(await status(wx)).connected);
+  polls[0].reject(new DOMException('timeout', 'AbortError'));
+  await sleep(20);
+  check('微信长轮询超时不算登录成功', !(await status(wx)).connected);
+  polls[1].reply({ ret: 0, msgs: [] });
+  await sleep(20);
+  check('微信首次有效响应后在线', (await status(wx)).connected);
+  polls[2].reply({ errcode: -1, errmsg: 'private' });
+  await sleep(20);
+  const failed = await status(wx);
+  check('自检识别微信轮询失败', await inspect() === false);
+  check('微信临时失败保留凭证并离线', !failed.connected && failed.hasCredential && !failed.error.includes('private'));
+  await sleep(2200);
+  polls[3].reply({ ret: 0 });
+  await sleep(20);
+  check('微信重试成功后在线，QQ 手动断开不再重连', (await status(wx)).connected && wsInstances.length === total);
+  await account(wx, 'connect');
+  check('微信换连接时已取消旧轮询', polls[4].signal.aborted);
+  polls[5].reply({ ret: 0 });
+  polls[4].reply({ errcode: -14 });
+  await sleep(30);
+  check('旧轮询的失效事件不清除新凭证', (await status(wx)).connected && (await status(wx)).hasCredential);
+  polls[6].reply({ errcode: -14 });
+  await sleep(30);
+  const expired = await status(wx);
+  check('当前微信凭证失效后停止并提示重扫', !expired.connected && !expired.running && !expired.hasCredential && expired.error.includes('扫码'));
 
   report(failures.length === 0 ? '\n全部通过' : `\n失败 ${failures.length} 项：${failures.join('、')}`);
   process.exit(failures.length === 0 ? 0 : 1);

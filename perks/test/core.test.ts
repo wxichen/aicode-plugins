@@ -17,6 +17,7 @@ import {
 import { planProviderSync, sanitizeModelName, syncTargetOf } from '../src/core/sync';
 import { diffNewPerks, readNotifiedIds, writeNotifiedIds } from '../src/core/notify';
 import type { PerkCache, PerkItem } from '../src/core/types';
+import { importToProvider, loadInitialState } from '../src/pages/bridge';
 
 let failed = 0;
 function check(name: string, cond: boolean, detail = ''): void {
@@ -240,6 +241,42 @@ const expire = Date.parse('2026-12-22T02:00:00+08:00');
   }
   check('非法清单抛错', rejected);
   eq('失败后旧缓存未被覆盖', JSON.parse(writes['data://cache.json']).manifest.items.length, 1);
+
+  const fixture = JSON.parse(goodManifest);
+  const pull = (body: string, wait = Promise.resolve()) => pullManifest({
+    fs: fsLike, now: () => 12345,
+    http: { request: async () => { await wait; return { status: 200, headers: {}, body }; } }
+  }, RAW_MANIFEST);
+  for (const data of [{ ...fixture, updatedAt: undefined }, { ...fixture, items: [{}] }]) {
+    const saved = writes['data://cache.json'];
+    check('缺日期或没有有效条目不写缓存', await pull(JSON.stringify(data)).then(() => false, () => true));
+    eq('仍保留先前缓存', writes['data://cache.json'], saved);
+  }
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const slow = pull(goodManifest, blocked);
+  const newer = JSON.stringify({ ...fixture, updatedAt: '2026-12-21T12:00:00Z' });
+  await pull(newer);
+  release();
+  await slow;
+  eq('较慢旧请求不能覆盖新缓存', (await readCache(fsLike))?.manifest.updatedAt, '2026-12-21T12:00:00Z');
+  let deleted = false;
+  Object.assign(globalThis, { aicode: {
+    fs: fsLike,
+    secrets: { get: async () => ({ value: JSON.stringify({ freehub: ['old'] }) }) },
+    providers: {
+      listModels: async () => ({ models: ['old'] }),
+      addModel: async () => ({ models: ['old', 'new'] }),
+      setApiKey: async () => ({ hasKey: false }),
+      deleteModel: async () => { deleted = true; }
+    }
+  } });
+  const first = await loadInitialState();
+  check('过期缓存首屏直接可用且后台刷新', first.source === 'cache' && first.needsRefresh);
+  const api = { kind: 'api', importable: true, providerId: 'freehub', models: ['new'], apiKey: 'fixture' } as PerkItem;
+  const unconfirmed = await importToProvider(api, 'freehub');
+  check('写入未确认不能报成功或清理旧模型', !unconfirmed.ok && !deleted && unconfirmed.message.includes('确认'));
+  writes['data://cache.json'] = JSON.stringify(result.cache);
 
   // 候选回退：第一个失败换第二个
   failFirst = true;

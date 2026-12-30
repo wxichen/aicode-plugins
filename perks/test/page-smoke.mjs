@@ -157,6 +157,7 @@ if (!pageChunk || !existsSync(path.join(assets, pageChunk))) {
 console.log('page chunk:', pageChunk);
 
 const calls = [];
+let onEvent;
 const storage = new Map();
 globalThis.aicode = {
   context: async () => ({ pluginId: 'wxichen.perks', pageId: 'perks', slot: 'settings.ai', version: '1.0.0' }),
@@ -167,9 +168,11 @@ globalThis.aicode = {
     onBack: async () => () => {}
   },
   clipboard: { write: async (text) => { calls.push(['clipboard', text]); return { ok: true }; } },
-  events: { on: () => () => {} },
+  events: { on: (fn) => { onEvent = fn; return () => { onEvent = null; }; } },
   invoke: async (handler, args) => {
-    calls.push(['invoke', handler]);
+    calls.push(['invoke', handler, args.resyncProvider]);
+    if (handler === 'sync.page') return new Promise(() => {});
+    if (handler === 'quwork.ensure') return { running: true };
     if (handler === 'quwork.state') {
       return {
         running: true,
@@ -274,6 +277,14 @@ try {
   await runPage(pageChunk);
   console.log('page mounted');
   await new Promise((r) => setTimeout(r, 500));
+  const checks = () => calls.filter(([op, name]) => op === 'invoke' && name === 'quwork.ensure').length;
+  const resumed = { name: 'ui.lifecycle', payload: { visible: true, reason: 'resumed' } };
+  if (checks() !== 1) throw new Error('挂载时未检查本地网关');
+  if (!calls.some(([, name]) => name === 'sync.page')) throw new Error('首屏未触发后台更新');
+  onEvent({ name: 'ui.lifecycle', payload: { visible: false, reason: 'hidden' } });
+  if (checks() !== 1) throw new Error('隐藏时不应唤起网关');
+  onEvent(resumed);
+  if (checks() !== 2 || calls.some(([, name]) => name === 'quwork.state')) throw new Error('恢复列表时只应检查网关');
   console.log('root children:', root.children.length);
   const text = root.textContent;
   console.log('rendered text includes title:', text.includes('免费模型福利'));
@@ -362,6 +373,12 @@ try {
   const quworkDetail = root.textContent;
   console.log('quwork detail shows login:', quworkDetail.includes('QuWork 账号'), quworkDetail.includes('发送验证码'));
   if (!quworkDetail.includes('发送验证码')) throw new Error('quwork detail should show login panel');
+  onEvent(resumed);
+  const syncModes = calls.filter(([, name]) => name === 'quwork.state').map(([, , resync]) => resync);
+  if (syncModes.length !== 2 || syncModes[0] !== true || syncModes[1] !== false) {
+    throw new Error('只应在主动打开详情时强制同步口令');
+  }
+  console.log('QuWork page mount and resume ok');
   if (!quworkDetail.includes('QuWork 口令写入失败（PROVIDER_NOT_FOUND）')) throw new Error('quwork provider error missing');
   const sendBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '发送验证码' && el.listeners.click)[0];
   if (!sendBtn) throw new Error('send code button not found');

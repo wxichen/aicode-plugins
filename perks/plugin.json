@@ -6,7 +6,7 @@
     "default": "Free Model Perks",
     "zh-CN": "免费模型福利"
   },
-  "version": "1.3.4",
+  "version": "1.3.8",
   "publisher": "wxichen",
   "repository": "https://github.com/wxichen/aicode-plugins",
   "description": {
@@ -39,6 +39,17 @@
         "id": "installed",
         "event": "plugin.installed",
         "handler": "hooks.installed"
+      },
+      {
+        "id": "requestStarted",
+        "event": "agent.request.started",
+        "handler": "hooks.requestStarted"
+      },
+      {
+        "id": "beforeHttp",
+        "event": "agent.http.before",
+        "mode": "transform",
+        "handler": "hooks.beforeHttp"
       }
     ],
     "providers": [

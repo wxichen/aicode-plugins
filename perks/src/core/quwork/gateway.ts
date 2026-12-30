@@ -25,6 +25,7 @@ export interface GatewayHooks {
   /** 本地网关的访问口令（AiCode 写入提供商 API Key）。 */
   authToken(): string;
   log(message: string, level?: 'info' | 'warn' | 'error'): void;
+  onLocalUnauthorized?(): void;
   /** 上游返回 401 时让账号层去刷新 Key（旁路，不阻塞当前响应）。 */
   onUnauthorized?(): void;
 }
@@ -79,7 +80,6 @@ function upstreamErrorMessage(text: string): string {
 function hasSubstantiveDelta(data: string): boolean {
   try {
     const obj = JSON.parse(data) as Record<string, unknown>;
-    if (obj.usage) return true;
     const choices = Array.isArray(obj.choices) ? obj.choices : [];
     for (const raw of choices) {
       const choice = raw as Record<string, unknown>;
@@ -174,7 +174,6 @@ export function mergeStreamToCompletion(chunks: string[], fallbackModel: string)
 
 export class QuworkGateway {
   private server: http.Server | null = null;
-  private listening = false;
   private boundPort = 0;
   private readonly upstreamBase: string;
 
@@ -188,7 +187,7 @@ export class QuworkGateway {
   }
 
   get running(): boolean {
-    return this.listening;
+    return this.server?.listening === true;
   }
 
   get baseUrl(): string {
@@ -196,7 +195,7 @@ export class QuworkGateway {
   }
 
   start(): Promise<number> {
-    if (this.server) return Promise.resolve(this.boundPort || this.port);
+    if (this.running) return Promise.resolve(this.boundPort || this.port);
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
         void this.handle(req, res).catch((error) => {
@@ -208,14 +207,11 @@ export class QuworkGateway {
       });
       server.keepAliveTimeout = 65_000;
       server.headersTimeout = 70_000;
-      server.once('error', (error) => {
-        this.server = null;
-        this.listening = false;
-        reject(error);
-      });
+      server.once('error', reject);
       server.listen(this.port, this.host, () => {
+        server.off('error', reject);
+        server.on('error', (error) => this.hooks.log(`[quwork-gateway] 监听异常：${error.message}`, 'warn'));
         this.server = server;
-        this.listening = true;
         const address = server.address();
         this.boundPort = typeof address === 'object' && address ? address.port : this.port;
         resolve(this.boundPort);
@@ -226,7 +222,6 @@ export class QuworkGateway {
   async stop(): Promise<void> {
     const server = this.server;
     this.server = null;
-    this.listening = false;
     if (!server) return;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -253,6 +248,7 @@ export class QuworkGateway {
       return;
     }
     if (!this.authorized(req)) {
+      this.hooks.onLocalUnauthorized?.();
       sendJson(res, 401, errorPayload(
         'QuWork 本地网关鉴权失败，请重新打开「免费模型福利 → QuWork」同步口令后重试。若仍失败，请检查提供商的多 Key 模式和自定义鉴权头。',
         'authentication_error', 'invalid_api_key'
@@ -329,6 +325,10 @@ export class QuworkGateway {
     let lineBuf = '';
     const chunks: string[] = [];
     let sawError = '';
+    let sawContent = false;
+    let done = false;
+    let finished = false;
+    let broken = false;
 
     const commit = (): void => {
       if (committed || !wantStream) return;
@@ -342,8 +342,8 @@ export class QuworkGateway {
       res.flushHeaders?.();
     };
 
-    const onData = (chunk: Buffer): void => {
-      lineBuf += chunk.toString('utf8');
+    const onData = (chunk: string): void => {
+      lineBuf += chunk;
       let idx = lineBuf.indexOf('\n');
       while (idx >= 0) {
         let line = lineBuf.slice(0, idx);
@@ -351,17 +351,18 @@ export class QuworkGateway {
         if (line.endsWith('\r')) line = line.slice(0, -1);
         if (line.startsWith('data:')) {
           const data = line.slice(5).trim();
-          if (data && data !== '[DONE]') {
+          if (data === '[DONE]') done = true;
+          else if (data && !done && !sawError) {
             const obj = safeJson(data);
-            if (obj && obj.error !== undefined) {
-              sawError = data;
-            } else {
-              chunks.push(data);
-              if (wantStream) {
-                if (committed || hasSubstantiveDelta(data)) {
-                  commit();
-                  if (!res.writableEnded) res.write(`data: ${data}\n\n`);
-                }
+            if (!obj) sawError = '上游流数据格式不正确';
+            else if (obj.error !== undefined) sawError = data;
+            else {
+              if (Array.isArray(obj.choices) && obj.choices.some(c => c?.finish_reason)) finished = true;
+              sawContent ||= hasSubstantiveDelta(data);
+              if (!wantStream) chunks.push(data);
+              else if (sawContent) {
+                commit();
+                if (!res.writableEnded) res.write(`data: ${data}\n\n`);
               }
             }
           }
@@ -377,20 +378,32 @@ export class QuworkGateway {
         settled = true;
         upstream.stream.off('data', onData);
         upstream.stream.off('end', finish);
-        upstream.stream.off('error', finish);
+        upstream.stream.off('error', onError);
+        upstream.stream.off('close', finish);
         res.off('close', onResClose);
         resolve();
+      };
+      const onError = (): void => {
+        broken = true;
+        finish();
       };
       const onResClose = (): void => {
         if (!res.writableEnded) upstream.stream.destroy();
         finish();
       };
+      upstream.stream.setEncoding('utf8');
       upstream.stream.on('data', onData);
       upstream.stream.on('end', finish);
-      upstream.stream.on('error', finish);
+      upstream.stream.on('error', onError);
+      upstream.stream.on('close', finish);
       res.on('close', onResClose);
+      if (res.destroyed) onResClose();
     });
 
+    if (res.destroyed || res.writableEnded) return;
+    if (lineBuf && !broken) onData('\n');
+    if (!sawError && !sawContent) sawError = '上游没有返回有效内容';
+    if (!sawError && !done && (broken || !upstream.stream.complete || !finished)) sawError = '上游响应中断，回复可能不完整';
     if (sawError && !committed) {
       const message = upstreamErrorMessage(sawError);
       this.hooks.log(`[quwork-gateway] 上游流错误：${message}`, 'warn');
@@ -407,7 +420,8 @@ export class QuworkGateway {
     }
     if (!committed) commit();
     if (sawError && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify(errorPayload(upstreamErrorMessage(sawError), 'upstream_error'))}\n\n`);
+      res.end(`data: ${JSON.stringify(errorPayload(upstreamErrorMessage(sawError), 'upstream_error', 'upstream_stream_error'))}\n\n`);
+      return;
     }
     if (!res.writableEnded) {
       res.write('data: [DONE]\n\n');

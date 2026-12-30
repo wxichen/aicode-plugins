@@ -53,6 +53,18 @@ const upstream = http.createServer((req, res) => {
       return;
     }
     const parsed = JSON.parse(body);
+    if (['split','cut','empty','short'].includes(parsed.model)) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (parsed.model === 'empty') return res.end('data: [DONE]\n\n');
+      const bytes = Buffer.from('data: {"choices":[{"delta":{"content":"中文"}}]}\n\n');
+      const offset = bytes.indexOf('中') + 1;
+      res.write(bytes.subarray(0, offset));
+      return setTimeout(() => {
+        res.write(bytes.subarray(offset));
+        if (parsed.model === 'cut') return setTimeout(() => res.destroy(), 10);
+        res.end(parsed.model === 'short' ? '' : 'data: [DONE]');
+      }, 10);
+    }
     // 上游恒 SSE（客户端形态）
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.write(`data: ${JSON.stringify({ id: 'c1', model: parsed.model, choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })}\n\n`);
@@ -158,6 +170,18 @@ try {
   check('流式 content-type 是 SSE', String(streamRes.headers['content-type']).includes('text/event-stream'));
   check('流式含正文', streamRes.text.includes('你好'));
   check('流式以 [DONE] 结束', streamRes.text.includes('data: [DONE]'));
+  for (const stream of [false, true]) {
+    for (const model of ['split','cut','empty','short']) {
+      const reply = await post(`${gateway.baseUrl}/chat/completions`, {
+        stream, model, messages: [{ role: 'user', content: 'test' }]
+      }, { Authorization: `Bearer ${gateway.hooks.authToken()}` });
+      if (model === 'split') check('跨包中文正确', reply.status === 200 && reply.text.includes('中文'));
+      else {
+        check(`错误流 ${model} 不伪装完成`, reply.text.includes('upstream_stream_error') && !reply.text.includes('[DONE]'));
+        if (!stream || model === 'empty') eq('提交前失败返回 502', reply.status, 502);
+      }
+    }
+  }
 
   // 上游 401 → 透传 401 并触发 onUnauthorized
   const badKeyGateway = new QuworkGateway(
