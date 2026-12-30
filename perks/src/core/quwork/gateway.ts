@@ -235,7 +235,7 @@ export class QuworkGateway {
     const expected = this.hooks.authToken();
     if (!expected) return false;
     const header = req.headers.authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const token = /^Bearer +([^\s]+)$/i.exec(header.trim())?.[1];
     return token === expected;
   }
 
@@ -253,7 +253,10 @@ export class QuworkGateway {
       return;
     }
     if (!this.authorized(req)) {
-      sendJson(res, 401, errorPayload('Invalid API key', 'authentication_error', 'invalid_api_key'));
+      sendJson(res, 401, errorPayload(
+        'QuWork 本地网关鉴权失败，请重新打开「免费模型福利 → QuWork」同步口令后重试。若仍失败，请检查提供商的多 Key 模式和自定义鉴权头。',
+        'authentication_error', 'invalid_api_key'
+      ));
       return;
     }
     if (req.method === 'GET' && url.pathname === '/v1/models') {

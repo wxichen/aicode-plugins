@@ -110,6 +110,18 @@ function phoneSuffix(phone: string): string {
   return `（${trimmed.slice(0, 3)}****${trimmed.slice(-4)}）`;
 }
 
+function providerErrorCode(error: unknown): string {
+  const code = String((error as { code?: unknown } | null)?.code ?? '');
+  if (code === '-32601') return 'METHOD_UNKNOWN';
+  if (/^(METHOD_UNKNOWN|PROVIDER_NOT_FOUND|PROVIDER_LIMIT|PROVIDER_DISABLED|PLUGIN_INACTIVE|PARAM_INVALID|PARAM_MISSING|TOO_LARGE|STORAGE_FAILED|SERVICE_UNAVAILABLE|BINARY_UNSUPPORTED|INTERNAL)$/.test(code)) return code;
+  // 部分宿主把插件异常统一封装为 HOST_ERROR，原文仅用于识别，不能直接展示。
+  const message = error instanceof Error ? error.message : '';
+  if (/^unknown host method: (?:host\.)?providers\.(register|setApiKey)$/i.test(message)) return 'METHOD_UNKNOWN';
+  if (/^provider not (registered|declared) by this plugin:/.test(message)) return 'PROVIDER_NOT_FOUND';
+  if (message.startsWith('plugin is not active:')) return 'PLUGIN_INACTIVE';
+  return 'HOST_ERROR';
+}
+
 export class QuworkService {
   readonly store: QuworkStore;
   readonly gateway: QuworkGateway;
@@ -121,7 +133,6 @@ export class QuworkService {
   private gatewayStart: Promise<void> | null = null;
   private providerReady = false;
   private providerError = '';
-  private providerConfigSignature = '';
   private loadPromise: Promise<void> | null = null;
   private refreshTried = new Set<string>();
   private wechatStates = new Map<string, { accountId: string; at: number }>();
@@ -152,14 +163,20 @@ export class QuworkService {
     return this.inviteTarget;
   }
 
-  async init(): Promise<void> {
+  async init(resyncProvider = false): Promise<void> {
     if (!this.loadPromise) {
       this.loadPromise = this.initInternal().catch((error) => {
         this.loadPromise = null;
         throw error;
       });
+      return this.loadPromise;
     }
-    return this.loadPromise;
+    await this.loadPromise;
+    // 宿主可能独立重建提供商，不能用插件内的口令缓存判断宿主仍持有同一口令。
+    if (resyncProvider || !this.providerReady || !this.gateway.running) {
+      await this.ensureGateway();
+      await this.syncProvider();
+    }
   }
 
   private async initInternal(): Promise<void> {
@@ -273,26 +290,47 @@ export class QuworkService {
   }
 
   private async syncProvider(): Promise<void> {
-    const token = this.store.getGatewayToken();
-    const signature = `${QUWORK_GATEWAY_BASE_URL}|${token}`;
-    if (this.providerReady && this.providerConfigSignature === signature) return;
+    this.providerReady = false;
+    if (!this.gateway.running) {
+      this.providerError = '本地网关未启动，未写入提供商口令';
+      return;
+    }
     try {
-      const callHost = hostCall as unknown as (method: string, params: Record<string, unknown>) => Promise<unknown>;
-      await callHost('host.providers.register', {
+      await hostCall('host.providers.register', {
         providerId: QUWORK_PROVIDER_ID,
         name: QUWORK_PROVIDER_NAME,
         format: 'openai',
         baseUrl: QUWORK_GATEWAY_BASE_URL
       });
-      await callHost('host.providers.setApiKey', { providerId: QUWORK_PROVIDER_ID, apiKey: token });
-      this.providerReady = true;
-      this.providerError = '';
-      this.providerConfigSignature = signature;
-      this.log(`已注册 QuWork 提供商（${QUWORK_GATEWAY_BASE_URL}）`);
     } catch (error) {
-      this.providerReady = false;
-      this.providerError = error instanceof Error ? error.message : String(error);
+      const code = providerErrorCode(error);
+      // 由清单自动注册提供商的宿主仅支持维护已有条目。
+      if (code !== 'METHOD_UNKNOWN') {
+        this.providerError = `QuWork 提供商注册失败（${code}）`;
+        this.log(this.providerError, 'warn');
+        return;
+      }
     }
+    try {
+      const result = await hostCall('host.providers.setApiKey', {
+        providerId: QUWORK_PROVIDER_ID,
+        apiKey: this.store.getGatewayToken()
+      });
+      if (result?.hasKey === true) {
+        this.providerReady = true;
+        this.providerError = '';
+        this.log(`已同步 QuWork 提供商（${QUWORK_GATEWAY_BASE_URL}）`);
+        return;
+      }
+      this.providerError = result?.hasKey === false
+        ? 'QuWork 口令写入后，AiCode 报告无可用口令（hasKey=false）'
+        : 'AiCode 未确认 QuWork 口令写入结果（缺少 hasKey）';
+    } catch (error) {
+      const code = providerErrorCode(error);
+      const hint = code === 'METHOD_UNKNOWN' ? '，请更新 AiCode' : code === 'PROVIDER_NOT_FOUND' ? '，请检查插件提供商是否已启用' : '';
+      this.providerError = `QuWork 口令写入失败（${code}）${hint}`;
+    }
+    this.log(this.providerError, 'warn');
   }
 
   private async syncModelsToProvider(): Promise<void> {
@@ -545,10 +583,8 @@ export class QuworkService {
     };
   }
 
-  async state(): Promise<QuworkState> {
-    await this.init();
-    await this.ensureGateway();
-    await this.syncProvider();
+  async state(resyncProvider = false): Promise<QuworkState> {
+    await this.init(resyncProvider);
     const active = this.store.getAccount();
     const accounts = this.store.getAccounts().map((a) => this.toPublic(a));
     return {

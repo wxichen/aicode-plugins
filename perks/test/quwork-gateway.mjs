@@ -112,6 +112,14 @@ try {
   // 无鉴权 → 401
   const noAuth = await get(`${gateway.baseUrl}/models`);
   eq('无鉴权返回 401', noAuth.status, 401);
+  const wrong = await post(`${gateway.baseUrl}/chat/completions`, { messages: [] }, { Authorization: 'Bearer stale-test-key' });
+  eq('本地口令失配返回 401', wrong.status, 401);
+  eq('本地错误码', JSON.parse(wrong.text).error.code, 'invalid_api_key');
+  eq('本地拒绝不请求上游', seen.length, 0);
+  const lower = await get(`${gateway.baseUrl}/models`, { Authorization: 'bearer LOCALTOKEN' });
+  eq('Bearer 方案名不区分大小写', lower.status, 200);
+  const wrongCase = await get(`${gateway.baseUrl}/models`, { Authorization: 'Bearer localtoken' });
+  eq('口令仍区分大小写', wrongCase.status, 401);
 
   // 有鉴权 → 模型列表
   const models = await get(`${gateway.baseUrl}/models`, { Authorization: 'Bearer LOCALTOKEN' });
@@ -168,6 +176,7 @@ try {
     model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }], stream: false
   }, { Authorization: 'Bearer LOCALTOKEN' });
   eq('上游 401 透传', unauthorized.status, 401);
+  eq('上游错误码与本地不同', JSON.parse(unauthorized.text).error.code, 'http_401');
   check('错误消息透传', unauthorized.text.includes('Invalid token'));
   await badKeyGateway.stop();
 

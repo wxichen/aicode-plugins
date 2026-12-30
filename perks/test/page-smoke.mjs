@@ -175,8 +175,8 @@ globalThis.aicode = {
         running: true,
         baseUrl: 'http://127.0.0.1:18981/v1',
         error: '',
-        providerReady: true,
-        providerError: '',
+        providerReady: false,
+        providerError: 'QuWork 口令写入失败（PROVIDER_NOT_FOUND）',
         account: {
           loggedIn: false, id: '', phone: '', uid: '', active: false, apiKeyMasked: '', inviteCode: '',
           inviteBound: false, inviteMessage: '', wechatBound: false, points: null, expireAt: 0,
@@ -362,6 +362,7 @@ try {
   const quworkDetail = root.textContent;
   console.log('quwork detail shows login:', quworkDetail.includes('QuWork 账号'), quworkDetail.includes('发送验证码'));
   if (!quworkDetail.includes('发送验证码')) throw new Error('quwork detail should show login panel');
+  if (!quworkDetail.includes('QuWork 口令写入失败（PROVIDER_NOT_FOUND）')) throw new Error('quwork provider error missing');
   const sendBtn = root.findAll((el) => el.tag === 'button' && el.textContent.trim() === '发送验证码' && el.listeners.click)[0];
   if (!sendBtn) throw new Error('send code button not found');
   sendBtn.dispatch('click');

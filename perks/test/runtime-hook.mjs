@@ -68,7 +68,7 @@ function handlePluginRequest(message) {
   }
   Promise.resolve(handler(message.params || {}))
     .then((result) => send({ jsonrpc: '2.0', id: message.id, result }))
-    .catch((error) => send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message || String(error) } }));
+    .catch((error) => send({ jsonrpc: '2.0', id: message.id, error: { code: error.code ?? -32000, message: error.message || String(error) } }));
 }
 
 // 模拟宿主文件
@@ -104,9 +104,12 @@ hostHandlers.set('host.secrets.delete', async (params) => {
   secrets.delete(String(params.key));
   return { ok: true };
 });
+let quworkKey = '';
+let acceptKey = true;
 hostHandlers.set('host.providers.setApiKey', async (params) => {
   providerRegistrations.push({ kind: 'apiKey', providerId: params.providerId });
-  return { hasKey: Boolean(params.apiKey) };
+  if (params.providerId === 'quwork' && acceptKey) quworkKey = params.apiKey;
+  return { hasKey: acceptKey && Boolean(params.apiKey) };
 });
 
 // 模拟远程：镜像测速列表 + raw 清单
@@ -261,6 +264,65 @@ try {
   }
   console.log('fresh perk notify ok');
 
+  const initial = await invokeHandler('quwork.state');
+  if (!initial.running || !initial.providerReady || !quworkKey || quworkKey !== secrets.get('quwork.gateway')) {
+    throw new Error('QuWork 本地网关与提供商口令未同步');
+  }
+  const originalKey = quworkKey;
+  const models = () => fetch(`${initial.baseUrl}/models`, {
+    headers: { Authorization: `Bearer ${quworkKey}` }, redirect: 'error'
+  });
+  quworkKey = 'stale-test-key';
+  const rejected = await models();
+  if (rejected.status !== 401 || (await rejected.json()).error.code !== 'invalid_api_key') {
+    throw new Error('QuWork 网关应拒绝失配的提供商口令');
+  }
+  const restored = await invokeHandler('quwork.state');
+  if (!restored.providerReady || quworkKey !== originalKey || (await models()).status !== 200) {
+    throw new Error('重新打开 QuWork 详情后，提供商仍持有失配的口令');
+  }
+  const register = hostHandlers.get('host.providers.register');
+  const writeKey = hostHandlers.get('host.providers.setApiKey');
+  for (const code of ['HOST_ERROR', 'METHOD_UNKNOWN', -32601]) {
+    quworkKey = 'manifest-placeholder';
+    hostHandlers.set('host.providers.register', async () => {
+      const message = code === 'HOST_ERROR' ? 'unknown host method: host.providers.register' : 'method missing';
+      throw Object.assign(new Error(message), { code });
+    });
+    const legacy = await invokeHandler('quwork.state');
+    if (!legacy.providerReady || legacy.providerError || quworkKey !== originalKey || (await models()).status !== 200) {
+      throw new Error(`清单已注册提供商时未写入口令（${code}）：${legacy.providerError}`);
+    }
+  }
+  console.log('QuWork manifest provider: key synced without register ok');
+
+  const beforeInactive = providerRegistrations.length;
+  hostHandlers.set('host.providers.register', async () => {
+    throw Object.assign(new Error('private-test-message'), { code: 'PLUGIN_INACTIVE' });
+  });
+  const inactive = await invokeHandler('quwork.state');
+  if (inactive.providerReady || providerRegistrations.length !== beforeInactive || !/注册.*PLUGIN_INACTIVE/.test(inactive.providerError)
+    || inactive.providerError.includes('private-test-message')) throw new Error('真正的注册失败不应写入口令或回显宿主原文');
+  hostHandlers.set('host.providers.register', register);
+  hostHandlers.set('host.providers.setApiKey', async () => {
+    throw Object.assign(new Error('provider not registered by this plugin: private-test-message'), { code: 'HOST_ERROR' });
+  });
+  const missing = await invokeHandler('quwork.state');
+  if (missing.providerReady || !/写入.*PROVIDER_NOT_FOUND/.test(missing.providerError)
+    || missing.providerError.includes('private-test-message')) throw new Error('写入口令失败应提示阶段和脱敏错误码');
+  hostHandlers.set('host.providers.setApiKey', async () => ({}));
+  const unconfirmed = await invokeHandler('quwork.state');
+  if (unconfirmed.providerReady || !unconfirmed.providerError.includes('未确认')) throw new Error('宿主未确认写入');
+  hostHandlers.set('host.providers.setApiKey', writeKey);
+  acceptKey = false;
+  const pending = await invokeHandler('quwork.state');
+  if (pending.providerReady || !pending.providerError.includes('无可用口令')) throw new Error('宿主未保存口令时不应显示同步成功');
+  acceptKey = true;
+  const recovered = await invokeHandler('quwork.state');
+  if (!recovered.providerReady || recovered.providerError || JSON.stringify(recovered).includes(originalKey)) {
+    throw new Error('同步恢复后状态异常');
+  }
+  console.log('QuWork local auth: 401, resync, 200; failed write and recovery ok');
   console.log('runtime hook test ok');
   child.kill();
   process.exit(0);

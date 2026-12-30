@@ -112,8 +112,7 @@ async function ensureProvider(reason: string): Promise<void> {
 /** QuWork 本地网关与提供商：启动时初始化一次，失败不阻塞福利清单同步。 */
 async function ensureQuwork(reason: string): Promise<void> {
   try {
-    await quwork.init();
-    log(`QuWork 网关就绪（${reason}）`);
+    await quwork.init(true);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     log(`QuWork 初始化失败（${reason}）：${message}`);
@@ -122,8 +121,8 @@ async function ensureQuwork(reason: string): Promise<void> {
 
 async function boot(reason: string): Promise<Record<string, unknown>> {
   await ensureProvider(reason);
-  const manifest = await syncManifest(reason);
   void ensureQuwork(reason);
+  const manifest = await syncManifest(reason);
   return { ...manifest };
 }
 
@@ -139,10 +138,7 @@ const handlers: Record<string, PluginHandler> = {
     await ensureProvider('manual');
     return syncManifest('manual');
   },
-  'quwork.state': async () => {
-    await ensureQuwork('state');
-    return quwork.state();
-  },
+  'quwork.state': async () => quwork.state(true),
   'quwork.sendCode': async (args) => {
     return quwork.sendCode(text(args.phone));
   },

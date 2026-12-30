@@ -177,12 +177,8 @@ export class QuworkStore {
     this.activeId = activeId && accounts.some((a) => a.id === activeId) ? activeId : accounts[0]?.id ?? '';
     if (accounts.length > 0) await this.writeIndex();
 
-    let token = '';
-    try {
-      token = (await this.backend.get(KEY_GATEWAY)).trim();
-    } catch {
-      token = '';
-    }
+    // 加密存储读取失败不代表口令不存在，留给下次初始化重试。
+    let token = (await this.backend.get(KEY_GATEWAY)).trim();
     if (!token) {
       token = crypto.randomBytes(24).toString('hex');
       await this.backend.set(KEY_GATEWAY, token);

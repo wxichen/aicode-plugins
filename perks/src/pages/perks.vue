@@ -159,6 +159,7 @@
                 </div>
               </div>
               <aicode-info-row label="本地网关" :value="quworkState && quworkState.running ? quworkState.baseUrl : ((quworkState && quworkState.error) || '未启动')" />
+              <aicode-info-row v-if="quworkState?.providerReady" label="网关口令" value="已写入 AiCode 提供商" />
               <div class="auto-checkin">
                 <span>每日自动签到<small>每天 0 点后自动签（需已绑微信）</small></span>
                 <aicode-switch aria-label="每日自动签到" :model-value="!!(quworkState && quworkState.autoCheckin)" :disabled="quworkBusy" @update:model-value="quworkSetAutoCheckin" />
@@ -193,6 +194,7 @@
                 <aicode-button compact :disabled="quworkBusy" @click="quworkWechatCancel">取消</aicode-button>
               </div>
             </template>
+            <p v-if="quworkState?.providerError" class="detail-note" role="alert">{{ quworkState.providerError }}</p>
             <p v-if="quworkMessage" class="detail-note" role="status">{{ quworkMessage }}</p>
             <div v-if="quworkAccounts.length" class="action-grid detail-actions">
               <aicode-button compact @click="quworkAddAccount">
@@ -610,7 +612,10 @@ async function loadQuworkState(): Promise<void> {
     const state = await aicode.invoke<QuworkState>('quwork.state', {});
     if (request === quworkRequest) quworkState.value = state;
   } catch {
-    if (request === quworkRequest) quworkState.value = null;
+    if (request === quworkRequest) {
+      quworkState.value = null;
+      quworkMessage.value = '暂时无法读取 QuWork 网关状态，请重新打开福利详情重试';
+    }
   }
 }
 

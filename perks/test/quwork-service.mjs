@@ -87,6 +87,15 @@ const upstream = http.createServer((req, res) => {
       reply(200, { success: true, message: '绑定成功', data: {} });
       return;
     }
+    if (req.url.endsWith('/v1/chat/completions')) {
+      if (req.headers.authorization !== 'Bearer MODEL_API_KEY') {
+        reply(401, { error: { message: 'Invalid token' } });
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
     if (req.url.endsWith('/v1/models')) {
       reply(200, { data: [{ id: 'deepseek-flash' }, { id: 'qwen3.8-max' }, { id: 'not-in-static-list' }] });
       return;
@@ -161,15 +170,28 @@ function eq(name, actual, expected) {
 
 const secrets = new Map();
 const providerCalls = [];
+let providerKey = '';
+let failGatewayRead = false;
+let manifestProvider = false;
 globalThis.__hostCall = async (method, params) => {
-  if (method === 'host.secrets.get') return { value: secrets.get(params.key) || '' };
+  if (method === 'host.secrets.get') {
+    if (failGatewayRead && params.key === 'quwork.gateway') throw new Error('storage unavailable');
+    return { value: secrets.get(params.key) || '' };
+  }
   if (method === 'host.secrets.set') {
     secrets.set(params.key, params.value);
     return { ok: true };
   }
   if (method === 'host.secrets.delete') { secrets.delete(params.key); return { ok: true }; }
-  if (method === 'host.providers.register') return { providerId: params.providerId, created: true };
-  if (method === 'host.providers.setApiKey') { providerCalls.push(['setApiKey', params.providerId]); return { hasKey: true }; }
+  if (method === 'host.providers.register') {
+    if (manifestProvider) throw Object.assign(new Error('unknown host method: host.providers.register'), { code: 'HOST_ERROR' });
+    return { providerId: params.providerId, created: true };
+  }
+  if (method === 'host.providers.setApiKey') {
+    providerCalls.push(['setApiKey', params.providerId]);
+    providerKey = params.apiKey;
+    return { hasKey: Boolean(providerKey) };
+  }
   if (method === 'host.providers.listModels') return { providerId: params.providerId, models: [], selectedModel: '' };
   if (method === 'host.providers.addModel') { providerCalls.push(['addModel', params.providerId, params.model]); return { models: [params.model], selectedModel: params.model }; }
   if (method === 'host.providers.deleteModel') { providerCalls.push(['deleteModel', params.providerId, params.model]); return { removed: true }; }
@@ -251,6 +273,24 @@ try {
   check('模型目录含 deepseek-flash', ids.includes('deepseek-flash'));
   check('实时目录里没登记的模型不进目录', !ids.includes('not-in-static-list'));
   check('状态不泄露 token/Key', !/PLATFORM_TOKEN|MODEL_API_KEY/.test(JSON.stringify(st)));
+
+  const chat = () => fetch(`${service.gateway.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${providerKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'test' }] })
+  });
+  providerKey = 'stale-test-key';
+  const rejected = await chat();
+  eq('错误提供商口令导致 401', rejected.status, 401);
+  eq('本地鉴权错误码', (await rejected.json()).error.code, 'invalid_api_key');
+  check('鉴权失败不向上游发送对话', !calls.some((c) => c.url.endsWith('/chat/completions')));
+  manifestProvider = true;
+  const synced = await service.state(true);
+  manifestProvider = false;
+  check('清单注册的 QuWork 提供商已同步', synced.providerReady && !synced.providerError);
+  const restored = await chat();
+  eq('重新同步后对话成功', restored.status, 200);
+  eq('使用账号的模型密钥转发', (await restored.json()).choices?.[0].message.content, 'ok');
 
   // 3) 绑定失败（上游要求先绑微信）：保留失败原因
   inviteResponse = { success: false, message: '请先绑定微信', data: { error_code: 'wechat_bind_required' } };
@@ -339,6 +379,19 @@ try {
   eq('token 已更新', store.getAccount('18560').token, 'NEW_PLATFORM_TOKEN');
   eq('expire 已更新', store.getAccount('18560').expire, 1799999999);
   eq('apiKey 不动', store.getAccount('18560').apiKey, 'MODEL_API_KEY');
+
+  const blocked = new QuworkService();
+  secrets.set('quwork.gateway', 'existing-test-key');
+  failGatewayRead = true;
+  const readFailed = await blocked.store.init().then(() => false, () => true);
+  check('口令读取失败时保留原值', readFailed && secrets.get('quwork.gateway') === 'existing-test-key');
+  failGatewayRead = false;
+  blocked.gateway.start = async () => { throw new Error('EADDRINUSE'); };
+  const writesBefore = providerCalls.filter(([method]) => method === 'setApiKey').length;
+  const blockedState = await blocked.state();
+  check('读取恢复后复用原口令', blocked.store.getGatewayToken() === 'existing-test-key');
+  check('网关未监听时提供商不就绪', !blockedState.running && !blockedState.providerReady);
+  eq('端口被占用时不覆盖提供商口令', providerCalls.filter(([method]) => method === 'setApiKey').length, writesBefore);
 
   // 5) 退出登录
   await service.logout();
