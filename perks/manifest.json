@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-25T16:08:00+08:00",
+  "updatedAt": "2026-12-31T14:37:00+08:00",
   "items": [
     {
       "id": "pirten-developer",
@@ -277,6 +277,262 @@
         }
       ],
       "note": "第三方非官方反代（走 Momo 网页端接口，个人自用、风险自负）；它把 Momo 助手当模型输出，暂不执行客户端工具、不支持图片和文件。"
+    },
+    {
+      "id": "apifuli",
+      "kind": "web",
+      "title": "AI福利站：注册送 $50，每日签到领额度（GPT 0.01x）",
+      "vendor": "AI福利站",
+      "summary": "邮箱注册（需邀请码，QQ 群 1127100206 领取）送 $50 站内额度；每日签到 5 天一轮 ¥20→30→40→50→60，断签重来；GPT 分组 0.01x 计费，可用 gpt-6.3-astra / gpt-6.2-sol / gpt-6.1-sol 及 Gemini 系列。",
+      "models": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol"
+      ],
+      "steps": [
+        "打开注册链接，加 QQ 群 1127100206 领邀请码，用邮箱注册",
+        "注册后到账 $50 站内额度；每天到「签到」页签到，5 天一轮 ¥20→30→40→50→60，不支持补签",
+        "到「API 密钥」页新建 Key，分组选带 0.01x 的分组（有反馈选错分组会一次扣光余额）",
+        "Base URL 填 https://apifuli.com/v1 ，OpenAI 兼容 /v1/chat/completions 与 Anthropic /v1/messages 都可用",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 与模型名"
+      ],
+      "links": [
+        {
+          "label": "注册 AI福利站（送 $50）",
+          "url": "https://apifuli.com/register?aff=ARMFJVHGBGL9"
+        },
+        {
+          "label": "打开 AI福利站",
+          "url": "https://apifuli.com/"
+        }
+      ],
+      "note": "公益站、无充值入口，无 SLA；当前注册需要邀请码（QQ 群 1127100206）；签到与 0.01x 分组规则以站内为准；勿发敏感代码。"
+    },
+    {
+      "id": "duduplus",
+      "kind": "web",
+      "title": "duduplus 公益站：注册送额度，可用 GPT-6.3 Astra",
+      "vendor": "duduplus",
+      "summary": "邮箱注册（@qq.com/@163.com/@outlook.com/@gmail.com/*.edu.cn，无需邮箱验证）；注册送额度、每日签到领额度（签到与领额度在 TG 群，数值以站内公告为准）；可用 GPT-6.3 Astra 等模型。",
+      "models": [
+        "gpt-6.3-astra"
+      ],
+      "steps": [
+        "打开注册链接，用白名单邮箱（qq / 163 / outlook / gmail / *.edu.cn）注册，无需邮箱验证",
+        "加防失联 TG https://t.me/iosiosai ，新人额度与每日签到在 TG 群领取",
+        "到「API 密钥」页新建 Key；Base URL 填 https://api.duduplus.cv/v1",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 和模型名"
+      ],
+      "links": [
+        {
+          "label": "注册 duduplus",
+          "url": "https://duduplus.cv/register?aff=VTRQ4RSRPL7K"
+        },
+        {
+          "label": "防失联 TG",
+          "url": "https://t.me/iosiosai"
+        }
+      ],
+      "note": "公益站，支付关闭、无充值入口；原域名 agi.zyxzy.top 已换到 duduplus.cv / api.duduplus.cv；各来源额度说法不一（注册 100~1000 刀、签到 100~300 刀），以站内与 TG 群公告为准。"
+    },
+    {
+      "id": "agentrouter",
+      "kind": "web",
+      "title": "AgentRouter：注册送 $100，每日签到 $25",
+      "vendor": "AgentRouter",
+      "summary": "GitHub / LinuxDO 登录注册；注册送 $100，走邀请链接再 +$50，每天退出重登签到 +$25；不支持充值。默认分组可用 DeepSeek V4.1 Flash，Claude / GPT 每天 07:00 与 19:00（北京时间）分批发量，用完即止。",
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "steps": [
+        "打开注册链接，用 GitHub 或 LinuxDO 账号登录注册（GitHub 老账号更稳）",
+        "注册后退出再重新登录一次，$100 + 邀请 $50 才会到账",
+        "每天退出再登录一次可领 $25 签到额度（没有签到按钮，重新登录即到账）",
+        "到控制台新建 API Key：OpenAI 兼容 Base URL 填 https://agentrouter.org/v1 ，Anthropic 填 https://agentrouter.org",
+        "Claude / GPT 每天 07:00、19:00 分批发放，额度用完会报 402；平时可用 DeepSeek / GLM"
+      ],
+      "links": [
+        {
+          "label": "注册 AgentRouter（送 $100）",
+          "url": "https://agentrouter.org/register?aff=Buc3"
+        },
+        {
+          "label": "AgentRouter 接入文档",
+          "url": "https://agentrouter.org/docs"
+        }
+      ],
+      "note": "只支持 Claude Code、Codex、Cursor、Cline 等白名单编程客户端；GitHub 账号需满足站方注册年限要求；滥用会被降级到双倍费率分组；不支持充值。"
+    },
+    {
+      "id": "1tim-xxzl",
+      "kind": "web",
+      "title": "xxzl 公益站（ai.1tim）：邀请注册送额度，每日签到",
+      "vendor": "xxzl",
+      "summary": "公益中转站（New API）：密码注册需邀请码（QQ 群 1054060337 领取）或 GitHub 登录；邀请注册送额度、每日签到随机领额度；12 个模型含 gpt-6.2-astra、claude-opus-5-5、deepseek-flash、kimi-k3.1-pro、glm-5.4 等。",
+      "modelGroups": [
+        {
+          "name": "GPT",
+          "models": [
+            "gpt-6.2-astra",
+            "gpt-6.1-sol",
+            "gpt-6-luna",
+            "gpt-6-astra"
+          ]
+        },
+        {
+          "name": "Claude",
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        {
+          "name": "DeepSeek",
+          "models": [
+            "deepseek-flash"
+          ]
+        },
+        {
+          "name": "GLM",
+          "models": [
+            "glm-5.4"
+          ]
+        },
+        {
+          "name": "Kimi",
+          "models": [
+            "kimi-k3.1-pro"
+          ]
+        },
+        {
+          "name": "生图",
+          "models": [
+            "gpt-image-2.6-sunburst",
+            "gpt-image-2.6-flare"
+          ]
+        },
+        {
+          "name": "测试用",
+          "models": [
+            "minimax-m4",
+            "gemini-4-hydrogen"
+          ]
+        }
+      ],
+      "steps": [
+        "打开注册链接（aff 只记推荐，邀请码需另填）：加 QQ 群 1054060337 领邀请码用密码注册，或直接 GitHub 登录",
+        "注册后 10 分钟内绑定 GitHub，否则账号会被自动删除",
+        "每天到控制台签到领随机额度；到「令牌」页新建 Key 并选择分组（分组决定可调模型）",
+        "Base URL 填 https://ai.1tim.com/v1 ，支持 OpenAI /v1/chat/completions 与 Anthropic /v1/messages",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 和模型名"
+      ],
+      "links": [
+        {
+          "label": "注册 xxzl（ai.1tim）",
+          "url": "https://ai.1tim.com/sign-up?aff=HFPK"
+        },
+        {
+          "label": "打开 xxzl 控制台",
+          "url": "https://ai.1tim.com/"
+        }
+      ],
+      "note": "公益站：限制并发，禁止外接中转、批量测活（违者封号）；站内公告另有 5 元 1000 刀的卡网购买入口；邀请/签到额度各来源说法不一（50~200 / 3~5），以站内为准。"
+    },
+    {
+      "id": "vanta-api",
+      "kind": "web",
+      "title": "VantaAPI：每天签到领 $10–30 额度",
+      "vendor": "VantaAPI",
+      "summary": "邮箱注册（需邮箱验证，限白名单邮箱后缀）；每天签到领 $10–30 额度，连续签到第 3/7/15/30 天另有奖励；GPT 文本组 0.0125x 含 gpt-6.3-astra / gpt-6.1-sol / gpt-6-luna，另有 DeepSeek 组与 GPT 图片组。",
+      "modelGroups": [
+        {
+          "name": "GPT 文本组（0.0125x）",
+          "models": [
+            "gpt-6.3-astra",
+            "gpt-6.1-sol",
+            "gpt-6-luna"
+          ]
+        },
+        {
+          "name": "DeepSeek 组（1x）",
+          "models": [
+            "deepseek-v4.1-flash-1214"
+          ]
+        },
+        {
+          "name": "GPT 图片组（1x）",
+          "models": [
+            "gpt-image-2.6"
+          ]
+        }
+      ],
+      "steps": [
+        "打开注册链接，用白名单邮箱（qq / foxmail / 163 / 126 / yeah / gmail / outlook / icloud / proton 等）注册并完成邮箱验证",
+        "登录后在仪表盘点「每日签到」领 $10–30 额度（连续第 3/7/15/30 天另有奖励；也可绑定 QQ 在 QQ 群 @机器人签到）",
+        "到「API 密钥」页新建 Key；Base URL 填 https://vanta.loc.cc/v1",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 和模型名"
+      ],
+      "links": [
+        {
+          "label": "注册 VantaAPI（签到领额度）",
+          "url": "https://vanta.loc.cc/register?aff=5S53NSR9NG94"
+        },
+        {
+          "label": "打开 VantaAPI",
+          "url": "https://vanta.loc.cc/"
+        }
+      ],
+      "note": "VantaCode App 内置的同款供应商（vanta.loc.cc）；模型可用率波动大（gpt 系列约 40%）；未查到公开的注册赠送说明，福利以每日签到为主。"
+    },
+    {
+      "id": "arcabox",
+      "kind": "web",
+      "title": "方舟Ai：注册送 20 天订阅（1 亿 Token）+ 积分签到",
+      "vendor": "方舟Ai",
+      "summary": "邮箱注册（@qq.com / *.edu.cn，需邮箱验证）或 GitHub / LinuxDO 登录；新号送 20 天「专享-多模型日包」订阅（1 亿 Token）；每天可积分签到，邀请 5 人或充值满 ¥5 解锁余额签到；邀请双方 +60/+30 积分。",
+      "steps": [
+        "打开注册链接，用 @qq.com 或 *.edu.cn 邮箱注册（需邮箱验证），或 GitHub / LinuxDO 登录；注册前勾选同意条款",
+        "注册后到「订阅」确认 20 天日包（1 亿 Token）是否到账，到期自动走表",
+        "每天到 /points 做积分签到；余额签到（/checkin）需邀请 5 人或充值满 ¥5 解锁",
+        "到「API 密钥」页新建 Key；Base URL 填 https://arcabox.org/v1"
+      ],
+      "links": [
+        {
+          "label": "注册 方舟Ai（送 20 天日包）",
+          "url": "https://arcabox.org/register?aff=D5VFWUMJVNH9"
+        },
+        {
+          "label": "方舟Ai 积分签到",
+          "url": "https://arcabox.org/points"
+        }
+      ],
+      "note": "赠送数值各来源说法不一（20 天 1 亿 Token 订阅 / 60 积分 / 30 刀），以站内为准；站内有云猫商铺可付费买订阅。"
+    },
+    {
+      "id": "mz-rqez",
+      "kind": "web",
+      "title": "明珠Ai：每天签到领 1 亿 Token（DeepSeek V4.1 Flash）",
+      "vendor": "明珠Ai",
+      "summary": "注册页左下角「十亿启航」活动：每天签到领 1 亿 Token，连签 7 天额外送 10 亿，邀请好友每人 5 亿；活动 Token 仅用于 deepseek-v4.1-flash-1214，注册后自动生成签到 Key，不消耗美元余额。",
+      "models": [
+        "deepseek-v4.1-flash-1214"
+      ],
+      "steps": [
+        "打开注册链接，用 @qq.com 邮箱注册并完成邮箱验证",
+        "点注册页左下角「十亿启航 签到天天领 Token」进活动页，每天点「立即签到」领 1 亿 Token（00:00 刷新，漏签重来）",
+        "活动页已自动绑定 deepseek-v4.1-flash-1214 的签到 Key，复制 Key 与 Base URL https://mz.rqez.cn/v1",
+        "在「设置 → 提供商」新增 OpenAI 兼容提供商，填入 Key 和模型名"
+      ],
+      "links": [
+        {
+          "label": "注册 明珠Ai",
+          "url": "https://mz.rqez.cn/register?aff=APFGVV282MRV"
+        },
+        {
+          "label": "十亿启航活动页",
+          "url": "https://mz.rqez.cn/campaign/"
+        }
+      ],
+      "note": "付费站（有充值入口）；活动 Token 独立记账，输入/输出/缓存命中全量扣 Token；有报告称不能开代理访问，需直连；连签每满 7 天进入下一周期。"
     }
   ]
 }
