@@ -458,7 +458,7 @@ try {
   const start = blocked.gateway.start.bind(blocked.gateway);
   let starts = 0;
   blocked.gateway.start = async () => {
-    if (++starts === 1) throw new Error('EADDRINUSE');
+    if (++starts <= 4) throw new Error('EADDRINUSE');
     return start();
   };
   const writes = () => providerCalls.filter(([method]) => method === 'setApiKey').length;
@@ -468,16 +468,18 @@ try {
   check('网关未监听时提供商不就绪', !blockedState.running && !blockedState.providerReady);
   eq('端口被占用时不覆盖提供商口令', writes(), writesBefore);
   try {
-    for (let i = 0; i < 100 && writes() === writesBefore; i++) await new Promise((resolve) => setTimeout(resolve, 30));
-    check('端口释放后无需打开详情自动恢复', blocked.gateway.running && starts === 2 && writes() === writesBefore + 1);
+    for (let i = 0; i < 1200 && writes() === writesBefore; i++) await new Promise((resolve) => setTimeout(resolve, 30));
+    check('超过原重试次数后无需打开详情自动恢复', blocked.gateway.running && starts === 5 && writes() === writesBefore + 1);
     const states = await Promise.all([blocked.state(true), blocked.state(true), blocked.state()]);
     check('并发恢复状态一致', states.every((s) => s.running && !s.error && s.providerReady));
     eq('并发强制同步合并为一次', writes(), writesBefore + 2);
 
     await new Promise((resolve) => blocked.gateway.server.close(resolve));
     check('底层监听意外关闭后状态失效', !blocked.gateway.running);
+    for (let i = 0; i < 100 && writes() < writesBefore + 3; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    check('监听意外关闭后无需请求触发自动恢复', blocked.gateway.running && starts === 6 && writes() === writesBefore + 3);
     const restored = await Promise.all([blocked.ensureReady(2000), blocked.ensureReady(2000, true)]);
-    check('并发请求前重新监听并同步一次', restored.every(Boolean) && starts === 3 && writes() === writesBefore + 3);
+    check('恢复后并发确保就绪不重复启动', restored.every(Boolean) && starts === 6 && writes() === writesBefore + 4);
     const health = await fetch(blocked.gateway.baseUrl + '/health');
     check('恢复的网关可用', health.ok && (await health.json()).service === 'quwork-gateway');
 
@@ -492,7 +494,7 @@ try {
       const slow = blocked.ensureReady(2000, true);
       check('口令写入未确认时短等待应超时', !await blocked.ensureReady(30));
       finish();
-      check('等待超时不打断并发同步', await slow && writes() === writesBefore + 4);
+      check('等待超时不打断并发同步', await slow && writes() === writesBefore + 5);
     } finally {
       finish();
       globalThis.__hostCall = host;

@@ -26,6 +26,7 @@ export interface GatewayHooks {
   authToken(): string;
   log(message: string, level?: 'info' | 'warn' | 'error'): void;
   onLocalUnauthorized?(): void;
+  onStopped?(): void;
   /** 上游返回 401 时让账号层去刷新 Key（旁路，不阻塞当前响应）。 */
   onUnauthorized?(): void;
 }
@@ -175,6 +176,7 @@ export function mergeStreamToCompletion(chunks: string[], fallbackModel: string)
 export class QuworkGateway {
   private server: http.Server | null = null;
   private boundPort = 0;
+  private readonly stopping = new WeakSet<http.Server>();
   private readonly upstreamBase: string;
 
   constructor(
@@ -211,6 +213,10 @@ export class QuworkGateway {
       server.listen(this.port, this.host, () => {
         server.off('error', reject);
         server.on('error', (error) => this.hooks.log(`[quwork-gateway] 监听异常：${error.message}`, 'warn'));
+        server.on('close', () => {
+          if (this.server === server) this.server = null;
+          if (!this.stopping.has(server)) this.hooks.onStopped?.();
+        });
         this.server = server;
         const address = server.address();
         this.boundPort = typeof address === 'object' && address ? address.port : this.port;
@@ -223,6 +229,7 @@ export class QuworkGateway {
     const server = this.server;
     this.server = null;
     if (!server) return;
+    this.stopping.add(server);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 

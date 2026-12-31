@@ -164,6 +164,11 @@ export class QuworkService {
       onLocalUnauthorized: () => {
         this.providerReady = false;
       },
+      onStopped: () => {
+        this.providerReady = false;
+        this.gatewayError = 'QuWork 本地网关监听已断开';
+        if (!this.initPromise) this.scheduleRetry(0);
+      },
       onUnauthorized: () => {
         void this.refreshAfterUnauthorized().catch(() => {});
       }
@@ -210,20 +215,25 @@ export class QuworkService {
     }
     this.initPromise = this.initInternal().finally(() => {
       this.initPromise = null;
-      const delay = GATEWAY_RETRY_DELAYS[this.retryCount];
-      if (this.ready || delay === undefined) {
+      if (this.ready) {
         this.retryCount = 0;
         for (const finish of this.readyWaiters) finish();
         return;
       }
-      this.retryCount++;
-      this.retryTimer = setTimeout(() => {
-        this.retryTimer = null;
-        void this.init().catch(() => this.log('QuWork 本地网关重试初始化失败', 'warn'));
-      }, delay);
-      this.retryTimer.unref?.();
+      const delay = GATEWAY_RETRY_DELAYS[Math.min(this.retryCount, GATEWAY_RETRY_DELAYS.length - 1)];
+      this.retryCount = Math.min(this.retryCount + 1, GATEWAY_RETRY_DELAYS.length - 1);
+      this.scheduleRetry(delay);
     });
     return this.initPromise;
+  }
+
+  private scheduleRetry(delay: number): void {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.init().catch(() => this.log('QuWork 本地网关重试初始化失败', 'warn'));
+    }, delay);
+    this.retryTimer.unref?.();
   }
 
   private async initInternal(): Promise<void> {
